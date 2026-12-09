@@ -70,6 +70,32 @@
   $("download-profile").addEventListener("click",()=>{
     try {const json=JSON.stringify(apply(profileFromStudio()),null,2),blob=new Blob([json],{type:"application/json"}),url=URL.createObjectURL(blob),a=document.createElement("a");a.href=url;a.download="ghostip-creator-v0.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),3000);$("studio-status").textContent="Profile JSON downloaded; this is not a signed identity."}catch(e){$("studio-status").textContent=e.message}
   });
+  const escapeHtml=(s)=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  const generateEmbed=()=>{
+    const profile=apply(profileFromStudio());
+    const address=profile.receivingAddress.trim();
+    if(!address)throw new Error("Enter a public receiving address first.");
+    if(address.length>160 || /[\s<>\u0000-\u001f]/.test(address))throw new Error("Invalid address characters. Never paste private keys or seed phrases.");
+    const asset=selected();
+    const network=chainEl.value;
+    const name=escapeHtml(profile.name), publicAddress=escapeHtml(address);
+    return '<aside aria-label="Cryptocurrency creator support" style="font:inherit;border:1px solid #769d91;border-radius:12px;padding:16px;max-width:420px;overflow-wrap:anywhere">'+
+      '<strong>Support '+name+' with '+escapeHtml(asset.id)+'</strong>'+
+      '<p>Network: '+escapeHtml(network)+'</p>'+
+      '<p>Public receiving address:</p><code style="display:block;user-select:all;overflow-wrap:anywhere">'+publicAddress+'</code>'+
+      '<p style="font-size:.85em">Copy the address into your own cryptocurrency wallet. Check the selected network and every character before sending. This is a portable address-only snippet; there is no automatic wallet payment, address validation, or transfer confirmation.</p>'+
+      '</aside>';
+  };
+  $("generate-embed").addEventListener("click",()=>{
+    try {$("embed-output").value=generateEmbed();$("studio-status").textContent="Self-contained HTML snippet generated locally. The address is not independently validated.";}
+    catch(e){$("embed-output").value="";$("studio-status").textContent=e.message;}
+  });
+  $("copy-embed").addEventListener("click",async()=>{
+    const content=$("embed-output").value;
+    if(!content){$("studio-status").textContent="Generate a snippet first.";return;}
+    try {await navigator.clipboard.writeText(content);$("studio-status").textContent="HTML embed code copied.";}
+    catch { $("embed-output").focus();$("embed-output").select();$("studio-status").textContent="Clipboard unavailable; manually copy the selected HTML code."; }
+  });
   $("share-preview").addEventListener("click",async()=>{
     try{
       const p=apply(profileFromStudio()),short={n:p.name,b:p.bio};const encoded=btoa(unescape(encodeURIComponent(JSON.stringify(short))));
