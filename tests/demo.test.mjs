@@ -12,4 +12,4 @@ test('profile preview is text-only, never innerHTML',()=>{assert.doesNotMatch(js
 test('external resources are blocked by demo CSP',()=>{assert.match(html,/default-src 'none'/);assert.match(html,/connect-src 'none'/);});
 test('JavaScript parses',()=>{new vm.Script(js);});
 
-test('portable embed generator remains nontransactional and HTML escaped',()=>{assert.match(js,/const generateEmbed=/);assert.match(js,/escapeHtml\(profile.name\)/);assert.match(js,/escapeHtml\(address\)/);assert.match(js,/id="generate-embed"/)===false;assert.match(html,/id="generate-embed"/);assert.match(html,/id="embed-output"/);assert.match(js,/no automatic wallet payment/);});
+test('portable embed generator remains nontransactional and HTML escaped',()=>{assert.match(js,/const generateEmbed=/);assert.match(js,/escapeHtml\(profile.name\)/);assert.match(js,/escapeHtml\(address\)/);assert.doesNotMatch(js,/window\\.ethereum\\.request/);assert.match(html,/id="generate-embed"/);assert.match(html,/id="embed-output"/);assert.match(js,/no automatic wallet payment/);});
