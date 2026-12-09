@@ -1,0 +1,258 @@
+import {
+  DEFAULT_MAINTAINER_CONFIG,
+  MAINTAINER_SUGGESTED_UNITS,
+  detectSecretInput,
+  getAsset,
+  getNetwork,
+  getSupportedPair,
+  validateAddressForPair,
+  validateMaintainerConfig,
+} from '../registry/index.ts';
+import type {
+  AssetId,
+  MaintainerConfig,
+  ReceivingTarget,
+} from '../registry/index.ts';
+
+export type IntentState =
+  | 'draft'
+  | 'validated'
+  | 'reviewed'
+  | 'authorized'
+  | 'broadcast'
+  | 'observed'
+  | 'confirmed'
+  | 'finalized'
+  | 'reorged'
+  | 'failed'
+  | 'expired';
+
+export interface SupportContribution {
+  suggestedDecimal: string;
+  available: boolean;
+  authorized: boolean;
+  amountAtomic: string;
+  recipient?: ReceivingTarget;
+  atomicWithCreator: boolean;
+  highValueWarning: boolean;
+  reason: string;
+}
+
+export interface DonationIntent {
+  schema: 'ghostip.intent.v1';
+  intentId: string;
+  createdAtMs: number;
+  expiresAtMs: number;
+  assetId: AssetId;
+  networkId: string;
+  decimals: number;
+  contractOrMint?: string;
+  creatorRecipient: ReceivingTarget;
+  creatorAmountAtomic: string;
+  creatorProfileDigest?: string;
+  maintainerSupport: SupportContribution;
+  totalAtomic: string;
+  state: IntentState;
+  stateHistory: Array<{ state: IntentState; atMs: number; note?: string }>;
+  warnings: string[];
+}
+
+const FIAT_AND_LEGACY_BLOCKLIST = new Set([
+  'USD', 'EUR', 'GBP', 'JPY', 'CAD', 'AUD', 'CHF', 'CNY', 'INR', 'BRL', 'KRW', 'MXN',
+  'STRIPE', 'PAYPAL', 'VISA', 'MASTERCARD', 'AMEX', 'ACH', 'SEPA', 'WIRE', 'SQUARE', 'VENMO', 'CASHAPP',
+]);
+
+export function assertNoFiatAllowed(code: string): void {
+  const upper = String(code ?? '').trim().toUpperCase();
+  if (!upper || FIAT_AND_LEGACY_BLOCKLIST.has(upper) || !getAsset(upper)) {
+    throw new Error(`Unsupported or prohibited asset "${code}". GhosTip is strictly crypto-only.`);
+  }
+}
+
+export function detectSecretLeak(raw: string): { detected: boolean; reason?: string } {
+  return detectSecretInput(raw);
+}
+
+const MAX_DECIMAL_DIGITS = 30;
+
+export function parseDecimalToAtomic(raw: string, decimals: number): bigint {
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) {
+    throw new Error(`Invalid decimals: ${decimals}`);
+  }
+  const s = String(raw ?? '').trim();
+  if (!/^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(s)) {
+    throw new Error(`Invalid decimal amount "${raw}". Use plain positive decimal digits without commas or scientific notation.`);
+  }
+  const [wholePart = '0', fracPart = ''] = s.split('.');
+  if (wholePart.length > MAX_DECIMAL_DIGITS) {
+    throw new Error('Amount exceeds maximum integer digit bound.');
+  }
+  if (fracPart.length > decimals) {
+    throw new Error(`Amount "${raw}" has ${fracPart.length} fractional digits; asset supports at most ${decimals}.`);
+  }
+  const scale = 10n ** BigInt(decimals);
+  const paddedFrac = fracPart.padEnd(decimals, '0');
+  const atomic = BigInt(wholePart) * scale + (paddedFrac ? BigInt(paddedFrac) : 0n);
+  if (atomic <= 0n) {
+    throw new Error('Amount must be strictly greater than zero.');
+  }
+  return atomic;
+}
+
+export function formatAtomicToDecimal(atomic: bigint | string, decimals: number): string {
+  const val = typeof atomic === 'bigint' ? atomic : BigInt(atomic);
+  if (val < 0n) throw new Error('Atomic amount cannot be negative.');
+  if (decimals === 0) return val.toString();
+  const scale = 10n ** BigInt(decimals);
+  const whole = val / scale;
+  const frac = (val % scale).toString().padStart(decimals, '0').replace(/0+$/, '');
+  return frac ? `${whole}.${frac}` : whole.toString();
+}
+
+export function computeMaintainerAtomicUnits(decimals: number): bigint {
+  return parseDecimalToAtomic(MAINTAINER_SUGGESTED_UNITS, decimals);
+}
+
+function randomIntentId(): string {
+  const bytes = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(bytes);
+  return 'gti_' + Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export interface CreateIntentInput {
+  assetId: AssetId;
+  networkId: string;
+  creatorRecipient: ReceivingTarget;
+  creatorAmountDecimal: string;
+  creatorProfileDigest?: string;
+  includeMaintainerSupport?: boolean;
+  maintainerExplicitConsent?: boolean;
+  maintainerConfig?: MaintainerConfig;
+  ttlMs?: number;
+  nowMs?: number;
+}
+
+export function createDonationIntent(input: CreateIntentInput): DonationIntent {
+  assertNoFiatAllowed(input.assetId);
+  const pair = getSupportedPair(input.assetId, input.networkId);
+  const net = getNetwork(input.networkId);
+  const asset = getAsset(input.assetId);
+  if (!pair || !net || !asset) {
+    throw new Error(`Unsupported pair ${input.assetId} on ${input.networkId}.`);
+  }
+
+  const destValidation = validateAddressForPair(input.assetId, input.networkId, input.creatorRecipient);
+  if (!destValidation.valid) {
+    throw new Error(`Invalid creator destination: ${destValidation.error}`);
+  }
+
+  const creatorAtomic = parseDecimalToAtomic(input.creatorAmountDecimal, pair.decimals);
+  const nowMs = input.nowMs ?? Date.now();
+  const ttlMs = input.ttlMs ?? 30 * 60 * 1000;
+  if (ttlMs <= 0 || ttlMs > 7 * 24 * 60 * 60 * 1000) {
+    throw new Error('Intent expiry TTL must be between 1ms and 7 days.');
+  }
+
+  const cfg = input.maintainerConfig ?? DEFAULT_MAINTAINER_CONFIG;
+  const cfgValidation = validateMaintainerConfig(cfg);
+  const pairKey = pair.key;
+  const configuredRecipient = cfgValidation.valid && cfg.enabled ? cfg.recipients[pairKey] : undefined;
+  const maintainerAvailable = Boolean(configuredRecipient);
+
+  // Maintainer contribution requires BOTH a verified owner recipient AND explicit donor opt-in + consent.
+  const maintainerAuthorized = Boolean(
+    maintainerAvailable && input.includeMaintainerSupport === true && input.maintainerExplicitConsent === true
+  );
+  const maintainerAtomic = maintainerAuthorized ? computeMaintainerAtomicUnits(pair.decimals) : 0n;
+  const atomicWithCreator = net.family === 'utxo'; // Only multi-output UTXO transactions can batch outputs atomically.
+
+  let reason: string;
+  if (!maintainerAvailable) {
+    reason = 'Maintainer receiving address is not configured/verified for this network. Maintainer contribution is disabled.';
+  } else if (maintainerAuthorized) {
+    reason = `Donor explicitly authorized additional ${MAINTAINER_SUGGESTED_UNITS} ${asset.id} maintainer support (creator amount unskimmed).`;
+  } else {
+    reason = 'Optional maintainer contribution declined or awaiting explicit donor authorization.';
+  }
+
+  const warnings = [...destValidation.warnings];
+  if (asset.highUnitValueWarning) {
+    warnings.push(
+      `Note: ${MAINTAINER_SUGGESTED_UNITS} ${asset.id} is a fixed unit amount (not a percentage) and can represent significant financial value.`
+    );
+  }
+  if (maintainerAuthorized && !atomicWithCreator) {
+    warnings.push(
+      `On ${net.name}, creator donation and maintainer contribution are separate wallet authorizations and are not atomic.`
+    );
+  }
+
+  return {
+    schema: 'ghostip.intent.v1',
+    intentId: randomIntentId(),
+    createdAtMs: nowMs,
+    expiresAtMs: nowMs + ttlMs,
+    assetId: input.assetId,
+    networkId: input.networkId,
+    decimals: pair.decimals,
+    contractOrMint: pair.contractOrMint,
+    creatorRecipient: {
+      address: destValidation.normalizedAddress ?? input.creatorRecipient.address.trim(),
+      destinationTag: input.creatorRecipient.destinationTag?.trim() || undefined,
+      memo: input.creatorRecipient.memo?.trim() || undefined,
+    },
+    creatorAmountAtomic: creatorAtomic.toString(),
+    creatorProfileDigest: input.creatorProfileDigest,
+    maintainerSupport: {
+      suggestedDecimal: MAINTAINER_SUGGESTED_UNITS,
+      available: maintainerAvailable,
+      authorized: maintainerAuthorized,
+      amountAtomic: maintainerAtomic.toString(),
+      recipient: configuredRecipient,
+      atomicWithCreator,
+      highValueWarning: asset.highUnitValueWarning,
+      reason,
+    },
+    totalAtomic: (creatorAtomic + maintainerAtomic).toString(),
+    state: 'validated',
+    stateHistory: [
+      { state: 'draft', atMs: nowMs },
+      { state: 'validated', atMs: nowMs },
+    ],
+    warnings,
+  };
+}
+
+const ALLOWED_TRANSITIONS: Readonly<Record<IntentState, readonly IntentState[]>> = Object.freeze({
+  draft: ['validated', 'failed', 'expired'],
+  validated: ['reviewed', 'failed', 'expired'],
+  reviewed: ['authorized', 'failed', 'expired'],
+  authorized: ['broadcast', 'failed', 'expired'],
+  broadcast: ['observed', 'failed', 'expired'],
+  observed: ['confirmed', 'reorged', 'failed', 'expired'],
+  confirmed: ['finalized', 'reorged', 'failed'],
+  finalized: ['reorged'], // deep chain reorg handling
+  reorged: ['observed', 'confirmed', 'failed'],
+  failed: [],
+  expired: [],
+});
+
+export function transitionIntent(
+  intent: DonationIntent,
+  nextState: IntentState,
+  nowMs: number = Date.now(),
+  note?: string
+): DonationIntent {
+  if (nowMs > intent.expiresAtMs && ['draft', 'validated', 'reviewed', 'authorized'].includes(intent.state) && nextState !== 'expired') {
+    throw new Error(`Intent ${intent.intentId} expired at ${new Date(intent.expiresAtMs).toISOString()}.`);
+  }
+  const allowed = ALLOWED_TRANSITIONS[intent.state];
+  if (!allowed.includes(nextState)) {
+    throw new Error(`Illegal intent state transition: ${intent.state} -> ${nextState}`);
+  }
+  return {
+    ...intent,
+    state: nextState,
+    stateHistory: [...intent.stateHistory, { state: nextState, atMs: nowMs, note }],
+  };
+}

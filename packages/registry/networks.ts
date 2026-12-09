@@ -1,0 +1,285 @@
+import type { AssetDef, AssetId, AssetNetworkPair, MaintainerConfig, NetworkDef } from './types.ts';
+
+export const MAINTAINER_SUGGESTED_UNITS = '0.0055' as const;
+
+export const NETWORKS: Readonly<Record<string, NetworkDef>> = Object.freeze({
+  'bip122:000000000019d6689c085ae165831e93': {
+    id: 'bip122:000000000019d6689c085ae165831e93',
+    name: 'Bitcoin Mainnet',
+    family: 'utxo',
+    nativeAsset: 'BTC',
+    testnet: false,
+    confirmedThreshold: 1,
+    finalityConfirmations: 6,
+  },
+  'bip122:000000000933ea01ad0ee984209779ba': {
+    id: 'bip122:000000000933ea01ad0ee984209779ba',
+    name: 'Bitcoin Testnet3',
+    family: 'utxo',
+    nativeAsset: 'BTC',
+    testnet: true,
+    confirmedThreshold: 1,
+    finalityConfirmations: 3,
+  },
+  'eip155:1': {
+    id: 'eip155:1',
+    name: 'Ethereum Mainnet',
+    family: 'evm',
+    nativeAsset: 'ETH',
+    testnet: false,
+    chainId: 1,
+    confirmedThreshold: 2,
+    finalityConfirmations: 12,
+  },
+  'eip155:8453': {
+    id: 'eip155:8453',
+    name: 'Base Mainnet',
+    family: 'evm',
+    nativeAsset: 'ETH',
+    testnet: false,
+    chainId: 8453,
+    confirmedThreshold: 2,
+    finalityConfirmations: 12,
+  },
+  'eip155:11155111': {
+    id: 'eip155:11155111',
+    name: 'Ethereum Sepolia',
+    family: 'evm',
+    nativeAsset: 'ETH',
+    testnet: true,
+    chainId: 11155111,
+    confirmedThreshold: 1,
+    finalityConfirmations: 4,
+  },
+  'eip155:56': {
+    id: 'eip155:56',
+    name: 'BNB Smart Chain',
+    family: 'evm',
+    nativeAsset: 'BNB',
+    testnet: false,
+    chainId: 56,
+    confirmedThreshold: 3,
+    finalityConfirmations: 15,
+  },
+  'monero:mainnet': {
+    id: 'monero:mainnet',
+    name: 'Monero Mainnet',
+    family: 'xmr',
+    nativeAsset: 'XMR',
+    testnet: false,
+    confirmedThreshold: 1,
+    finalityConfirmations: 10,
+  },
+  'monero:stagenet': {
+    id: 'monero:stagenet',
+    name: 'Monero Stagenet',
+    family: 'xmr',
+    nativeAsset: 'XMR',
+    testnet: true,
+    confirmedThreshold: 1,
+    finalityConfirmations: 10,
+  },
+  'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp': {
+    id: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
+    name: 'Solana Mainnet',
+    family: 'solana',
+    nativeAsset: 'SOL',
+    testnet: false,
+    confirmedThreshold: 1,
+    finalityConfirmations: 32,
+  },
+  'solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1': {
+    id: 'solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1',
+    name: 'Solana Devnet',
+    family: 'solana',
+    nativeAsset: 'SOL',
+    testnet: true,
+    confirmedThreshold: 1,
+    finalityConfirmations: 32,
+  },
+  'xrpl:mainnet': {
+    id: 'xrpl:mainnet',
+    name: 'XRP Ledger Mainnet',
+    family: 'xrpl',
+    nativeAsset: 'XRP',
+    testnet: false,
+    confirmedThreshold: 1,
+    finalityConfirmations: 1,
+  },
+  'xrpl:testnet': {
+    id: 'xrpl:testnet',
+    name: 'XRP Ledger Testnet',
+    family: 'xrpl',
+    nativeAsset: 'XRP',
+    testnet: true,
+    confirmedThreshold: 1,
+    finalityConfirmations: 1,
+  },
+  'tron:0x2b6653dc': {
+    id: 'tron:0x2b6653dc',
+    name: 'TRON Mainnet',
+    family: 'tron',
+    nativeAsset: 'TRX',
+    testnet: false,
+    confirmedThreshold: 1,
+    finalityConfirmations: 19,
+  },
+  'tron:0x94a9059e': {
+    id: 'tron:0x94a9059e',
+    name: 'TRON Shasta Testnet',
+    family: 'tron',
+    nativeAsset: 'TRX',
+    testnet: true,
+    confirmedThreshold: 1,
+    finalityConfirmations: 19,
+  },
+  'bip122:1a91e3dace36e2be3bf030a65679fe82': {
+    id: 'bip122:1a91e3dace36e2be3bf030a65679fe82',
+    name: 'Dogecoin Mainnet',
+    family: 'utxo',
+    nativeAsset: 'DOGE',
+    testnet: false,
+    confirmedThreshold: 1,
+    finalityConfirmations: 6,
+  },
+  'bip122:bb0a78264637406b6360aad926284d54': {
+    id: 'bip122:bb0a78264637406b6360aad926284d54',
+    name: 'Dogecoin Testnet',
+    family: 'utxo',
+    nativeAsset: 'DOGE',
+    testnet: true,
+    confirmedThreshold: 1,
+    finalityConfirmations: 6,
+  },
+});
+
+export const ASSETS: Readonly<Record<AssetId, AssetDef>> = Object.freeze({
+  BTC: { id: 'BTC', name: 'Bitcoin', symbol: 'BTC', decimals: 8, isStablecoin: false, highUnitValueWarning: true },
+  ETH: { id: 'ETH', name: 'Ethereum', symbol: 'ETH', decimals: 18, isStablecoin: false, highUnitValueWarning: true },
+  XMR: { id: 'XMR', name: 'Monero', symbol: 'XMR', decimals: 12, isStablecoin: false, highUnitValueWarning: true },
+  BNB: { id: 'BNB', name: 'BNB', symbol: 'BNB', decimals: 18, isStablecoin: false, highUnitValueWarning: true },
+  SOL: { id: 'SOL', name: 'Solana', symbol: 'SOL', decimals: 9, isStablecoin: false, highUnitValueWarning: true },
+  XRP: { id: 'XRP', name: 'XRP', symbol: 'XRP', decimals: 6, isStablecoin: false, highUnitValueWarning: false },
+  TRX: { id: 'TRX', name: 'TRON', symbol: 'TRX', decimals: 6, isStablecoin: false, highUnitValueWarning: false },
+  DOGE: { id: 'DOGE', name: 'Dogecoin', symbol: 'DOGE', decimals: 8, isStablecoin: false, highUnitValueWarning: false },
+  USDC: { id: 'USDC', name: 'USD Coin', symbol: 'USDC', decimals: 6, isStablecoin: true, highUnitValueWarning: false },
+  USDT: { id: 'USDT', name: 'Tether USD', symbol: 'USDT', decimals: 6, isStablecoin: true, highUnitValueWarning: false },
+  DAI: { id: 'DAI', name: 'DAI', symbol: 'DAI', decimals: 18, isStablecoin: true, highUnitValueWarning: false },
+});
+
+export const SUPPORTED_PAIRS: readonly AssetNetworkPair[] = Object.freeze([
+  // Native assets
+  { key: 'BTC@bip122:000000000019d6689c085ae165831e93', assetId: 'BTC', networkId: 'bip122:000000000019d6689c085ae165831e93', namespace: 'native', decimals: 8, sourceEvidence: 'Bitcoin Core mainnet genesis 000000000019d6689c085ae165831e93' },
+  { key: 'BTC@bip122:000000000933ea01ad0ee984209779ba', assetId: 'BTC', networkId: 'bip122:000000000933ea01ad0ee984209779ba', namespace: 'native', decimals: 8, sourceEvidence: 'Bitcoin Core testnet3 genesis' },
+  { key: 'ETH@eip155:1', assetId: 'ETH', networkId: 'eip155:1', namespace: 'native', decimals: 18, sourceEvidence: 'EIP-155 chainId 1' },
+  { key: 'ETH@eip155:8453', assetId: 'ETH', networkId: 'eip155:8453', namespace: 'native', decimals: 18, sourceEvidence: 'Base mainnet EIP-155 chainId 8453' },
+  { key: 'ETH@eip155:11155111', assetId: 'ETH', networkId: 'eip155:11155111', namespace: 'native', decimals: 18, sourceEvidence: 'Ethereum Sepolia testnet chainId 11155111' },
+  { key: 'XMR@monero:mainnet', assetId: 'XMR', networkId: 'monero:mainnet', namespace: 'native', decimals: 12, sourceEvidence: 'Monero mainnet piconero (1e12)' },
+  { key: 'XMR@monero:stagenet', assetId: 'XMR', networkId: 'monero:stagenet', namespace: 'native', decimals: 12, sourceEvidence: 'Monero stagenet piconero (1e12)' },
+  { key: 'BNB@eip155:56', assetId: 'BNB', networkId: 'eip155:56', namespace: 'native', decimals: 18, sourceEvidence: 'BNB Smart Chain EIP-155 chainId 56' },
+  { key: 'SOL@solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', assetId: 'SOL', networkId: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', namespace: 'native', decimals: 9, sourceEvidence: 'Solana mainnet-beta genesis hash' },
+  { key: 'SOL@solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1', assetId: 'SOL', networkId: 'solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1', namespace: 'native', decimals: 9, sourceEvidence: 'Solana devnet genesis hash' },
+  { key: 'XRP@xrpl:mainnet', assetId: 'XRP', networkId: 'xrpl:mainnet', namespace: 'native', decimals: 6, sourceEvidence: 'XRPL mainnet drops (1e6)' },
+  { key: 'XRP@xrpl:testnet', assetId: 'XRP', networkId: 'xrpl:testnet', namespace: 'native', decimals: 6, sourceEvidence: 'XRPL testnet drops (1e6)' },
+  { key: 'TRX@tron:0x2b6653dc', assetId: 'TRX', networkId: 'tron:0x2b6653dc', namespace: 'native', decimals: 6, sourceEvidence: 'TRON mainnet sun (1e6)' },
+  { key: 'TRX@tron:0x94a9059e', assetId: 'TRX', networkId: 'tron:0x94a9059e', namespace: 'native', decimals: 6, sourceEvidence: 'TRON Shasta testnet sun (1e6)' },
+  { key: 'DOGE@bip122:1a91e3dace36e2be3bf030a65679fe82', assetId: 'DOGE', networkId: 'bip122:1a91e3dace36e2be3bf030a65679fe82', namespace: 'native', decimals: 8, sourceEvidence: 'Dogecoin mainnet genesis hash' },
+  { key: 'DOGE@bip122:bb0a78264637406b6360aad926284d54', assetId: 'DOGE', networkId: 'bip122:bb0a78264637406b6360aad926284d54', namespace: 'native', decimals: 8, sourceEvidence: 'Dogecoin testnet genesis hash' },
+
+  // Allowlisted stablecoins (verified official contracts/mints + decimals + freeze risk disclosure)
+  {
+    key: 'USDC@eip155:1',
+    assetId: 'USDC',
+    networkId: 'eip155:1',
+    namespace: 'erc20',
+    decimals: 6,
+    contractOrMint: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
+    issuerFreezeRisk: true,
+    sourceEvidence: 'Circle official Ethereum USDC ERC-20 contract (6 decimals)',
+  },
+  {
+    key: 'USDC@eip155:8453',
+    assetId: 'USDC',
+    networkId: 'eip155:8453',
+    namespace: 'erc20',
+    decimals: 6,
+    contractOrMint: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+    issuerFreezeRisk: true,
+    sourceEvidence: 'Circle native Base USDC ERC-20 contract (6 decimals)',
+  },
+  {
+    key: 'USDC@solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
+    assetId: 'USDC',
+    networkId: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
+    namespace: 'spl',
+    decimals: 6,
+    contractOrMint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+    issuerFreezeRisk: true,
+    sourceEvidence: 'Circle official Solana SPL USDC mint (6 decimals)',
+  },
+  {
+    key: 'USDT@eip155:1',
+    assetId: 'USDT',
+    networkId: 'eip155:1',
+    namespace: 'erc20',
+    decimals: 6,
+    contractOrMint: '0xdAC17F958D2ee523a2206206994597C13D831ec7',
+    issuerFreezeRisk: true,
+    nonStandardVoidReturn: true,
+    sourceEvidence: 'Tether official Ethereum USDT contract (6 decimals, void-return transfer)',
+  },
+  {
+    key: 'USDT@tron:0x2b6653dc',
+    assetId: 'USDT',
+    networkId: 'tron:0x2b6653dc',
+    namespace: 'trc20',
+    decimals: 6,
+    contractOrMint: 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t',
+    issuerFreezeRisk: true,
+    sourceEvidence: 'Tether official TRON TRC-20 USDT contract (6 decimals)',
+  },
+  {
+    key: 'USDT@solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
+    assetId: 'USDT',
+    networkId: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
+    namespace: 'spl',
+    decimals: 6,
+    contractOrMint: 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB',
+    issuerFreezeRisk: true,
+    sourceEvidence: 'Tether official Solana SPL USDT mint (6 decimals)',
+  },
+  {
+    key: 'DAI@eip155:1',
+    assetId: 'DAI',
+    networkId: 'eip155:1',
+    namespace: 'erc20',
+    decimals: 18,
+    contractOrMint: '0x6B175474E89094C44Da98b954EedeAC495271d0F',
+    issuerFreezeRisk: false,
+    sourceEvidence: 'MakerDAO / Sky official Ethereum Multi-Collateral DAI contract (18 decimals)',
+  },
+]);
+
+// Intentionally empty and disabled until project owner supplies and verifies per-network public addresses.
+export const DEFAULT_MAINTAINER_CONFIG: Readonly<MaintainerConfig> = Object.freeze({
+  schema: 'ghostip.maintainer.v1',
+  enabled: false,
+  recipients: Object.freeze({}),
+});
+
+export function getAsset(assetId: string): AssetDef | undefined {
+  return (ASSETS as Record<string, AssetDef>)[assetId];
+}
+
+export function getNetwork(networkId: string): NetworkDef | undefined {
+  return NETWORKS[networkId];
+}
+
+export function getSupportedPair(assetId: string, networkId: string): AssetNetworkPair | undefined {
+  return SUPPORTED_PAIRS.find((p) => p.assetId === assetId && p.networkId === networkId);
+}
+
+export function listSupportedPairs(assetId?: AssetId): readonly AssetNetworkPair[] {
+  if (!assetId) return SUPPORTED_PAIRS;
+  return SUPPORTED_PAIRS.filter((p) => p.assetId === assetId);
+}

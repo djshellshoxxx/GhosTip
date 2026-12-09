@@ -1,4 +1,4 @@
-name: GhosTip static demo checks and Pages
+name: GhosTip CI and GitHub Pages
 on:
   push:
     branches: [main]
@@ -14,10 +14,25 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Verify JavaScript syntax
-        run: node --check assets/demo.js
-      - name: Test static demo invariants
-        run: node --test tests/*.test.mjs
+          cache: 'npm'
+      - name: Install locked dependencies
+        run: npm ci --no-audit --no-fund
+      - name: TypeScript strict typecheck
+        run: npm run typecheck
+      - name: Build static artifacts, SBOM and checksums
+        run: npm run build
+      - name: Verify reproducible build determinism
+        run: |
+          cp dist/SHA256SUMS /tmp/sha1.txt
+          npm run build
+          diff -u /tmp/sha1.txt dist/SHA256SUMS
+      - name: Run full test suite
+        run: npm test
+      - name: Upload dist artifact for Pages
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: dist
   deploy:
     if: github.event_name != 'pull_request'
     needs: verify
@@ -33,10 +48,5 @@ jobs:
       group: pages
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v4
-        with:
-          path: .
       - id: deployment
         uses: actions/deploy-pages@v4

@@ -1,0 +1,496 @@
+import { sha256 } from '@noble/hashes/sha2.js';
+import { keccak_256 } from '@noble/hashes/sha3.js';
+import { ed25519 } from '@noble/curves/ed25519.js';
+import {
+  base58,
+  base58xmr,
+  base58xrp,
+  bech32,
+  bech32m,
+  createBase58check,
+} from '@scure/base';
+import { getNetwork, getSupportedPair } from './networks.ts';
+import type { ReceivingTarget, ValidationResult } from './types.ts';
+
+const b58check = createBase58check(sha256);
+
+const SECRET_PATTERNS: ReadonlyArray<{ label: string; test: (s: string) => boolean }> = [
+  {
+    label: 'BIP39-like mnemonic seed phrase',
+    test: (s) => {
+      const words = s.trim().split(/\s+/);
+      return (words.length === 12 || words.length === 15 || words.length === 18 || words.length === 24)
+        && words.every((w) => /^[a-z]{3,12}$/.test(w));
+    },
+  },
+  {
+    label: 'Bitcoin/Dogecoin WIF private key',
+    test: (s) => /^[5KLQ6][1-9A-HJ-NP-Za-km-z]{50,51}$/.test(s.trim()),
+  },
+  {
+    label: 'Extended private key (xprv/yprv/zprv/tprv)',
+    test: (s) => /^(?:xprv|yprv|zprv|tprv|uprv|vprv)[1-9A-HJ-NP-Za-km-z]{90,}$/.test(s.trim()),
+  },
+  {
+    label: 'Raw 32-byte hex private key',
+    test: (s) => /^(?:0x)?[0-9a-fA-F]{64}$/.test(s.trim()),
+  },
+  {
+    label: 'PEM private key header',
+    test: (s) => /BEGIN\s+[A-Z0-9 ]*PRIVATE KEY/i.test(s),
+  },
+];
+
+export function detectSecretInput(raw: string): { detected: boolean; reason?: string } {
+  const value = String(raw ?? '').trim();
+  if (!value) return { detected: false };
+  for (const rule of SECRET_PATTERNS) {
+    if (rule.test(value)) {
+      return { detected: true, reason: `Refused potential secret material (${rule.label}). Never paste private keys or seed phrases.` };
+    }
+  }
+  return { detected: false };
+}
+
+export function toEip55Checksum(addressLowerHex40: string): string {
+  const lower = addressLowerHex40.toLowerCase().replace(/^0x/, '');
+  const hashHex = Array.from(keccak_256(new TextEncoder().encode(lower)))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  let out = '0x';
+  for (let i = 0; i < 40; i++) {
+    const ch = lower[i]!;
+    const nibble = parseInt(hashHex[i]!, 16);
+    out += nibble >= 8 ? ch.toUpperCase() : ch;
+  }
+  return out;
+}
+
+export function validateBtcAddress(address: string, testnet: boolean): ValidationResult {
+  const addr = address.trim();
+  const warnings: string[] = [];
+
+  // Bech32 / Bech32m (SegWit v0 / Taproot v1)
+  const lower = addr.toLowerCase();
+  if (lower.startsWith('bc1') || lower.startsWith('tb1') || lower.startsWith('bcrt1')) {
+    if (addr !== lower && addr !== addr.toUpperCase()) {
+      return { valid: false, error: 'Mixed-case Bech32 address is invalid.', warnings };
+    }
+    const expectedHrp = testnet ? 'tb' : 'bc';
+    try {
+      let decoded: { prefix: string; words: number[] };
+      let encoding: 'bech32' | 'bech32m';
+      try {
+        decoded = bech32.decode(lower as `${string}1${string}`);
+        encoding = 'bech32';
+      } catch {
+        decoded = bech32m.decode(lower as `${string}1${string}`);
+        encoding = 'bech32m';
+      }
+      if (decoded.prefix !== expectedHrp) {
+        return {
+          valid: false,
+          error: `Bitcoin network mismatch: expected ${expectedHrp}1... (${testnet ? 'testnet' : 'mainnet'}), got ${decoded.prefix}1...`,
+          warnings,
+        };
+      }
+      const witnessVersion = decoded.words[0];
+      if (witnessVersion === undefined || witnessVersion > 16) {
+        return { valid: false, error: 'Invalid Bitcoin SegWit witness version.', warnings };
+      }
+      if (witnessVersion === 0 && encoding !== 'bech32') {
+        return { valid: false, error: 'SegWit v0 addresses must use Bech32 (not Bech32m).', warnings };
+      }
+      if (witnessVersion >= 1 && encoding !== 'bech32m') {
+        return { valid: false, error: 'SegWit v1+ (Taproot) addresses must use Bech32m (BIP350).', warnings };
+      }
+      const program = bech32.fromWords(decoded.words.slice(1));
+      if (program.length < 2 || program.length > 40) {
+        return { valid: false, error: 'Invalid witness program length.', warnings };
+      }
+      if (witnessVersion === 0 && program.length !== 20 && program.length !== 32) {
+        return { valid: false, error: 'SegWit v0 witness program must be 20 or 32 bytes.', warnings };
+      }
+      if (witnessVersion === 1 && program.length !== 32) {
+        return { valid: false, error: 'Taproot v1 witness program must be 32 bytes.', warnings };
+      }
+      return {
+        valid: true,
+        normalizedAddress: lower,
+        addressType: witnessVersion === 0 ? (program.length === 20 ? 'p2wpkh' : 'p2wsh') : 'p2tr',
+        warnings,
+      };
+    } catch {
+      return { valid: false, error: 'Invalid Bitcoin Bech32/Bech32m checksum or encoding.', warnings };
+    }
+  }
+
+  // Base58Check (P2PKH / P2SH)
+  try {
+    const decoded = b58check.decode(addr);
+    if (decoded.length !== 21) {
+      return { valid: false, error: 'Invalid Bitcoin Base58Check payload length.', warnings };
+    }
+    const ver = decoded[0]!;
+    const allowedMain = [0x00, 0x05];
+    const allowedTest = [0x6f, 0xc4];
+    const allowed = testnet ? allowedTest : allowedMain;
+    if (!allowed.includes(ver)) {
+      return {
+        valid: false,
+        error: `Bitcoin Base58 version byte 0x${ver.toString(16)} does not match ${testnet ? 'testnet' : 'mainnet'}.`,
+        warnings,
+      };
+    }
+    return {
+      valid: true,
+      normalizedAddress: addr,
+      addressType: ver === 0x00 || ver === 0x6f ? 'p2pkh' : 'p2sh',
+      warnings,
+    };
+  } catch {
+    return { valid: false, error: 'Invalid Bitcoin address checksum or format.', warnings };
+  }
+}
+
+export function validateDogeAddress(address: string, testnet: boolean): ValidationResult {
+  const addr = address.trim();
+  const warnings: string[] = [];
+  try {
+    const decoded = b58check.decode(addr);
+    if (decoded.length !== 21) {
+      return { valid: false, error: 'Invalid Dogecoin Base58Check length.', warnings };
+    }
+    const ver = decoded[0]!;
+    const allowed = testnet ? [0x71, 0xc4] : [0x1e, 0x16];
+    if (!allowed.includes(ver)) {
+      return {
+        valid: false,
+        error: `Dogecoin address prefix byte 0x${ver.toString(16)} does not match ${testnet ? 'testnet' : 'mainnet'}.`,
+        warnings,
+      };
+    }
+    return {
+      valid: true,
+      normalizedAddress: addr,
+      addressType: ver === 0x1e || ver === 0x71 ? 'p2pkh' : 'p2sh',
+      warnings,
+    };
+  } catch {
+    return { valid: false, error: 'Invalid Dogecoin Base58Check checksum or format.', warnings };
+  }
+}
+
+export function validateEvmAddress(address: string): ValidationResult {
+  const addr = address.trim();
+  const warnings: string[] = [];
+  if (!/^0x[0-9a-fA-F]{40}$/.test(addr)) {
+    return { valid: false, error: 'EVM address must be 0x followed by 40 hexadecimal characters.', warnings };
+  }
+  const lower = addr.toLowerCase();
+  if (lower === '0x0000000000000000000000000000000000000000' || lower === '0x000000000000000000000000000000000000dead') {
+    return { valid: false, error: 'Burn or zero EVM address is prohibited as a receiving destination.', warnings };
+  }
+  const checksummed = toEip55Checksum(lower);
+  const isAllLower = addr === lower;
+  const isAllUpper = addr === '0x' + lower.slice(2).toUpperCase();
+  if (!isAllLower && !isAllUpper && addr !== checksummed) {
+    return {
+      valid: false,
+      error: 'Invalid EIP-55 mixed-case checksum. Verify every character of the address.',
+      warnings,
+    };
+  }
+  if (isAllLower || isAllUpper) {
+    warnings.push(`Address lacks EIP-55 mixed-case checksum; normalized to ${checksummed}.`);
+  }
+  return {
+    valid: true,
+    normalizedAddress: checksummed,
+    addressType: 'evm-eoa-or-contract',
+    warnings,
+  };
+}
+
+export function validateXmrAddress(address: string, testnet: boolean): ValidationResult {
+  const addr = address.trim();
+  const warnings: string[] = [];
+  if (addr.length !== 95 && addr.length !== 106) {
+    return { valid: false, error: 'Monero address must be 95 characters (standard/subaddress) or 106 characters (integrated).', warnings };
+  }
+  try {
+    const decoded = base58xmr.decode(addr);
+    if (decoded.length !== 69 && decoded.length !== 77) {
+      return { valid: false, error: 'Invalid Monero decoded payload length.', warnings };
+    }
+    const payload = decoded.slice(0, -4);
+    const checksum = decoded.slice(-4);
+    const expectedChecksum = keccak_256(payload).slice(0, 4);
+    for (let i = 0; i < 4; i++) {
+      if (checksum[i] !== expectedChecksum[i]) {
+        return { valid: false, error: 'Invalid Monero Keccak-256 address checksum.', warnings };
+      }
+    }
+    const prefix = payload[0]!;
+    // Mainnet: 18 (0x12) standard, 19 (0x13) integrated, 42 (0x2a) subaddress
+    // Stagenet: 24 (0x18) standard, 25 (0x19) integrated, 36 (0x24) subaddress
+    const prefixMap: Record<number, { net: 'main' | 'stage'; type: 'standard' | 'integrated' | 'subaddress'; len: number }> = {
+      0x12: { net: 'main', type: 'standard', len: 69 },
+      0x13: { net: 'main', type: 'integrated', len: 77 },
+      0x2a: { net: 'main', type: 'subaddress', len: 69 },
+      0x18: { net: 'stage', type: 'standard', len: 69 },
+      0x19: { net: 'stage', type: 'integrated', len: 77 },
+      0x24: { net: 'stage', type: 'subaddress', len: 69 },
+    };
+    const meta = prefixMap[prefix];
+    if (!meta || meta.len !== decoded.length) {
+      return { valid: false, error: `Unsupported or malformed Monero prefix byte 0x${prefix.toString(16)}.`, warnings };
+    }
+    if ((testnet && meta.net !== 'stage') || (!testnet && meta.net !== 'main')) {
+      return {
+        valid: false,
+        error: `Monero network mismatch: expected ${testnet ? 'stagenet' : 'mainnet'} address.`,
+        warnings,
+      };
+    }
+    // Verify both 32-byte public spend & view keys are valid Ed25519 curve points
+    const spendPub = payload.slice(1, 33);
+    const viewPub = payload.slice(33, 65);
+    try {
+      ed25519.Point.fromBytes(spendPub);
+      ed25519.Point.fromBytes(viewPub);
+    } catch {
+      return { valid: false, error: 'Monero spend or view public key is not a valid Ed25519 curve point.', warnings };
+    }
+    if (meta.type === 'standard') {
+      warnings.push('Monero primary address detected; prefer a unique subaddress (8...) per campaign or storefront to limit address correlation.');
+    }
+    return {
+      valid: true,
+      normalizedAddress: addr,
+      addressType: meta.type,
+      warnings,
+    };
+  } catch {
+    return { valid: false, error: 'Invalid Monero Cryptonote Base58 encoding.', warnings };
+  }
+}
+
+export function validateSolAddress(address: string): ValidationResult {
+  const addr = address.trim();
+  const warnings: string[] = [];
+  if (addr.length < 32 || addr.length > 44) {
+    return { valid: false, error: 'Solana address must be a 32-byte Base58 public key (32–44 characters).', warnings };
+  }
+  try {
+    const bytes = base58.decode(addr);
+    if (bytes.length !== 32) {
+      return { valid: false, error: 'Solana address must decode to exactly 32 bytes.', warnings };
+    }
+    if (bytes.every((b) => b === 0)) {
+      return { valid: false, error: 'Solana System Program (all-zero) address cannot be a donation destination.', warnings };
+    }
+    let onCurve = true;
+    try {
+      ed25519.Point.fromBytes(bytes);
+    } catch {
+      onCurve = false;
+      warnings.push('Solana public key is off-curve (PDA); verify this account can receive direct transfers.');
+    }
+    return {
+      valid: true,
+      normalizedAddress: addr,
+      addressType: onCurve ? 'ed25519-account' : 'pda-offcurve',
+      warnings,
+    };
+  } catch {
+    return { valid: false, error: 'Invalid Solana Base58 encoding.', warnings };
+  }
+}
+
+export function validateXrpDestinationTag(tagRaw: string | undefined): { valid: boolean; tag?: number; error?: string } {
+  if (tagRaw === undefined || tagRaw.trim() === '') return { valid: true };
+  const s = tagRaw.trim();
+  if (!/^(?:0|[1-9]\d{0,9})$/.test(s)) {
+    return { valid: false, error: 'XRP destination tag must be an unsigned 32-bit integer (0 to 4294967295).' };
+  }
+  const n = Number(s);
+  if (!Number.isSafeInteger(n) || n < 0 || n > 0xffffffff) {
+    return { valid: false, error: 'XRP destination tag exceeds uint32 maximum (4294967295).' };
+  }
+  return { valid: true, tag: n };
+}
+
+export function validateXrpAddress(target: ReceivingTarget, testnet: boolean): ValidationResult {
+  const addr = target.address.trim();
+  const warnings: string[] = [];
+  const tagCheck = validateXrpDestinationTag(target.destinationTag);
+  if (!tagCheck.valid) {
+    return { valid: false, error: tagCheck.error, warnings };
+  }
+  try {
+    const raw = base58xrp.decode(addr);
+    if (raw.length !== 25 && raw.length !== 35) {
+      return { valid: false, error: 'XRP address must be a Classic r-address (25 bytes) or X-Address (35 bytes).', warnings };
+    }
+    const payload = raw.slice(0, -4);
+    const checksum = raw.slice(-4);
+    const expected = sha256(sha256(payload)).slice(0, 4);
+    for (let i = 0; i < 4; i++) {
+      if (checksum[i] !== expected[i]) {
+        return { valid: false, error: 'Invalid XRP Ledger double-SHA256 address checksum.', warnings };
+      }
+    }
+
+    if (raw.length === 25) {
+      if (payload[0] !== 0x00) {
+        return { valid: false, error: 'Invalid XRP Classic address version byte.', warnings };
+      }
+      if (payload.slice(1).every((b) => b === 0)) {
+        return { valid: false, error: 'XRP zero account cannot be used as a receiving address.', warnings };
+      }
+      return {
+        valid: true,
+        normalizedAddress: addr,
+        addressType: 'classic',
+        embeddedDestinationTag: tagCheck.tag,
+        warnings,
+      };
+    }
+
+    // X-Address (35 bytes): 0x05 0x44 (mainnet) or 0x05 0x93 (testnet)
+    if (payload[0] !== 0x05 || (payload[1] !== 0x44 && payload[1] !== 0x93)) {
+      return { valid: false, error: 'Invalid XRP X-Address prefix bytes.', warnings };
+    }
+    const isXTest = payload[1] === 0x93;
+    if (isXTest !== testnet) {
+      return {
+        valid: false,
+        error: `XRP X-Address network mismatch: expected ${testnet ? 'testnet (T...)' : 'mainnet (X...)'}.`,
+        warnings,
+      };
+    }
+    const flag = payload[22]!;
+    if (flag !== 0x00 && flag !== 0x01) {
+      return { valid: false, error: 'Unsupported XRP X-Address tag flag.', warnings };
+    }
+    let embeddedTag: number | undefined;
+    if (flag === 0x01) {
+      embeddedTag = (payload[23]! | (payload[24]! << 8) | (payload[25]! << 16) | (payload[26]! << 24)) >>> 0;
+    }
+    if (tagCheck.tag !== undefined && embeddedTag !== undefined && tagCheck.tag !== embeddedTag) {
+      return {
+        valid: false,
+        error: `Conflicting destination tag: X-Address encodes ${embeddedTag}, explicit tag is ${tagCheck.tag}.`,
+        warnings,
+      };
+    }
+    if (tagCheck.tag !== undefined && embeddedTag === undefined) {
+      return {
+        valid: false,
+        error: 'X-Address encodes no destination tag; do not supply a separate destination tag with an X-Address.',
+        warnings,
+      };
+    }
+    return {
+      valid: true,
+      normalizedAddress: addr,
+      addressType: 'x-address',
+      embeddedDestinationTag: embeddedTag,
+      warnings,
+    };
+  } catch {
+    return { valid: false, error: 'Invalid XRP Base58 encoding or checksum.', warnings };
+  }
+}
+
+export function validateTrxAddress(address: string): ValidationResult {
+  const addr = address.trim();
+  const warnings: string[] = [];
+  if (!addr.startsWith('T') || addr.length !== 34) {
+    return { valid: false, error: 'TRON address must be a 34-character Base58Check string starting with T.', warnings };
+  }
+  try {
+    const decoded = b58check.decode(addr);
+    if (decoded.length !== 21 || decoded[0] !== 0x41) {
+      return { valid: false, error: 'Invalid TRON address prefix byte (expected 0x41).', warnings };
+    }
+    if (decoded.slice(1).every((b) => b === 0)) {
+      return { valid: false, error: 'Zero TRON address is not allowed.', warnings };
+    }
+    return {
+      valid: true,
+      normalizedAddress: addr,
+      addressType: 'tron-base58check',
+      warnings,
+    };
+  } catch {
+    return { valid: false, error: 'Invalid TRON Base58Check checksum.', warnings };
+  }
+}
+
+export function validateAddressForPair(
+  assetId: string,
+  networkId: string,
+  target: ReceivingTarget
+): ValidationResult {
+  const warnings: string[] = [];
+  const rawAddr = String(target?.address ?? '').trim();
+  if (!rawAddr) {
+    return { valid: false, error: 'Public receiving address is required.', warnings };
+  }
+  if (/[\s<>\u0000-\u001f]/.test(rawAddr)) {
+    const sec = detectSecretInput(rawAddr);
+    if (sec.detected) return { valid: false, error: sec.reason, warnings };
+    return { valid: false, error: 'Address contains disallowed whitespace or control/HTML characters.', warnings };
+  }
+  const secretCheck = detectSecretInput(rawAddr);
+  if (secretCheck.detected) {
+    return { valid: false, error: secretCheck.reason, warnings };
+  }
+
+  const pair = getSupportedPair(assetId, networkId);
+  if (!pair) {
+    return {
+      valid: false,
+      error: `Asset ${assetId} is not allowlisted on network ${networkId}.`,
+      warnings,
+    };
+  }
+  const net = getNetwork(networkId);
+  if (!net) {
+    return { valid: false, error: `Unknown network ${networkId}.`, warnings };
+  }
+
+  let result: ValidationResult;
+  switch (net.family) {
+    case 'utxo':
+      result = net.nativeAsset === 'DOGE'
+        ? validateDogeAddress(rawAddr, net.testnet)
+        : validateBtcAddress(rawAddr, net.testnet);
+      break;
+    case 'evm':
+      result = validateEvmAddress(rawAddr);
+      break;
+    case 'xmr':
+      result = validateXmrAddress(rawAddr, net.testnet);
+      break;
+    case 'solana':
+      result = validateSolAddress(rawAddr);
+      break;
+    case 'xrpl':
+      result = validateXrpAddress(target, net.testnet);
+      break;
+    case 'tron':
+      result = validateTrxAddress(rawAddr);
+      break;
+  }
+
+  if (result.valid && pair.issuerFreezeRisk) {
+    result.warnings.push(`${pair.assetId} on ${net.name} is an issuer-controlled stablecoin subject to contract freeze/blacklist policy.`);
+  }
+  if (result.valid && pair.nonStandardVoidReturn) {
+    result.warnings.push(`${pair.assetId} on ${net.name} uses a non-standard ERC-20 transfer (no boolean return value); GhosTip uses direct transfer calldata only.`);
+  }
+  return result;
+}
