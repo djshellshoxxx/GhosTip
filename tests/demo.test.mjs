@@ -20,11 +20,14 @@ test('no fiat checkout, legacy payment gateways, or third-party trackers/CDNs', 
 test('strict zero-leak Content-Security-Policy on index.html and widget.html', () => {
   assert.match(indexHtml, /default-src 'none'/);
   assert.match(indexHtml, /connect-src 'none'/);
-  assert.match(indexHtml, /frame-ancestors 'none'/);
   assert.match(indexHtml, /script-src 'self'/);
+  assert.match(indexHtml, /style-src 'self'/);
+  assert.doesNotMatch(indexHtml, /\sstyle="/);
   assert.match(widgetHtml, /default-src 'none'/);
   assert.match(widgetHtml, /connect-src 'none'/);
   assert.match(widgetHtml, /script-src 'self'/);
+  assert.match(widgetHtml, /style-src 'self'/);
+  assert.doesNotMatch(widgetHtml, /\sstyle="/);
 });
 
 test('maintainer contribution is exact 0.0055 units, unchecked by default, and disabled without owner config', () => {

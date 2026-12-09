@@ -315,36 +315,19 @@ export function proveTierThreshold(
     const fakeC = randomScalarNonZero();
     const fakeS = randomScalarNonZero();
 
-    let a0Hex: string;
-    let a1Hex: string;
-    let c0: bigint;
-    let c1: bigint;
-    let s0: bigint;
-    let s1: bigint;
-
-    if (bit === 0n) {
-      const A0 = mulPoint(H, k);
-      // Simulate branch 1: A1 = s1*H - c1*(Ci - G)
-      const A1 = mulPoint(H, fakeS).subtract(mulPoint(CiMinusG, fakeC));
-      a0Hex = pointToHex(A0);
-      a1Hex = pointToHex(A1);
-      const c = hashToScalar('GhosTip-ZK-BitOR-v1', context, String(i), ciHex, a0Hex, a1Hex);
-      c1 = fakeC;
-      s1 = fakeS;
-      c0 = modN(c - c1);
-      s0 = modN(k + c0 * ri);
-    } else {
-      // Simulate branch 0: A0 = s0*H - c0*Ci
-      const A0 = mulPoint(H, fakeS).subtract(mulPoint(Ci, fakeC));
-      const A1 = mulPoint(H, k);
-      a0Hex = pointToHex(A0);
-      a1Hex = pointToHex(A1);
-      const c = hashToScalar('GhosTip-ZK-BitOR-v1', context, String(i), ciHex, a0Hex, a1Hex);
-      c0 = fakeC;
-      s0 = fakeS;
-      c1 = modN(c - c0);
-      s1 = modN(k + c1 * ri);
-    }
+    const isOne = bit === 1n;
+    const Areal = mulPoint(H, k);
+    const fakeBase = isOne ? Ci : CiMinusG;
+    const Afake = mulPoint(H, fakeS).subtract(mulPoint(fakeBase, fakeC));
+    const a0Hex = pointToHex(isOne ? Afake : Areal);
+    const a1Hex = pointToHex(isOne ? Areal : Afake);
+    const c = hashToScalar('GhosTip-ZK-BitOR-v1', context, String(i), ciHex, a0Hex, a1Hex);
+    const cReal = modN(c - fakeC);
+    const sReal = modN(k + cReal * ri);
+    const c0 = isOne ? fakeC : cReal;
+    const c1 = isOne ? cReal : fakeC;
+    const s0 = isOne ? fakeS : sReal;
+    const s1 = isOne ? sReal : fakeS;
 
     bitProofs.push({
       bitCommitmentHex: ciHex,

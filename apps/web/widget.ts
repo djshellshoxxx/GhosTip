@@ -12,15 +12,18 @@ function $(id: string): HTMLElement {
 
 function mountSafeSvg(container: HTMLElement, svgMarkup: string): void {
   container.replaceChildren();
-  const doc = new DOMParser().parseFromString(svgMarkup, 'image/svg+xml');
+  const cleanMarkup = svgMarkup.replace(/\sstyle="[^"]*"/gi, '');
+  const doc = new DOMParser().parseFromString(cleanMarkup, 'image/svg+xml');
   const root = doc.documentElement;
   if (!root || root.nodeName.toLowerCase() !== 'svg') return;
+  root.removeAttribute('style');
   // Strip any script or event-handler attributes defensively
   for (const el of Array.from(root.querySelectorAll('*'))) {
     if (el.tagName.toLowerCase() === 'script') {
       el.remove();
       continue;
     }
+    el.removeAttribute('style');
     for (const attr of Array.from(el.attributes)) {
       if (attr.name.toLowerCase().startsWith('on')) el.removeAttribute(attr.name);
     }

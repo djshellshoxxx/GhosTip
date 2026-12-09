@@ -6,16 +6,17 @@
   <meta name="color-scheme" content="dark light">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'">
   <title>GhosTip Support Widget</title>
+  <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./assets/site.css">
   <script src="./assets/ghostip-widget.js" defer></script>
 </head>
 <body>
-  <main style="max-width:440px;padding:12px">
+  <main class="widget-main">
     <article class="card" aria-label="GhosTip cryptocurrency support widget">
       <p class="eyebrow">GHOSTIP &middot; NON-CUSTODIAL CRYPTO SUPPORT</p>
-      <h1 id="w-name" style="font-size:21px;margin:6px 0">Creator Support</h1>
+      <h1 id="w-name" class="widget-title">Creator Support</h1>
       <p id="w-bio" class="muted small-text"></p>
-      <div id="w-sig" class="pill" style="display:inline-block;margin:6px 0">VERIFYING PROFILE...</div>
+      <div id="w-sig" class="pill widget-sig">VERIFYING PROFILE...</div>
 
       <label for="w-target-select">Asset &amp; Exact Network</label>
       <select id="w-target-select"></select>
@@ -28,7 +29,7 @@
       <p class="muted small-text">Validated public receiving address:</p>
       <div id="w-address" class="mono-box">No valid creator profile provided in URL fragment.</div>
 
-      <div class="stack" style="margin-top:12px">
+      <div class="stack mt-12">
         <button id="w-copy-btn" class="button primary wide" type="button" disabled>Copy Public Address</button>
         <a id="w-wallet-link" class="button wide hidden" href="#" rel="noopener noreferrer">Open in Wallet</a>
       </div>

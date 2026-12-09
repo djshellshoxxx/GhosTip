@@ -269,6 +269,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="${standaloneCsp}">
+<link rel="icon" href="data:,">
 <title>Support ${safeName} (${safeAsset}) — GhosTip Standalone</title>
 <style>
 :root{color-scheme:${isLight ? 'light' : 'dark'};font-family:system-ui,-apple-system,Segoe UI,sans-serif}

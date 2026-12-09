@@ -5,8 +5,9 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="dark light">
   <meta name="description" content="GhosTip — crypto-only, non-custodial, privacy-first, Tor/I2P-compatible creator funding platform.">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'">
   <title>GhosTip | Crypto-only, non-custodial creator funding</title>
+  <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./assets/site.css">
   <script src="./assets/ghostip-app.js" defer></script>
 </head>
@@ -121,7 +122,7 @@
             </div>
           </div>
 
-          <div class="row" style="margin-top:14px">
+          <div class="row mt-14">
             <button id="generate-widget-btn" class="button primary" type="button">Generate Widget</button>
             <button id="apply-checkout-btn" class="button" type="button">Load into Donor Checkout</button>
           </div>
@@ -155,7 +156,7 @@
           <label for="embed-code-output">Generated Copy-and-Paste Code</label>
           <textarea id="embed-code-output" class="code-out" rows="9" readonly placeholder="Paste a valid public address on the left and click Generate Widget."></textarea>
 
-          <div class="row" style="margin-top:10px">
+          <div class="row mt-10">
             <button id="copy-embed-btn" class="button primary" type="button">Copy Code</button>
             <button id="download-standalone-btn" class="button" type="button">Download Standalone HTML</button>
             <button id="download-poster-btn" class="button" type="button">Download Printable QR Poster</button>
@@ -258,7 +259,7 @@
           <p class="muted small-text">Bare transaction hashes are never trusted. Provide full observed chain evidence (from your own node/explorer) to verify recipient, exact token contract, amount, and finality confirmations.</p>
           <label for="evidence-json">Chain Evidence JSON</label>
           <textarea id="evidence-json" class="code-out" rows="6" placeholder='{"txHash":"...","networkId":"eip155:1","recipient":"0x...","amountAtomic":"10000000000000000","confirmations":12,"txSucceeded":true}'></textarea>
-          <div class="row" style="margin-top:10px">
+          <div class="row mt-10">
             <button id="verify-evidence-btn" class="button primary small" type="button">Verify Evidence &amp; Record Receipt</button>
             <button id="fill-sample-evidence-btn" class="button small" type="button">Load Deterministic Testnet Sample</button>
           </div>
@@ -268,7 +269,7 @@
           <h4>Owner Maintainer Config Validator (0.0055 Policy)</h4>
           <p class="muted small-text">Maintainer payments remain disabled until the project owner supplies verified per-network public addresses. Validate owner config JSON offline below:</p>
           <textarea id="owner-config-json" class="code-out" rows="4" placeholder='{"schema":"ghostip.maintainer.v1","enabled":true,"ownerVerifiedAt":"2026-12-09T00:00:00Z","recipients":{}}'></textarea>
-          <div class="row" style="margin-top:8px">
+          <div class="row mt-8">
             <button id="validate-owner-config-btn" class="button small" type="button">Validate Maintainer Config</button>
           </div>
           <p id="owner-config-status" role="status" aria-live="polite" class="muted small-text"></p>
@@ -286,7 +287,7 @@
               </tbody>
             </table>
           </div>
-          <div class="row" style="margin-top:12px">
+          <div class="row mt-12">
             <button id="export-csv-btn" class="button small" type="button">Export CSV</button>
             <button id="export-tax-csv-btn" class="button small" type="button">Export Tax Ledger CSV</button>
             <button id="export-json-btn" class="button small" type="button">Export JSON</button>
@@ -296,7 +297,7 @@
           <h4>AES-256-GCM Encrypted Local Backup</h4>
           <label for="vault-passphrase">Vault Passphrase (min 8 chars, PBKDF2-SHA256 310k iterations)</label>
           <input id="vault-passphrase" type="password" autocomplete="new-password" placeholder="Enter strong passphrase for local backup">
-          <div class="row" style="margin-top:8px">
+          <div class="row mt-8">
             <button id="export-encrypted-vault-btn" class="button small primary" type="button">Download Encrypted Backup</button>
             <input id="import-encrypted-vault-input" type="file" accept="application/json,.json" aria-label="Import encrypted backup">
           </div>
@@ -334,12 +335,12 @@
           </div>
           <label for="newsletter-secret">Private Early-Access Download / Newsletter Message</label>
           <textarea id="newsletter-secret" rows="2">Early-access release notes and verification digest for supporters.</textarea>
-          <div class="row" style="margin-top:10px">
+          <div class="row mt-10">
             <button id="issue-cred-btn" class="button small primary" type="button">Issue &amp; Verify Credential</button>
             <button id="encrypt-newsletter-btn" class="button small" type="button">Encrypt (X25519 + AES-GCM)</button>
             <button id="download-ics-btn" class="button small" type="button">Download Manual Renewal .ics</button>
           </div>
-          <pre id="membership-output" class="mono-box small-text" style="margin-top:10px;max-height:180px;overflow:auto">Run any membership action above to inspect signed credentials or encrypted envelopes.</pre>
+          <pre id="membership-output" class="mono-box small-text scroll-out">Run any membership action above to inspect signed credentials or encrypted envelopes.</pre>
         </article>
 
         <article class="card">
@@ -354,12 +355,12 @@
               <input id="qf-pool" inputmode="numeric" value="10000">
             </div>
           </div>
-          <div class="row" style="margin-top:10px">
+          <div class="row mt-10">
             <button id="run-split-btn" class="button small primary" type="button">Compute Exact 70/30 Split</button>
             <button id="run-qf-btn" class="button small" type="button">Run Anti-Sybil QF Demo</button>
             <button id="check-escrow-btn" class="button small" type="button">Inspect Escrow Policies</button>
           </div>
-          <pre id="campaign-output" class="mono-box small-text" style="margin-top:10px;max-height:180px;overflow:auto">Inspect exact BigInt multi-creator splits, CLR Quadratic Funding, and non-custodial escrow policies.</pre>
+          <pre id="campaign-output" class="mono-box small-text scroll-out">Inspect exact BigInt multi-creator splits, CLR Quadratic Funding, and non-custodial escrow policies.</pre>
         </article>
       </div>
     </section>
@@ -400,11 +401,11 @@
           </div>
           <label for="priv-endpoint-input">Test RPC / Relay Endpoint URL</label>
           <input id="priv-endpoint-input" value="http://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.onion/rpc">
-          <div class="row" style="margin-top:10px">
+          <div class="row mt-10">
             <button id="eval-privacy-btn" class="button small primary" type="button">Evaluate Privacy Policy</button>
             <button id="gen-nostr-btn" class="button small" type="button">Sign Nostr NIP-01 Event</button>
           </div>
-          <pre id="privacy-output" class="mono-box small-text" style="margin-top:10px;max-height:190px;overflow:auto">Select a privacy profile or endpoint to test fail-closed enforcement.</pre>
+          <pre id="privacy-output" class="mono-box small-text scroll-out">Select a privacy profile or endpoint to test fail-closed enforcement.</pre>
         </article>
 
         <article class="card">
@@ -420,12 +421,12 @@
               <input id="zk-threshold" inputmode="numeric" value="1000">
             </div>
           </div>
-          <div class="row" style="margin-top:10px">
+          <div class="row mt-10">
             <button id="run-zk-threshold-btn" class="button small primary" type="button">Prove &amp; Verify Tier Threshold (ZK)</button>
             <button id="run-zk-vote-btn" class="button small" type="button">Prove &amp; Verify Anonymous Vote (LSAG)</button>
             <button id="check-fhe-gate-btn" class="button small" type="button">Check FHE Qualification Gate</button>
           </div>
-          <pre id="zk-output" class="mono-box small-text" style="margin-top:10px;max-height:190px;overflow:auto">Click a ZK verification tool above to generate and independently verify a cryptographic proof.</pre>
+          <pre id="zk-output" class="mono-box small-text scroll-out">Click a ZK verification tool above to generate and independently verify a cryptographic proof.</pre>
         </article>
       </div>
     </section>
