@@ -1,0 +1,389 @@
+import { ed25519, x25519 } from '@noble/curves/ed25519.js';
+import { hkdf } from '@noble/hashes/hkdf.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { base64, hex, utf8 } from '@scure/base';
+import { getSupportedPair } from '../registry/index.ts';
+import type { AssetId } from '../registry/index.ts';
+import { parseDecimalToAtomic } from '../core/index.ts';
+import { canonicalJson } from '../profile/index.ts';
+
+export type MembershipPassType = 'prepaid' | 'gift' | 'lifetime';
+
+export interface MembershipTier {
+  schema: 'ghostip.tier.v1';
+  id: string;
+  name: string;
+  assetId: AssetId;
+  networkId: string;
+  minAmountDecimal: string;
+  minAmountAtomic: string;
+  durationDays: number;
+  perks: string[];
+}
+
+export interface SupporterCredential {
+  schema: 'ghostip.credential.v1';
+  credentialId: string;
+  tierId: string;
+  tierName: string;
+  passType: MembershipPassType;
+  issuedAtIso: string;
+  expiresAtIso: string | null;
+  receiptTxHash: string;
+  publicBadge: {
+    tierName: string;
+    displayName: string;
+    publicOptIn: boolean;
+  };
+  issuerPublicKeyHex: string;
+  signatureHex: string;
+}
+
+export interface CredentialRevocation {
+  schema: 'ghostip.revocation.v1';
+  credentialId: string;
+  reason: string;
+  revokedAtIso: string;
+  issuerPublicKeyHex: string;
+  signatureHex: string;
+}
+
+export interface ManualRecurringReminder {
+  schema: 'ghostip.reminder.v1';
+  autoDebitSupported: false;
+  notice: string;
+  creatorName: string;
+  assetId: AssetId;
+  networkId: string;
+  amountDecimal: string;
+  cadenceDays: number;
+  nextDueIso: string;
+  icsCalendar: string;
+}
+
+export interface MessagingKeypair {
+  publicKeyHex: string;
+  privateKeyHex: string;
+}
+
+export interface EncryptedSupporterMessage {
+  schema: 'ghostip.encrypted-message.v1';
+  cipher: 'X25519-HKDF-SHA256-AES-256-GCM';
+  ephemeralPublicKeyHex: string;
+  recipientPublicKeyHex: string;
+  context: string;
+  ivB64: string;
+  ciphertextB64: string;
+}
+
+export interface ObsAlertPayload {
+  schema: 'ghostip.obs-alert.v1';
+  relayUrl: string;
+  sanitizedText: string;
+  assetId: AssetId;
+  amountDecimal: string;
+  timestampIso: string;
+}
+
+const DOMAIN_CRED = 'GhosTip-Credential-v1:';
+const DOMAIN_REVOKE = 'GhosTip-Revocation-v1:';
+
+export function createMembershipTier(input: {
+  id: string;
+  name: string;
+  assetId: AssetId;
+  networkId: string;
+  minAmountDecimal: string;
+  durationDays: number;
+  perks: string[];
+}): MembershipTier {
+  const pair = getSupportedPair(input.assetId, input.networkId);
+  if (!pair) throw new Error(`Unsupported membership asset/network: ${input.assetId}@${input.networkId}`);
+  const minAtomic = parseDecimalToAtomic(input.minAmountDecimal, pair.decimals);
+  if (!Number.isInteger(input.durationDays) || input.durationDays < 1 || input.durationDays > 3650) {
+    throw new Error('Membership durationDays must be between 1 and 3650.');
+  }
+  return {
+    schema: 'ghostip.tier.v1',
+    id: input.id.trim().slice(0, 64),
+    name: input.name.trim().slice(0, 80),
+    assetId: input.assetId,
+    networkId: input.networkId,
+    minAmountDecimal: input.minAmountDecimal.trim(),
+    minAmountAtomic: minAtomic.toString(),
+    durationDays: input.durationDays,
+    perks: input.perks.map((p) => p.trim().slice(0, 120)).filter(Boolean).slice(0, 12),
+  };
+}
+
+function credSigningPayload(cred: Omit<SupporterCredential, 'signatureHex'>): Uint8Array {
+  return sha256(utf8.decode(DOMAIN_CRED + canonicalJson(cred)));
+}
+
+function revokeSigningPayload(rev: Omit<CredentialRevocation, 'signatureHex'>): Uint8Array {
+  return sha256(utf8.decode(DOMAIN_REVOKE + canonicalJson(rev)));
+}
+
+export function issueSupporterCredential(input: {
+  tier: MembershipTier;
+  passType: MembershipPassType;
+  supporterHandle: string;
+  publicBadgeOptIn: boolean;
+  receiptTxHash: string;
+  creatorPrivateKeyHex: string;
+  issuedAtMs?: number;
+}): SupporterCredential {
+  const priv = hex.decode(input.creatorPrivateKeyHex);
+  const pubHex = hex.encode(ed25519.getPublicKey(priv));
+  const nowMs = input.issuedAtMs ?? Date.now();
+  const idBytes = new Uint8Array(12);
+  globalThis.crypto.getRandomValues(idBytes);
+  const credentialId = 'gtc_' + hex.encode(idBytes);
+
+  const expiresAtIso = input.passType === 'lifetime'
+    ? null
+    : new Date(nowMs + input.tier.durationDays * 86_400_000).toISOString();
+
+  const unsigned: Omit<SupporterCredential, 'signatureHex'> = {
+    schema: 'ghostip.credential.v1',
+    credentialId,
+    tierId: input.tier.id,
+    tierName: input.tier.name,
+    passType: input.passType,
+    issuedAtIso: new Date(nowMs).toISOString(),
+    expiresAtIso,
+    receiptTxHash: input.receiptTxHash.trim(),
+    publicBadge: {
+      tierName: input.tier.name,
+      displayName: input.publicBadgeOptIn ? input.supporterHandle.trim().slice(0, 64) : 'Anonymous Supporter',
+      publicOptIn: input.publicBadgeOptIn,
+    },
+    issuerPublicKeyHex: pubHex,
+  };
+  const sig = ed25519.sign(credSigningPayload(unsigned), priv);
+  return { ...unsigned, signatureHex: hex.encode(sig) };
+}
+
+export function createRevocationEntry(
+  credentialId: string,
+  reason: string,
+  creatorPrivateKeyHex: string
+): CredentialRevocation {
+  const priv = hex.decode(creatorPrivateKeyHex);
+  const pubHex = hex.encode(ed25519.getPublicKey(priv));
+  const unsigned: Omit<CredentialRevocation, 'signatureHex'> = {
+    schema: 'ghostip.revocation.v1',
+    credentialId,
+    reason: reason.trim().slice(0, 140),
+    revokedAtIso: new Date().toISOString(),
+    issuerPublicKeyHex: pubHex,
+  };
+  const sig = ed25519.sign(revokeSigningPayload(unsigned), priv);
+  return { ...unsigned, signatureHex: hex.encode(sig) };
+}
+
+export function verifySupporterCredential(
+  cred: SupporterCredential,
+  expectedIssuerPublicKeyHex: string,
+  revocations: readonly CredentialRevocation[] = [],
+  nowMs: number = Date.now()
+): { valid: boolean; error?: string } {
+  if (!cred || cred.schema !== 'ghostip.credential.v1') {
+    return { valid: false, error: 'Invalid credential schema.' };
+  }
+  if (cred.issuerPublicKeyHex.toLowerCase() !== expectedIssuerPublicKeyHex.toLowerCase()) {
+    return { valid: false, error: 'Credential issuer public key mismatch.' };
+  }
+  try {
+    const { signatureHex, ...unsigned } = cred;
+    const ok = ed25519.verify(hex.decode(signatureHex), credSigningPayload(unsigned), hex.decode(cred.issuerPublicKeyHex));
+    if (!ok) return { valid: false, error: 'Invalid Ed25519 credential signature.' };
+  } catch {
+    return { valid: false, error: 'Malformed credential cryptographic fields.' };
+  }
+
+  if (cred.expiresAtIso !== null) {
+    const expMs = Date.parse(cred.expiresAtIso);
+    if (Number.isNaN(expMs) || nowMs > expMs) {
+      return { valid: false, error: 'Membership credential has expired.' };
+    }
+  }
+
+  for (const rev of revocations) {
+    if (rev.credentialId !== cred.credentialId) continue;
+    if (rev.issuerPublicKeyHex.toLowerCase() !== expectedIssuerPublicKeyHex.toLowerCase()) continue;
+    try {
+      const { signatureHex, ...unsignedRev } = rev;
+      const validRev = ed25519.verify(
+        hex.decode(signatureHex),
+        revokeSigningPayload(unsignedRev),
+        hex.decode(rev.issuerPublicKeyHex)
+      );
+      if (validRev) {
+        return { valid: false, error: `Credential revoked: ${rev.reason}` };
+      }
+    } catch {
+      // Ignore malformed revocation entry from third party
+    }
+  }
+
+  return { valid: true };
+}
+
+function formatIcsDate(iso: string): string {
+  return new Date(iso).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+}
+
+export function buildManualRecurringReminder(input: {
+  creatorName: string;
+  assetId: AssetId;
+  networkId: string;
+  amountDecimal: string;
+  cadenceDays: number;
+  startIso?: string;
+}): ManualRecurringReminder {
+  const pair = getSupportedPair(input.assetId, input.networkId);
+  if (!pair) throw new Error(`Unsupported asset/network: ${input.assetId}@${input.networkId}`);
+  parseDecimalToAtomic(input.amountDecimal, pair.decimals);
+  const startIso = input.startIso ?? new Date().toISOString();
+  const nextDueMs = Date.parse(startIso) + input.cadenceDays * 86_400_000;
+  const nextDueIso = new Date(nextDueMs).toISOString();
+  const safeCreator = input.creatorName.replace(/[\r\n,;]/g, ' ').trim().slice(0, 64);
+
+  const icsCalendar = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//GhosTip//Manual Non-Custodial Reminder//EN',
+    'BEGIN:VEVENT',
+    `DTSTART:${formatIcsDate(nextDueIso)}`,
+    `RRULE:FREQ=DAILY;INTERVAL=${Math.max(1, Math.floor(input.cadenceDays))}`,
+    `SUMMARY:GhosTip manual donation reminder for ${safeCreator} (${input.amountDecimal} ${input.assetId})`,
+    'DESCRIPTION:Non-custodial reminder only. Open your wallet and verify destination address before sending.',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
+  ].join('\r\n');
+
+  return {
+    schema: 'ghostip.reminder.v1',
+    autoDebitSupported: false,
+    notice: 'Non-custodial wallets cannot be auto-debited unattended. Use this local calendar reminder to approve each renewal in your wallet.',
+    creatorName: safeCreator,
+    assetId: input.assetId,
+    networkId: input.networkId,
+    amountDecimal: input.amountDecimal,
+    cadenceDays: input.cadenceDays,
+    nextDueIso,
+    icsCalendar,
+  };
+}
+
+export function generateMessagingKeypair(): MessagingKeypair {
+  const { secretKey, publicKey } = x25519.keygen();
+  return {
+    privateKeyHex: hex.encode(secretKey),
+    publicKeyHex: hex.encode(publicKey),
+  };
+}
+
+export async function encryptForSupporter(
+  plaintext: string,
+  recipientPublicKeyHex: string,
+  context = 'ghostip-private-content'
+): Promise<EncryptedSupporterMessage> {
+  const recipientPub = hex.decode(recipientPublicKeyHex);
+  if (recipientPub.length !== 32) throw new Error('Invalid X25519 recipient public key length.');
+  const eph = x25519.keygen();
+  const shared = x25519.getSharedSecret(eph.secretKey, recipientPub);
+  const salt = sha256(new Uint8Array([...eph.publicKey, ...recipientPub]));
+  const aesKeyBytes = hkdf(sha256, shared, salt, utf8.decode(`GhosTip-Msg-v1:${context}`), 32);
+
+  const aesKey = await globalThis.crypto.subtle.importKey('raw', aesKeyBytes as BufferSource, 'AES-GCM', false, ['encrypt']);
+  const iv = new Uint8Array(12);
+  globalThis.crypto.getRandomValues(iv);
+  const ct = await globalThis.crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv, additionalData: utf8.decode(context) as BufferSource },
+    aesKey,
+    utf8.decode(plaintext) as BufferSource
+  );
+  // Zeroize derived key material buffer
+  aesKeyBytes.fill(0);
+  shared.fill(0);
+
+  return {
+    schema: 'ghostip.encrypted-message.v1',
+    cipher: 'X25519-HKDF-SHA256-AES-256-GCM',
+    ephemeralPublicKeyHex: hex.encode(eph.publicKey),
+    recipientPublicKeyHex: recipientPublicKeyHex.toLowerCase(),
+    context,
+    ivB64: base64.encode(iv),
+    ciphertextB64: base64.encode(new Uint8Array(ct)),
+  };
+}
+
+export async function decryptBySupporter(
+  envelope: EncryptedSupporterMessage,
+  recipientPrivateKeyHex: string
+): Promise<string> {
+  if (!envelope || envelope.schema !== 'ghostip.encrypted-message.v1') {
+    throw new Error('Unsupported encrypted supporter message format.');
+  }
+  const priv = hex.decode(recipientPrivateKeyHex);
+  const myPub = x25519.getPublicKey(priv);
+  const ephPub = hex.decode(envelope.ephemeralPublicKeyHex);
+  const shared = x25519.getSharedSecret(priv, ephPub);
+  const salt = sha256(new Uint8Array([...ephPub, ...myPub]));
+  const aesKeyBytes = hkdf(sha256, shared, salt, utf8.decode(`GhosTip-Msg-v1:${envelope.context}`), 32);
+
+  try {
+    const aesKey = await globalThis.crypto.subtle.importKey('raw', aesKeyBytes as BufferSource, 'AES-GCM', false, ['decrypt']);
+    const pt = await globalThis.crypto.subtle.decrypt(
+      {
+        name: 'AES-GCM',
+        iv: base64.decode(envelope.ivB64) as BufferSource,
+        additionalData: utf8.decode(envelope.context) as BufferSource,
+      },
+      aesKey,
+      base64.decode(envelope.ciphertextB64) as BufferSource
+    );
+    return utf8.encode(new Uint8Array(pt));
+  } finally {
+    aesKeyBytes.fill(0);
+    shared.fill(0);
+  }
+}
+
+export function createObsAlertPayload(input: {
+  relayUrl: string;
+  supporterLabel: string;
+  assetId: AssetId;
+  amountDecimal: string;
+  message?: string;
+}): ObsAlertPayload {
+  let parsed: URL;
+  try {
+    parsed = new URL(input.relayUrl);
+  } catch {
+    throw new Error('Invalid OBS relay URL.');
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isLocalhost = host === '127.0.0.1' || host === 'localhost' || host === '[::1]';
+  if (!isLocalhost || (parsed.protocol !== 'ws:' && parsed.protocol !== 'http:')) {
+    throw new Error('OBS livestream alerts require an explicit localhost relay (ws://127.0.0.1 or http://127.0.0.1) to prevent metadata leakage.');
+  }
+  const stripHtml = (s: string) => s.replace(/<[^>]*>/g, '').replace(/[\u0000-\u001f]/g, '').trim();
+  const supporter = stripHtml(input.supporterLabel).slice(0, 48) || 'Supporter';
+  const msg = stripHtml(input.message ?? '').slice(0, 140);
+  const sanitizedText = msg
+    ? `${supporter} sent ${input.amountDecimal} ${input.assetId}: ${msg}`
+    : `${supporter} sent ${input.amountDecimal} ${input.assetId}`;
+
+  return {
+    schema: 'ghostip.obs-alert.v1',
+    relayUrl: input.relayUrl,
+    sanitizedText,
+    assetId: input.assetId,
+    amountDecimal: input.amountDecimal,
+    timestampIso: new Date().toISOString(),
+  };
+}

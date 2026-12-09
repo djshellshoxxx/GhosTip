@@ -10,6 +10,7 @@ import type { ChainAdapter, CreateRequestParams, PaymentRequest, WalletCapabilit
 
 export * from './shared.ts';
 export { utxoAdapter, evmAdapter, xmrAdapter, solanaAdapter, xrplAdapter, tronAdapter, encodeErc20TransferCalldata, executeEip1193Payment };
+export type { Eip1193Provider } from './evm/index.ts';
 
 const ADAPTER_BY_FAMILY: Readonly<Record<string, ChainAdapter>> = Object.freeze({
   utxo: utxoAdapter,
