@@ -46,8 +46,13 @@ def verify_download(browser, host, destination):
         context.close()
 
 
-def verify_offline(browser, destination):
-    context = browser.new_context(viewport=VIEWPORT, offline=True, service_workers="block")
+def verify_offline(browser, destination, engine):
+    # Pinned Linux WebKit rejects even local file: navigation with pre-navigation
+    # offline emulation in hosted CI. Keep the literal file and actively deny every
+    # HTTP(S) and WS(S) path in every engine; still add offline mode where supported.
+    context = browser.new_context(
+        viewport=VIEWPORT, offline=engine != "webkit", service_workers="block",
+    )
     try:
         unexpected = []
         block_unexpected(context, set(), unexpected)
@@ -100,8 +105,9 @@ def main():
                     try:
                         destination = downloads / f"{engine}-standalone.html"
                         verify_download(browser, f"127.0.0.1:{port}", destination)
-                        verify_offline(browser, destination)
-                        print(f"PASS [{engine}]: 320px Studio download and offline standalone")
+                        verify_offline(browser, destination, engine)
+                        mode = "network denied" if engine == "webkit" else "network denied + offline emulation"
+                        print(f"PASS [{engine}]: 320px Studio download and standalone file ({mode})")
                     finally:
                         browser.close()
         finally:

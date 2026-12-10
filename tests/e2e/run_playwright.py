@@ -53,8 +53,8 @@ def block_unexpected(context, allowed_origins, unexpected):
         unexpected.append(f"{url.scheme}://{url.netloc}")
         socket.close()
 
-    context.route("**/*", guard)
-    context.route_web_socket("**/*", reject_socket)
+    context.route(re.compile(r"^https?://"), guard)
+    context.route_web_socket(re.compile(r"^wss?://"), reject_socket)
 
 
 def run_suite_for_browser(p, browser_name: str, app_port: int, host_dir: Path, host_port: int):
@@ -328,6 +328,15 @@ def run_suite_for_browser(p, browser_name: str, app_port: int, host_dir: Path, h
         expect(page.locator("#copy-status")).to_contain_text(re.compile(r"copied|selected", re.I), timeout=3000)
         assert page.locator("svg[role='img']").count() == 1
 
+        # Inspect both top-level fixture origins. The sandboxed iframe intentionally
+        # cannot access Navigator.serviceWorker and must not be inspected here.
+        no_registrations = (
+            "async () => !navigator.serviceWorker || !(await navigator.serviceWorker.getRegistrations()).length"
+        )
+        assert page.evaluate(no_registrations), f"[{browser_name}] Unexpected service worker at the embed host"
+        page.goto(f"{base_url}/index.html", wait_until="networkidle")
+        assert page.evaluate(no_registrations), f"[{browser_name}] Unexpected service worker at the app origin"
+
         # 9. Tablet (768px) and Mobile (320px) responsive layout overflow checks
         for width, height, label in [(768, 1024, "tablet-768px"), (320, 640, "mobile-320px")]:
             vp_ctx = browser.new_context(viewport={"width": width, "height": height})
@@ -337,9 +346,7 @@ def run_suite_for_browser(p, browser_name: str, app_port: int, host_dir: Path, h
             vp_page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
             vp_page.on("pageerror", lambda err: page_errors.append(str(err)))
             vp_page.goto(f"{base_url}/index.html", wait_until="networkidle")
-            assert vp_page.evaluate(
-                "async () => !navigator.serviceWorker || !(await navigator.serviceWorker.getRegistrations()).length"
-            ), f"[{browser_name}] Unexpected service worker at {label}"
+            assert vp_page.evaluate(no_registrations), f"[{browser_name}] Unexpected service worker at {label}"
             overflow = vp_page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
             assert overflow <= 12, f"[{browser_name}] {label} horizontal overflow: {overflow}px"
             vp_ctx.close()

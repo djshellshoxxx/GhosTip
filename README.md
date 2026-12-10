@@ -1,6 +1,6 @@
 # GhosTip
 
-**Support creators. Not gatekeepers.** A crypto-only, client-side-first, non-custodial creator funding, donation, membership, crowdfunding, and privacy platform built to run identically across GitHub Pages, custom domains, Tor `.onion` v3 services, I2P `.i2p` eepsites, and offline standalone HTML files.
+**Support creators. Not gatekeepers.** A crypto-only, client-side-first, non-custodial creator funding, donation, membership, crowdfunding, and privacy platform built for static HTTPS hosting and an offline standalone HTML export. Optional Tor `.onion` and I2P `.i2p` self-hosting guidance is available; end-to-end native Tor/I2P routing remains unqualified.
 
 > **Pre-Audit Security Notice:** All automated unit, property-based/fuzz, adversarial security, stress, and cross-browser E2E qualification suites pass, and maintainer payouts remain disabled pending owner-supplied receiving addresses. Independent third-party security/cryptography review and explicit owner sign-off are required before authorizing high-value production mainnet use. Never paste seed phrases or private keys into any website.
 
