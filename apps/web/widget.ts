@@ -1,7 +1,7 @@
 import { decodeProfileFromHash, verifySignedProfile, type CreatorProfile, type SignedCreatorProfile } from '../../packages/profile/index.ts';
 import { createPaymentRequest, validateDestination } from '../../packages/adapters/index.ts';
 import { generateQrSvg } from '../../packages/embed/index.ts';
-import { getNetwork, getSupportedPair } from '../../packages/registry/index.ts';
+import { getAsset, getNetwork, getSupportedPair } from '../../packages/registry/index.ts';
 import { parseDecimalToAtomic } from '../../packages/core/index.ts';
 
 function $(id: string): HTMLElement {
@@ -52,6 +52,8 @@ function initWidget(): void {
   const selectEl = $('w-target-select') as HTMLSelectElement;
   const contractEl = $('w-contract');
   const tagEl = $('w-tag');
+  const amountInput = $('w-amount') as HTMLInputElement;
+  const presetsEl = $('w-presets');
   const qrEl = $('w-qr');
   const addrEl = $('w-address');
   const copyBtn = $('w-copy-btn') as HTMLButtonElement;
@@ -109,10 +111,45 @@ function initWidget(): void {
   });
 
   let currentAddress = '';
-  const renderSelected = () => {
+
+  const renderAmountView = () => {
     const target = validTargets[Number(selectEl.value) || 0]!;
     const pair = getSupportedPair(target.assetId, target.networkId)!;
     const net = getNetwork(target.networkId)!;
+    if (!currentAddress) return;
+
+    const rawAmt = amountInput.value.trim();
+    try {
+      const atomic = parseDecimalToAtomic(rawAmt, pair.decimals);
+      const req = createPaymentRequest({
+        assetId: target.assetId,
+        networkId: target.networkId,
+        target: { address: currentAddress, destinationTag: target.destinationTag, memo: target.memo },
+        amountAtomic: atomic,
+        label: profile.name,
+      });
+
+      mountSafeSvg(qrEl, generateQrSvg(req.uri ?? currentAddress, `${target.assetId} QR for ${profile.name} on ${net.name}`));
+      if (req.uri && !req.copyFallbackRequired) {
+        walletLink.href = req.uri;
+        walletLink.textContent = `Open in ${target.assetId} Wallet (${req.amountDecimal} ${target.assetId})`;
+        walletLink.classList.remove('hidden');
+      } else {
+        walletLink.classList.add('hidden');
+      }
+      statusEl.textContent = `Validated for ${net.name} (${req.amountDecimal} ${target.assetId}).`;
+    } catch (err) {
+      walletLink.classList.add('hidden');
+      mountSafeSvg(qrEl, generateQrSvg(currentAddress, `${target.assetId} QR for ${profile.name} on ${net.name}`));
+      statusEl.textContent = err instanceof Error ? err.message : 'Enter a valid positive amount.';
+    }
+    notifyParentHeight();
+  };
+
+  const renderSelected = (resetAmount: boolean) => {
+    const target = validTargets[Number(selectEl.value) || 0]!;
+    const pair = getSupportedPair(target.assetId, target.networkId)!;
+    const asset = getAsset(target.assetId);
     const validation = validateDestination(target.assetId, target.networkId, target);
     if (!validation.valid || !validation.normalizedAddress) return;
 
@@ -134,28 +171,41 @@ function initWidget(): void {
       tagEl.classList.add('hidden');
     }
 
-    const defaultDec = pair.decimals === 6 ? '10' : '0.01';
-    const req = createPaymentRequest({
-      assetId: target.assetId,
-      networkId: target.networkId,
-      target: { address: currentAddress, destinationTag: target.destinationTag },
-      amountAtomic: parseDecimalToAtomic(defaultDec, pair.decimals),
-      label: profile.name,
-    });
-
-    mountSafeSvg(qrEl, generateQrSvg(req.uri ?? currentAddress, `${target.assetId} QR for ${profile.name} on ${net.name}`));
-    if (req.uri && !req.copyFallbackRequired) {
-      walletLink.href = req.uri;
-      walletLink.textContent = `Open in ${target.assetId} Wallet`;
-      walletLink.classList.remove('hidden');
-    } else {
-      walletLink.classList.add('hidden');
+    const defaultDec = asset?.isStablecoin ? '10' : '0.01';
+    if (resetAmount || amountInput.dataset.userEdited !== '1') {
+      amountInput.value = defaultDec;
     }
-    statusEl.textContent = `Validated for ${net.name}.`;
-    notifyParentHeight();
+
+    presetsEl.replaceChildren();
+    const presets = (profile.presets && profile.presets.length > 0)
+      ? profile.presets
+      : asset?.isStablecoin
+        ? ['5', '15', '50', '100']
+        : ['0.005', '0.01', '0.05', '0.1'];
+    for (const p of presets) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'button small';
+      btn.textContent = `${p} ${target.assetId}`;
+      btn.addEventListener('click', () => {
+        amountInput.dataset.userEdited = '1';
+        amountInput.value = p;
+        renderAmountView();
+      });
+      presetsEl.appendChild(btn);
+    }
+
+    renderAmountView();
   };
 
-  selectEl.addEventListener('change', renderSelected);
+  selectEl.addEventListener('change', () => {
+    amountInput.dataset.userEdited = '0';
+    renderSelected(true);
+  });
+  amountInput.addEventListener('input', () => {
+    amountInput.dataset.userEdited = '1';
+    renderAmountView();
+  });
   copyBtn.addEventListener('click', async () => {
     if (!currentAddress) return;
     try {
@@ -166,7 +216,7 @@ function initWidget(): void {
     }
   });
 
-  renderSelected();
+  renderSelected(true);
 }
 
 initWidget();

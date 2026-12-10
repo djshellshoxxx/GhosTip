@@ -309,6 +309,18 @@ th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--bor
 th { color: var(--muted); font-weight: 700; }
 
 .hidden { display: none !important; }
+.target-chip {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--input-bg);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
 
 footer {
   border-top: 1px solid var(--border);

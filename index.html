@@ -122,6 +122,14 @@
             </div>
           </div>
 
+          <label for="studio-presets">Suggested Preset Amounts (comma-separated, optional)</label>
+          <input id="studio-presets" autocomplete="off" maxlength="80" placeholder="e.g. 0.005, 0.01, 0.05">
+
+          <div class="row mt-10">
+            <button id="add-target-btn" class="button small" type="button">Add Address to Multi-Asset Profile</button>
+          </div>
+          <div id="studio-targets-list" class="stack mt-8" aria-live="polite"></div>
+
           <div class="row mt-14">
             <button id="generate-widget-btn" class="button primary" type="button">Generate Widget</button>
             <button id="apply-checkout-btn" class="button" type="button">Load into Donor Checkout</button>
@@ -160,6 +168,7 @@
             <button id="copy-embed-btn" class="button primary" type="button">Copy Code</button>
             <button id="download-standalone-btn" class="button" type="button">Download Standalone HTML</button>
             <button id="download-poster-btn" class="button" type="button">Download Printable QR Poster</button>
+            <button id="download-badge-btn" class="button" type="button">Download Signed SVG Badge</button>
           </div>
           <p id="embed-status" role="status" aria-live="polite" class="muted small-text"></p>
 
@@ -235,6 +244,8 @@
             <button id="build-request-btn" class="button primary wide" type="button">Prepare Verified Payment Request</button>
             <a id="open-wallet-uri-link" class="button wide hidden" href="#" rel="noopener noreferrer">Open in External Wallet (URI)</a>
             <button id="eip1193-send-btn" class="button wide hidden" type="button">Authorize via Injected EVM Wallet (EIP-1193)</button>
+            <button id="solana-send-btn" class="button wide hidden" type="button">Authorize via Injected Solana Wallet</button>
+            <button id="tronlink-send-btn" class="button wide hidden" type="button">Authorize via Injected TronLink Wallet</button>
             <button id="copy-checkout-addr-btn" class="button wide" type="button">Copy Verified Public Address</button>
           </div>
           <p id="checkout-status" role="status" aria-live="polite" class="muted small-text"></p>
@@ -294,11 +305,16 @@
           </div>
 
           <div class="separator"></div>
-          <h4>AES-256-GCM Encrypted Local Backup</h4>
+          <h4>AES-256-GCM Encrypted Local Vault &amp; Backup</h4>
           <label for="vault-passphrase">Vault Passphrase (min 8 chars, PBKDF2-SHA256 310k iterations)</label>
-          <input id="vault-passphrase" type="password" autocomplete="new-password" placeholder="Enter strong passphrase for local backup">
+          <input id="vault-passphrase" type="password" autocomplete="new-password" placeholder="Enter strong passphrase for local vault">
           <div class="row mt-8">
-            <button id="export-encrypted-vault-btn" class="button small primary" type="button">Download Encrypted Backup</button>
+            <button id="save-idb-vault-btn" class="button small primary" type="button">Save to Encrypted Browser Vault</button>
+            <button id="load-idb-vault-btn" class="button small" type="button">Unlock Browser Vault</button>
+            <button id="clear-idb-vault-btn" class="button small" type="button">Clear Browser Vault</button>
+          </div>
+          <div class="row mt-8">
+            <button id="export-encrypted-vault-btn" class="button small" type="button">Download Encrypted Backup</button>
             <input id="import-encrypted-vault-input" type="file" accept="application/json,.json" aria-label="Import encrypted backup">
           </div>
           <p id="vault-status" role="status" aria-live="polite" class="muted small-text"></p>
@@ -337,8 +353,10 @@
           <textarea id="newsletter-secret" rows="2">Early-access release notes and verification digest for supporters.</textarea>
           <div class="row mt-10">
             <button id="issue-cred-btn" class="button small primary" type="button">Issue &amp; Verify Credential</button>
+            <button id="revoke-cred-btn" class="button small" type="button">Revoke &amp; Re-verify Credential</button>
             <button id="encrypt-newsletter-btn" class="button small" type="button">Encrypt (X25519 + AES-GCM)</button>
             <button id="download-ics-btn" class="button small" type="button">Download Manual Renewal .ics</button>
+            <button id="obs-alert-btn" class="button small" type="button">Build Localhost OBS Alert</button>
           </div>
           <pre id="membership-output" class="mono-box small-text scroll-out">Run any membership action above to inspect signed credentials or encrypted envelopes.</pre>
         </article>
@@ -358,6 +376,9 @@
           <div class="row mt-10">
             <button id="run-split-btn" class="button small primary" type="button">Compute Exact 70/30 Split</button>
             <button id="run-qf-btn" class="button small" type="button">Run Anti-Sybil QF Demo</button>
+            <button id="run-campaign-btn" class="button small" type="button">Create Campaign &amp; Progress</button>
+            <button id="run-vote-btn" class="button small" type="button">Cast &amp; Tally Ed25519 Votes</button>
+            <button id="run-bounty-btn" class="button small" type="button">Test Bounty Lifecycle</button>
             <button id="check-escrow-btn" class="button small" type="button">Inspect Escrow Policies</button>
           </div>
           <pre id="campaign-output" class="mono-box small-text scroll-out">Inspect exact BigInt multi-creator splits, CLR Quadratic Funding, and non-custodial escrow policies.</pre>
@@ -400,10 +421,11 @@
             </div>
           </div>
           <label for="priv-endpoint-input">Test RPC / Relay Endpoint URL</label>
-          <input id="priv-endpoint-input" value="http://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.onion/rpc">
+          <input id="priv-endpoint-input" placeholder="http://<56-char-v3-address>.onion/rpc">
           <div class="row mt-10">
             <button id="eval-privacy-btn" class="button small primary" type="button">Evaluate Privacy Policy</button>
             <button id="gen-nostr-btn" class="button small" type="button">Sign Nostr NIP-01 Event</button>
+            <button id="check-privacy-contracts-btn" class="button small" type="button">Inspect GhostPay v1 &amp; PIR</button>
           </div>
           <pre id="privacy-output" class="mono-box small-text scroll-out">Select a privacy profile or endpoint to test fail-closed enforcement.</pre>
         </article>
@@ -423,6 +445,7 @@
           </div>
           <div class="row mt-10">
             <button id="run-zk-threshold-btn" class="button small primary" type="button">Prove &amp; Verify Tier Threshold (ZK)</button>
+            <button id="run-zk-balance-btn" class="button small" type="button">Prove Conservation &amp; Balance Threshold</button>
             <button id="run-zk-vote-btn" class="button small" type="button">Prove &amp; Verify Anonymous Vote (LSAG)</button>
             <button id="check-fhe-gate-btn" class="button small" type="button">Check FHE Qualification Gate</button>
           </div>
