@@ -1,13 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { hex } from '@scure/base';
 import {
   evaluatePrivacyProfile,
   validateTransportEndpoint,
+  deriveTorV3OnionFromPubkey,
+  isValidTorV3OnionHost,
+  isValidI2pHost,
+  validateIpfsCid,
   createGhostPayAdapterV1,
   createSignedNostrProfileEvent,
+  createSignedNostrAnnouncementEvent,
   verifyNostrEvent,
 } from '../../.build/esm/packages/privacy/index.js';
+import { generateCreatorKeypair } from '../../.build/esm/packages/profile/index.js';
 
 import {
   createPedersenCommitment,
@@ -17,6 +24,10 @@ import {
   verifyConservation,
   proveTierThreshold,
   verifyTierThreshold,
+  proveBalanceThreshold,
+  verifyBalanceThreshold,
+  proveReputationThreshold,
+  verifyReputationThreshold,
   buildMerkleRoot,
   proveAnonymousVote,
   verifyAnonymousVote,
@@ -55,11 +66,15 @@ test('privacy profiles fail closed when public ledger asset cannot satisfy anony
 });
 
 test('Tor/I2P transport validator blocks clearnet leaks in anonymous modes and validates v3 onion & i2p hostnames', () => {
-  const validOnion = 'http://' + 'a'.repeat(56) + '.onion/rpc';
+  const kp = generateCreatorKeypair();
+  const realOnionHost = deriveTorV3OnionFromPubkey(hex.decode(kp.publicKeyHex));
+  const validOnion = `http://${realOnionHost}/rpc`;
+  const fakeOnion = 'http://' + 'a'.repeat(56) + '.onion/rpc';
   const validI2p = 'http://ghostip-node.i2p/rpc';
   const clearnet = 'https://eth-mainnet.alchemyapi.io/v2/abc';
 
   assert.equal(validateTransportEndpoint(validOnion, 'tor-only').allowed, true);
+  assert.equal(validateTransportEndpoint(fakeOnion, 'tor-only').allowed, false);
   assert.equal(validateTransportEndpoint(clearnet, 'tor-only').allowed, false);
   assert.equal(validateTransportEndpoint(validI2p, 'i2p-only').allowed, true);
   assert.equal(validateTransportEndpoint(clearnet, 'i2p-only').allowed, false);
@@ -170,3 +185,56 @@ test('FHE capability gate fails closed without an external audited FHE runtime',
   assert.equal(gate.status, 'requires-external-audited-fhe-runtime');
   assert.throws(() => gate.encryptConfidentialAmount(100n));
 });
+
+test('Tor v3 checksum/curve check, I2P .b32.i2p check, IPFS CID validator, and Nostr NIP-01 announcement work strictly', () => {
+  const kp = generateCreatorKeypair();
+  const onionHost = deriveTorV3OnionFromPubkey(hex.decode(kp.publicKeyHex));
+  assert.equal(isValidTorV3OnionHost(onionHost), true);
+  // Flip one character -> invalid checksum
+  const tamperedHost = (onionHost[0] === 'a' ? 'b' : 'a') + onionHost.slice(1);
+  assert.equal(isValidTorV3OnionHost(tamperedHost), false);
+  assert.equal(isValidTorV3OnionHost('a'.repeat(16) + '.onion'), false);
+  // Zero 32-byte key -> invalid torsion/point or checksum mismatch
+  assert.equal(isValidTorV3OnionHost('a'.repeat(56) + '.onion'), false);
+
+  assert.equal(isValidI2pHost('ghostip.i2p'), true);
+  assert.equal(isValidI2pHost('a'.repeat(52) + '.b32.i2p'), true);
+  assert.equal(isValidI2pHost('a'.repeat(56) + '.b32.i2p'), true);
+  assert.equal(isValidI2pHost('short.b32.i2p'), false);
+
+  // Valid CIDv0 (sha2-256 prefix 0x12 0x20 + 32 bytes) & CIDv1 check
+  assert.equal(validateIpfsCid('QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG').valid, true);
+  assert.equal(validateIpfsCid('bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi').valid, true);
+  assert.equal(validateIpfsCid('invalid-cid').valid, false);
+
+  const ann = createSignedNostrAnnouncementEvent({
+    content: 'Now accepting Monero & Bitcoin directly via GhosTip!',
+    ghostipUrl: `http://${onionHost}/`,
+  });
+  assert.equal(ann.event.kind, 1);
+  assert.equal(verifyNostrEvent(ann.event), true);
+  assert.equal(verifyNostrEvent({ ...ann.event, content: 'Tampered' }), false);
+});
+
+test('ZK balance threshold, reputation threshold, duplicate commitment rejection, and Merkle odd-leaf separation', () => {
+  const c1 = createPedersenCommitment(300n);
+  const c2 = createPedersenCommitment(450n);
+
+  const balProof = proveBalanceThreshold([c1, c2], 700n, 16, 'supporter-bal');
+  assert.equal(verifyBalanceThreshold([c1.commitmentHex, c2.commitmentHex], 700n, balProof, 'supporter-bal'), true);
+  assert.equal(verifyBalanceThreshold([c1.commitmentHex, c2.commitmentHex], 701n, balProof, 'supporter-bal'), false);
+  // Duplicate commitment attack [c1, c1] must fail in both prover and verifier
+  assert.throws(() => proveBalanceThreshold([c1, c1], 600n, 16, 'dup-attack'));
+  assert.equal(verifyBalanceThreshold([c1.commitmentHex, c1.commitmentHex], 600n, balProof, 'supporter-bal'), false);
+
+  const repProof = proveReputationThreshold([c1, c2], 500n, 16, 'rep-check');
+  assert.equal(verifyReputationThreshold([c1.commitmentHex, c2.commitmentHex], 500n, repProof, 'rep-check'), true);
+  assert.equal(verifyReputationThreshold([c1.commitmentHex, c2.commitmentHex], 500n, repProof, 'wrong-ctx'), false);
+
+  // Merkle odd-leaf promotion must NOT collide with padded duplicate [A, B, C, C]
+  const l1 = c1.commitmentHex;
+  const l2 = c2.commitmentHex;
+  const l3 = createPedersenCommitment(100n).commitmentHex;
+  assert.notEqual(buildMerkleRoot([l1, l2, l3]), buildMerkleRoot([l1, l2, l3, l3]));
+});
+

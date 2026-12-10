@@ -13,6 +13,8 @@ import {
 import {
   generateQrSvg,
   generateAllEmbeds,
+  escapeMarkdown,
+  generateSignedBadgeSvg,
 } from '../../.build/esm/packages/embed/index.js';
 
 const BTC_ADDR = 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4';
@@ -151,3 +153,86 @@ test('one-address embed generator validates addresses, blocks XSS/malicious URLs
   assert.doesNotMatch(embeds.standaloneHtmlFile, /fonts\.googleapis\.com|unpkg\.com|jsdelivr\.net|cdnjs\./i);
   assert.match(embeds.printableQrPosterHtml, /@media print/);
 });
+
+test('escapeMarkdown, generateSignedBadgeSvg, and multi-target signed iframe embeds prevent spoofing and XSS', () => {
+  const escaped = escapeMarkdown('Alice](https://phish.example) <script>alert(1)</script>');
+  assert.ok(!escaped.includes('](https://phish.example)'));
+  assert.ok(!escaped.includes('<script>'));
+
+  const badge = generateSignedBadgeSvg({
+    creatorName: 'Bob <svg onload=alert(1)>',
+    assetId: 'XMR',
+    networkName: 'Monero Mainnet',
+    verifiedSigned: true,
+    accentColor: 'javascript:alert(1)',
+  });
+  assert.match(badge, /^<svg /);
+  assert.match(badge, /ED25519 SIGNED CREATOR/);
+  assert.match(badge, /#88ebbf/);
+  assert.ok(!badge.includes('<svg onload'));
+
+  const kp = generateCreatorKeypair();
+  const profile = {
+    schema: 'ghostip.profile.v1',
+    id: 'multi-creator',
+    name: 'Multi Creator',
+    bio: 'Supports multiple chains.',
+    targets: [
+      { assetId: 'BTC', networkId: 'bip122:000000000019d6689c085ae165831e93', address: BTC_ADDR },
+      { assetId: 'ETH', networkId: 'eip155:1', address: ETH_ADDR },
+    ],
+    presets: ['0.01', '0.05'],
+    theme: 'dark',
+    updatedAtIso: '2026-12-09T12:00:00Z',
+  };
+  const signed = signCreatorProfile(profile, kp.privateKeyHex);
+  const embeds = generateAllEmbeds({
+    creatorName: 'Multi Creator',
+    bio: 'Supports multiple chains.',
+    assetId: 'BTC',
+    networkId: 'bip122:000000000019d6689c085ae165831e93',
+    target: { address: BTC_ADDR },
+    signedProfile: signed,
+    extraTargets: [{ assetId: 'ETH', networkId: 'eip155:1', address: ETH_ADDR }],
+  });
+  const srcMatch = embeds.iframeWidget.match(/src="[^"]*widget\.html(#[^"]+)"/);
+  assert.ok(srcMatch);
+  const decoded = decodeProfileFromHash(srcMatch[1]);
+  assert.equal(decoded.schema, 'ghostip.signed-profile.v1');
+  assert.equal(decoded.profile.targets.length, 2);
+  assert.equal(verifySignedProfile(decoded).valid, true);
+});
+
+test('verifySignedProfile and decodeProfileFromHash reject cyclic rotations, invalid timestamps, and prototype pollution', () => {
+  const kp1 = generateCreatorKeypair();
+  const kp2 = generateCreatorKeypair();
+  const profile = {
+    schema: 'ghostip.profile.v1',
+    id: 'rot-test',
+    name: 'Rotator',
+    bio: 'Key rotation test.',
+    targets: [{ assetId: 'BTC', networkId: 'bip122:000000000019d6689c085ae165831e93', address: BTC_ADDR }],
+    presets: ['0.01'],
+    theme: 'dark',
+    updatedAtIso: '2026-12-09T12:00:00Z',
+  };
+  const signed1 = signCreatorProfile(profile, kp1.privateKeyHex);
+  const signed2 = rotateCreatorKey(signed1, kp1.privateKeyHex, kp2.publicKeyHex, kp2.privateKeyHex, 'Routine rotation');
+  assert.equal(verifySignedProfile(signed2).valid, true);
+
+  // Tampered/backdated timestamp rejected
+  const backDateSigned = structuredClone(signed2);
+  backDateSigned.rotations[0].rotatedAtIso = 'not-a-timestamp';
+  assert.equal(verifySignedProfile(backDateSigned).valid, false);
+
+  // Cyclic rotation (rotating back to kp1) rejected specifically as cyclic
+  const cyclic = rotateCreatorKey(signed2, kp2.privateKeyHex, kp1.publicKeyHex, kp1.privateKeyHex, 'Cyclic rollback');
+  const cyclicRes = verifySignedProfile(cyclic);
+  assert.equal(cyclicRes.valid, false);
+  assert.match(cyclicRes.error, /cyclic/i);
+
+  // Prototype pollution JSON inside #profile= throws
+  const b64url = Buffer.from('{"schema":"ghostip.profile-hash.v1","__proto__":{"polluted":true}}').toString('base64url');
+  assert.throws(() => decodeProfileFromHash('#profile=' + b64url));
+});
+

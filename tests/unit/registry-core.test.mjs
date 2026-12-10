@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bech32m, base58xrp, createBase58check } from '@scure/base';
 import {
   ASSETS,
   NETWORKS,
@@ -10,11 +12,14 @@ import {
   getNetwork,
   listSupportedPairs,
   validateMaintainerConfig,
+  validateWatchOnlyExtendedPubKey,
+  validateAddressForPair,
 } from '../../.build/esm/packages/registry/index.js';
 
 import {
   parseDecimalToAtomic,
   formatAtomicToDecimal,
+  formatInformationalFx,
   computeMaintainerAtomicUnits,
   detectSecretLeak,
   createDonationIntent,
@@ -220,3 +225,83 @@ test('maintainer support adds 0.0055 units ON TOP of creator donation when owner
   assert.equal(declined.maintainerSupport.amountAtomic, '0');
   assert.equal(declined.totalAtomic, '100000000000000000');
 });
+
+test('watch-only extended public key validator accepts xpub/ypub/zpub/tpub and rejects xprv, bad checksums, and network mismatches', () => {
+  const b58chk = createBase58check(sha256);
+  const makeExtKey = (versionBytes, zeroChain = false, badPubPrefix = false) => {
+    const raw = new Uint8Array(78);
+    raw.set(versionBytes, 0);
+    if (!zeroChain) raw.fill(7, 13, 45);
+    raw[45] = badPubPrefix ? 0x04 : 0x02;
+    raw.fill(9, 46, 78);
+    return b58chk.encode(raw);
+  };
+
+  const validXpub = makeExtKey([0x04, 0x88, 0xb2, 0x1e]);
+  const validZpub = makeExtKey([0x04, 0xb2, 0x47, 0x46]);
+  const validTpub = makeExtKey([0x04, 0x35, 0x87, 0xcf]);
+  const secretXprv = makeExtKey([0x04, 0x88, 0xad, 0xe4]);
+  const zeroChainXpub = makeExtKey([0x04, 0x88, 0xb2, 0x1e], true, false);
+  const badPubXpub = makeExtKey([0x04, 0x88, 0xb2, 0x1e], false, true);
+
+  assert.equal(validateWatchOnlyExtendedPubKey(validXpub, false).valid, true);
+  assert.equal(validateWatchOnlyExtendedPubKey(validXpub, false).addressType, 'watch-only-xpub');
+  assert.equal(validateWatchOnlyExtendedPubKey(validZpub, false).addressType, 'watch-only-zpub');
+  assert.equal(validateWatchOnlyExtendedPubKey(validTpub, true).valid, true);
+  assert.equal(validateWatchOnlyExtendedPubKey(validTpub, false).valid, false); // mainnet vs testnet mismatch
+  assert.equal(validateWatchOnlyExtendedPubKey(validXpub, true).valid, false);
+  assert.equal(validateWatchOnlyExtendedPubKey(secretXprv, false).valid, false);
+  assert.equal(validateWatchOnlyExtendedPubKey(zeroChainXpub, false).valid, false);
+  assert.equal(validateWatchOnlyExtendedPubKey(badPubXpub, false).valid, false);
+  assert.equal(validateWatchOnlyExtendedPubKey(validXpub.slice(0, -1) + '1', false).valid, false);
+});
+
+test('formatInformationalFx uses exact BigInt scaling with crypto-only disclaimer and rejects invalid inputs', () => {
+  const fx = formatInformationalFx(1_500_000_000_000_000_000n, 18, 2_500_000_000n, 'REF-USD');
+  assert.equal(fx.display, '~3750.00 REF-USD');
+  assert.equal(fx.informationalOnly, true);
+  assert.match(fx.disclaimer, /crypto-only/i);
+
+  const frac = formatInformationalFx(1_234_567n, 6, 1_000_000n, 'REF');
+  assert.equal(frac.display, '~1.234567 REF');
+
+  assert.throws(() => formatInformationalFx(-1n, 18, 1_000_000n, 'REF'));
+  assert.throws(() => formatInformationalFx(100n, 18, -5n, 'REF'));
+  assert.throws(() => formatInformationalFx(100n, 19, 1_000_000n, 'REF'));
+});
+
+test('address validator rejects BTC witness > 1 and BiDi/zero-width spoofing, and propagates XRP X-Address destination tags', () => {
+  const witV2 = bech32m.encode('bc', [2, ...bech32m.toWords(new Uint8Array(32).fill(5))]);
+  assert.equal(validateAddressForPair('BTC', 'bip122:000000000019d6689c085ae165831e93', { address: witV2 }).valid, false);
+
+  const bidiSpoof = 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4\u202e';
+  const zwSpoof = 'bc1qw508d6qejxtdg4y5r3zarvary0c5\u200bxw7kv8f3t4';
+  assert.equal(validateAddressForPair('BTC', 'bip122:000000000019d6689c085ae165831e93', { address: bidiSpoof }).valid, false);
+  assert.equal(validateAddressForPair('BTC', 'bip122:000000000019d6689c085ae165831e93', { address: zwSpoof }).valid, false);
+
+  // Build authentic mainnet XRP X-Address with embedded destination tag 424242
+  const payload = new Uint8Array(31);
+  payload[0] = 0x05;
+  payload[1] = 0x44;
+  payload.fill(3, 2, 22);
+  payload[22] = 0x01;
+  const tag = 424242;
+  payload[23] = tag & 0xff;
+  payload[24] = (tag >>> 8) & 0xff;
+  payload[25] = (tag >>> 16) & 0xff;
+  payload[26] = (tag >>> 24) & 0xff;
+  const csum = sha256(sha256(payload)).slice(0, 4);
+  const full = new Uint8Array(35);
+  full.set(payload);
+  full.set(csum, 31);
+  const xAddr = base58xrp.encode(full);
+
+  const intent = createDonationIntent({
+    assetId: 'XRP',
+    networkId: 'xrpl:mainnet',
+    creatorRecipient: { address: xAddr },
+    creatorAmountDecimal: '5',
+  });
+  assert.equal(intent.creatorRecipient.destinationTag, String(tag));
+});
+

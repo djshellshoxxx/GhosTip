@@ -6,6 +6,8 @@ import {
   evaluateCampaignProgress,
   splitAmountExact,
   calculateQuadraticFunding,
+  calculateDonationMatch,
+  createPaymentStreamSchedule,
   castSignedVote,
   tallySignedVotes,
   createBounty,
@@ -125,3 +127,72 @@ test('bounties advance through verified lifecycle and escrow policy refuses unap
   assert.equal(multisig.deployable, true);
   assert.equal(multisig.custodial, false);
 });
+
+test('calculateDonationMatch allocates exact pool-capped BigInt matching and createPaymentStreamSchedule conserves exact totalAtomic', () => {
+  const match = calculateDonationMatch({
+    matchingPoolAtomic: 1_000_000n,
+    matchRatioBps: 10_000, // 1:1
+    perDonorCapAtomic: 400_000n,
+    contributions: [
+      { projectId: 'p-alpha', donorId: 'd1', amountAtomic: 900_000n }, // capped to 400_000n
+      { projectId: 'p-beta', donorId: 'd2', amountAtomic: 800_000n },  // capped to 400_000n
+      { projectId: 'p-beta', donorId: 'd3', amountAtomic: 400_000n },  // total beta raw = 800_000n
+    ],
+  });
+  assert.equal(match.cappedDonorCount, 2);
+  assert.equal(match.totalMatchedAtomic, 1_000_000n);
+  assert.equal(match.unallocatedPoolAtomic, 0n);
+  assert.equal(match.allocations['p-alpha'] + match.allocations['p-beta'], 1_000_000n);
+
+  const schedule = createPaymentStreamSchedule({
+    assetId: 'USDC',
+    networkId: 'eip155:1',
+    totalDecimal: '100',
+    startIso: '2026-12-10T00:00:00Z',
+    cliffDays: 7,
+    durationDays: 30,
+    intervals: 3,
+  });
+  assert.equal(schedule.autoExecutionSupported, false);
+  const trancheSum = schedule.tranches.reduce((acc, tr) => acc + BigInt(tr.amountAtomic), 0n);
+  assert.equal(trancheSum, BigInt(schedule.totalAtomic));
+  assert.throws(() =>
+    createPaymentStreamSchedule({
+      assetId: 'USDC',
+      networkId: 'eip155:1',
+      totalDecimal: '10',
+      startIso: 'not-a-date',
+      cliffDays: 0,
+      durationDays: 10,
+      intervals: 2,
+    })
+  );
+});
+
+test('calculateQuadraticFunding and tallySignedVotes neutralize __proto__/constructor prototype pollution keys', () => {
+  assert.throws(
+    () =>
+      calculateQuadraticFunding({
+        matchingPoolAtomic: 1_000_000n,
+        requireVerifiedCredential: false,
+        contributions: [
+          { projectId: '__proto__', contributorId: 'd1', amountAtomic: 100n, verifiedCredential: true },
+        ],
+      }),
+    /Prohibited identifier/i
+  );
+  const voter = generateCreatorKeypair();
+  const maliciousBallot = {
+    schema: 'ghostip.vote.v1',
+    campaignId: 'camp-proto',
+    choice: 'constructor',
+    voterPublicKeyHex: voter.publicKeyHex,
+    nullifierHex: '0'.repeat(64),
+    castAtIso: '2026-12-10T00:00:00Z',
+    signatureHex: '0'.repeat(128),
+  };
+  const tally = tallySignedVotes('camp-proto', [maliciousBallot], [voter.publicKeyHex]);
+  assert.equal(tally.rejectedInvalidCount, 1);
+  assert.equal(({}).polluted, undefined);
+});
+

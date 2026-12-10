@@ -1,17 +1,82 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
+import { keccak_256, sha3_256 } from '@noble/hashes/sha3.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { ed25519 } from '@noble/curves/ed25519.js';
+import { hex, base58xmr, base58xrp, createBase58check, bech32m } from '@scure/base';
 
-import { parseDecimalToAtomic, formatAtomicToDecimal, createDonationIntent } from '../../.build/esm/packages/core/index.js';
-import { validateDestination } from '../../.build/esm/packages/adapters/index.js';
-import { splitAmountExact, calculateQuadraticFunding } from '../../.build/esm/packages/campaigns/index.js';
-import { generateAllEmbeds } from '../../.build/esm/packages/embed/index.js';
-import { generateCreatorKeypair, signCreatorProfile, verifySignedProfile } from '../../.build/esm/packages/profile/index.js';
-import { createPedersenCommitment, proveConservation, verifyConservation } from '../../.build/esm/packages/zk/index.js';
+import {
+  parseDecimalToAtomic,
+  formatAtomicToDecimal,
+  createDonationIntent,
+  detectSecretLeak,
+} from '../../.build/esm/packages/core/index.js';
+import { validateAddressForPair } from '../../.build/esm/packages/registry/index.js';
+import {
+  validateDestination,
+  createPaymentRequest,
+  parsePaymentUri,
+} from '../../.build/esm/packages/adapters/index.js';
+import {
+  splitAmountExact,
+  calculateQuadraticFunding,
+  calculateDonationMatch,
+  createPaymentStreamSchedule,
+} from '../../.build/esm/packages/campaigns/index.js';
+import {
+  generateAllEmbeds,
+  escapeMarkdown,
+  generateSignedBadgeSvg,
+} from '../../.build/esm/packages/embed/index.js';
+import {
+  generateCreatorKeypair,
+  signCreatorProfile,
+  verifySignedProfile,
+  rotateCreatorKey,
+} from '../../.build/esm/packages/profile/index.js';
+import {
+  createPedersenCommitment,
+  proveConservation,
+  verifyConservation,
+  proveTierThreshold,
+  verifyTierThreshold,
+  proveBalanceThreshold,
+  verifyBalanceThreshold,
+  buildMerkleRoot,
+} from '../../.build/esm/packages/zk/index.js';
+import {
+  parseEvmReceiptEvidence,
+  parseUtxoTxEvidence,
+  parseSolanaTxEvidence,
+  parseXrplTxEvidence,
+  parseTronTxEvidence,
+  parseMoneroTxProofEvidence,
+  verifyChainEvidence,
+  createReceipt,
+  encryptReceiptBundle,
+  decryptReceiptBundle,
+} from '../../.build/esm/packages/receipts/index.js';
+import { encryptDashboardState, decryptDashboardState } from '../../.build/esm/packages/ui/index.js';
+import {
+  generateMessagingKeypair,
+  encryptForSupporter,
+  decryptBySupporter,
+  encryptDigitalDownload,
+  decryptDigitalDownload,
+  createObsAlertPayload,
+} from '../../.build/esm/packages/memberships/index.js';
+import {
+  deriveTorV3OnionFromPubkey,
+  isValidTorV3OnionHost,
+  validateTransportEndpoint,
+  validateIpfsCid,
+} from '../../.build/esm/packages/privacy/index.js';
 
 const BTC_VALID = 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4';
 const ETH_VALID = '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed';
 const TRX_VALID = 'TNPeeaaFB7K9cmo4uQpcU32zGK8G1NYqeL';
+const SOL_VALID = 'vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36ZEGQp';
 
 test('PBT: decimal <-> atomic unit roundtrip holds across all supported asset decimals (6, 8, 9, 12, 18)', () => {
   fc.assert(
@@ -231,3 +296,450 @@ test('PBT: Pedersen commitment conservation holds for balanced sums and rejects 
     { numRuns: 20 }
   );
 });
+
+test('PBT 9: single-char corruption fails across BTC Taproot/Base58, DOGE, EVM EIP-55, XMR, XRP, TRX, and SOL', () => {
+  const b58chk = createBase58check(sha256);
+  const taproot = bech32m.encode('bc', [1, ...bech32m.toWords(new Uint8Array(32).fill(4))]);
+  const btcBase58 = b58chk.encode(new Uint8Array([0x00, ...new Uint8Array(20).fill(5)]));
+  const dogeValid = b58chk.encode(new Uint8Array([0x1e, ...new Uint8Array(20).fill(6)]));
+  const xrpPayload = new Uint8Array([0x00, ...new Uint8Array(20).fill(7)]);
+  const xrpValid = base58xrp.encode(new Uint8Array([...xrpPayload, ...sha256(sha256(xrpPayload)).slice(0, 4)]));
+  const xmrBody = new Uint8Array([18, ...ed25519.getPublicKey(new Uint8Array(32).fill(3)), ...ed25519.getPublicKey(new Uint8Array(32).fill(4))]);
+  const xmrValid = base58xmr.encode(new Uint8Array([...xmrBody, ...keccak_256(xmrBody).slice(0, 4)]));
+
+  const b58Alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+  const b32Alphabet = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
+  const eip55AlphaIndices = [];
+  for (let i = 2; i < ETH_VALID.length; i++) {
+    if (/[a-fA-F]/.test(ETH_VALID[i])) eip55AlphaIndices.push(i);
+  }
+
+  fc.assert(
+    fc.property(fc.integer({ min: 0, max: 1000 }), (seed) => {
+      // Taproot Bech32m
+      const tPos = 4 + (seed % (taproot.length - 4));
+      const tAlt = b32Alphabet[(b32Alphabet.indexOf(taproot[tPos]) + 1) % b32Alphabet.length];
+      assert.equal(validateAddressForPair('BTC', 'bip122:000000000019d6689c085ae165831e93', { address: taproot.slice(0, tPos) + tAlt + taproot.slice(tPos + 1) }).valid, false);
+
+      // BTC Base58Check
+      const bPos = 1 + (seed % (btcBase58.length - 1));
+      const bAlt = b58Alphabet[(b58Alphabet.indexOf(btcBase58[bPos]) + 1) % b58Alphabet.length];
+      assert.equal(validateAddressForPair('BTC', 'bip122:000000000019d6689c085ae165831e93', { address: btcBase58.slice(0, bPos) + bAlt + btcBase58.slice(bPos + 1) }).valid, false);
+
+      // DOGE Base58Check
+      const dPos = 1 + (seed % (dogeValid.length - 1));
+      const dAlt = b58Alphabet[(b58Alphabet.indexOf(dogeValid[dPos]) + 1) % b58Alphabet.length];
+      assert.equal(validateAddressForPair('DOGE', 'bip122:1a91e3dace36e2be3bf030a65679fe82', { address: dogeValid.slice(0, dPos) + dAlt + dogeValid.slice(dPos + 1) }).valid, false);
+
+      // EVM EIP-55 mixed-case case-flip
+      const ePos = eip55AlphaIndices[seed % eip55AlphaIndices.length];
+      const eChar = ETH_VALID[ePos];
+      const flipped = eChar === eChar.toLowerCase() ? eChar.toUpperCase() : eChar.toLowerCase();
+      const badEvm = ETH_VALID.slice(0, ePos) + flipped + ETH_VALID.slice(ePos + 1);
+      assert.equal(validateAddressForPair('ETH', 'eip155:1', { address: badEvm }).valid, false);
+
+      // XMR Keccak checksum + Ed25519
+      const mPos = seed % xmrValid.length;
+      const mAlt = b58Alphabet[(b58Alphabet.indexOf(xmrValid[mPos]) + 1) % b58Alphabet.length];
+      assert.equal(validateAddressForPair('XMR', 'monero:mainnet', { address: xmrValid.slice(0, mPos) + mAlt + xmrValid.slice(mPos + 1) }).valid, false);
+
+      // XRP double-SHA256
+      const xPos = 1 + (seed % (xrpValid.length - 1));
+      const xrpAlpha = 'rpshnaf39wBUDNEGHJKLM4PQRST7VWXYZ2bcdeCg65jkm8oFqi1tuvAxyz';
+      const xAlt = xrpAlpha[(xrpAlpha.indexOf(xrpValid[xPos]) + 1) % xrpAlpha.length];
+      assert.equal(validateAddressForPair('XRP', 'xrpl:mainnet', { address: xrpValid.slice(0, xPos) + xAlt + xrpValid.slice(xPos + 1) }).valid, false);
+
+      // SOL non-Base58 corruption or truncation
+      const sPos = seed % SOL_VALID.length;
+      assert.equal(validateAddressForPair('SOL', 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', { address: SOL_VALID.slice(0, sPos) + '0' + SOL_VALID.slice(sPos + 1) }).valid, false);
+    }),
+    { numRuns: 100 }
+  );
+});
+
+test('PBT 10: BiDi override, zero-width, and control-character injection into valid addresses always fails', () => {
+  const stealthChars = ['\u202e', '\u202d', '\u202a', '\u2066', '\u200b', '\u200f', '\ufeff', '\x00', '\r', '\n'];
+  fc.assert(
+    fc.property(
+      fc.constantFrom(...stealthChars),
+      fc.integer({ min: 1, max: 40 }),
+      fc.constantFrom(
+        ['BTC', 'bip122:000000000019d6689c085ae165831e93', BTC_VALID],
+        ['ETH', 'eip155:1', ETH_VALID],
+        ['TRX', 'tron:0x2b6653dc', TRX_VALID],
+        ['SOL', 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', SOL_VALID]
+      ),
+      (badChar, rawPos, [assetId, networkId, addr]) => {
+        const pos = 1 + (rawPos % (addr.length - 1));
+        const poisoned = addr.slice(0, pos) + badChar + addr.slice(pos);
+        assert.equal(validateAddressForPair(assetId, networkId, { address: poisoned }).valid, false);
+      }
+    ),
+    { numRuns: 120 }
+  );
+});
+
+test('PBT 11: parsePaymentUri roundtrips createPaymentRequest outputs and safely rejects malformed/adversarial URIs', () => {
+  const xmrBody = new Uint8Array([18, ...ed25519.getPublicKey(new Uint8Array(32).fill(5)), ...ed25519.getPublicKey(new Uint8Array(32).fill(6))]);
+  const xmrValid = base58xmr.encode(new Uint8Array([...xmrBody, ...keccak_256(xmrBody).slice(0, 4)]));
+  const cases = [
+    { assetId: 'BTC', networkId: 'bip122:000000000019d6689c085ae165831e93', target: { address: BTC_VALID }, decimals: 8 },
+    { assetId: 'ETH', networkId: 'eip155:1', target: { address: ETH_VALID }, decimals: 18 },
+    { assetId: 'USDC', networkId: 'eip155:1', target: { address: ETH_VALID }, decimals: 6 },
+    { assetId: 'SOL', networkId: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', target: { address: SOL_VALID }, decimals: 9 },
+    { assetId: 'XMR', networkId: 'monero:mainnet', target: { address: xmrValid }, decimals: 12 },
+  ];
+
+  fc.assert(
+    fc.property(
+      fc.constantFrom(...cases),
+      fc.bigInt({ min: 1_000_000n, max: 10n ** 10n }),
+      (c, amt) => {
+        const req = createPaymentRequest({ assetId: c.assetId, networkId: c.networkId, target: c.target, amountAtomic: amt });
+        const parsed = parsePaymentUri(req.uri);
+        assert.equal(parsed.valid, true);
+        assert.equal(parsed.assetId, c.assetId);
+        assert.equal(parsed.amountAtomic, amt.toString());
+      }
+    ),
+    { numRuns: 100 }
+  );
+
+  fc.assert(
+    fc.property(fc.string({ maxLength: 140 }), (fuzz) => {
+      const res = parsePaymentUri(fuzz);
+      assert.equal(typeof res.valid, 'boolean');
+      if (fuzz.toLowerCase().includes('/approve') || fuzz.startsWith('javascript:')) {
+        assert.equal(res.valid, false);
+      }
+    }),
+    { numRuns: 200 }
+  );
+});
+
+test('PBT 12: all 6 RPC evidence parsers survive arbitrary malformed objects and never verify bad evidence against a real intent', () => {
+  const btcIntent = createDonationIntent({
+    assetId: 'BTC',
+    networkId: 'bip122:000000000019d6689c085ae165831e93',
+    creatorRecipient: { address: BTC_VALID },
+    creatorAmountDecimal: '0.05',
+  });
+  const ethIntent = createDonationIntent({
+    assetId: 'USDC',
+    networkId: 'eip155:1',
+    creatorRecipient: { address: ETH_VALID },
+    creatorAmountDecimal: '25',
+  });
+
+  const fuzzObj = fc.dictionary(fc.string({ maxLength: 20 }), fc.oneof(fc.string(), fc.integer(), fc.boolean(), fc.constant(null)));
+  fc.assert(
+    fc.property(fuzzObj, (obj) => {
+      const evEvm = parseEvmReceiptEvidence({
+        networkId: 'eip155:1',
+        receipt: obj,
+        tx: obj,
+        currentBlockNumber: 1000,
+        expectedRecipient: ETH_VALID,
+        expectedContractOrMint: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
+      });
+      assert.equal(verifyChainEvidence(ethIntent, evEvm).verified, false);
+
+      const evUtxo = parseUtxoTxEvidence({
+        networkId: 'bip122:000000000019d6689c085ae165831e93',
+        tx: obj,
+        expectedRecipient: BTC_VALID,
+      });
+      assert.equal(verifyChainEvidence(btcIntent, evUtxo).verified, false);
+
+      assert.doesNotThrow(() => {
+        parseSolanaTxEvidence({ networkId: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', txResponse: obj, expectedRecipient: SOL_VALID });
+        parseXrplTxEvidence({ networkId: 'xrpl:mainnet', tx: obj });
+        parseTronTxEvidence({ networkId: 'tron:0x2b6653dc', txInfo: obj, expectedRecipient: TRX_VALID });
+        parseMoneroTxProofEvidence({ networkId: 'monero:mainnet', txHash: 'a'.repeat(64), proofResult: obj, expectedRecipient: '4'.repeat(95) });
+      });
+    }),
+    { numRuns: 100 }
+  );
+});
+
+test('PBT 13: Ed25519 signed profile & rotation chain fuzzing rejects any metadata, target, or cert tamper', () => {
+  const kp1 = generateCreatorKeypair();
+  const kp2 = generateCreatorKeypair();
+  const base = signCreatorProfile(
+    {
+      schema: 'ghostip.profile.v1',
+      id: 'pbt-rot',
+      name: 'Alice',
+      bio: 'Bio text',
+      targets: [{ assetId: 'BTC', networkId: 'bip122:000000000019d6689c085ae165831e93', address: BTC_VALID }],
+      presets: ['0.01', '0.05'],
+      updatedAtIso: '2026-12-09T00:00:00Z',
+    },
+    kp1.privateKeyHex
+  );
+  const rotated = rotateCreatorKey(base, kp1.privateKeyHex, kp2.publicKeyHex, kp2.privateKeyHex, 'Key rotation #1');
+  assert.equal(verifySignedProfile(rotated).valid, true);
+
+  fc.assert(
+    fc.property(
+      fc.integer({ min: 0, max: 3 }),
+      fc.string({ minLength: 1, maxLength: 30 }).filter((s) => !/^0\.0[15]$/.test(s.trim()) && s.trim() !== 'Key rotation #1' && s.trim() !== ''),
+      (fieldChoice, replacement) => {
+        const clone = structuredClone(rotated);
+        if (fieldChoice === 0) clone.profile.presets = [replacement];
+        else if (fieldChoice === 1) clone.profile.targets[0].address = ETH_VALID;
+        else if (fieldChoice === 2) clone.rotations[0].reason = replacement;
+        else clone.signatureHex = (clone.signatureHex[0] === 'a' ? 'b' : 'a') + clone.signatureHex.slice(1);
+        assert.equal(verifySignedProfile(clone).valid, false);
+      }
+    ),
+    { numRuns: 100 }
+  );
+});
+
+test('PBT 14: HTML, Markdown, SVG badge, and OBS payload escaping never emit raw XSS or phishing links', () => {
+  const hostile = fc.string({ maxLength: 80 }).map((s) => `${s}<script>alert(1)</script><img src=x](https://evil.example)"'`);
+  fc.assert(
+    fc.property(hostile, (payload) => {
+      const md = escapeMarkdown(payload);
+      assert.ok(!md.includes('](https://'));
+      assert.ok(!md.includes('<script>'));
+
+      const svg = generateSignedBadgeSvg({
+        creatorName: payload,
+        assetId: 'BTC',
+        networkName: 'Bitcoin',
+        verifiedSigned: true,
+        accentColor: payload,
+      });
+      assert.ok(!svg.includes('<script'));
+      assert.ok(!svg.includes('<img'));
+      assert.ok(svg.includes('#88ebbf'));
+
+      const obs = createObsAlertPayload({
+        relayUrl: 'ws://127.0.0.1:4455',
+        supporterLabel: payload,
+        assetId: 'ETH',
+        amountDecimal: '0.1',
+        message: payload,
+      });
+      assert.ok(!obs.sanitizedText.includes('<') && !obs.sanitizedText.includes('>'));
+    }),
+    { numRuns: 100 }
+  );
+});
+
+test('PBT 15: AES-256-GCM and X25519 ciphertext/IV/tag bit-flip fuzzing always rejects decryption', async () => {
+  const intent = createDonationIntent({
+    assetId: 'BTC',
+    networkId: 'bip122:000000000019d6689c085ae165831e93',
+    creatorRecipient: { address: BTC_VALID },
+    creatorAmountDecimal: '0.01',
+  });
+  const ev = verifyChainEvidence(intent, {
+    txHash: 'a'.repeat(64),
+    networkId: 'bip122:000000000019d6689c085ae165831e93',
+    recipient: BTC_VALID,
+    amountAtomic: '1000000',
+    confirmations: 6,
+    txSucceeded: true,
+  });
+  const receipt = createReceipt(intent, ev);
+  const pass = 'pbt-strong-passphrase-2026';
+  const rBundle = await encryptReceiptBundle([receipt], pass);
+  const dBundle = await encryptDashboardState({ receipts: [receipt], version: 1 }, pass);
+
+  await fc.assert(
+    fc.asyncProperty(fc.integer({ min: 0, max: 200 }), fc.integer({ min: 1, max: 255 }), async (posRaw, mask) => {
+      const rBytes = Buffer.from(rBundle.ciphertextB64, 'base64');
+      rBytes[posRaw % rBytes.length] ^= mask;
+      await assert.rejects(() => decryptReceiptBundle({ ...rBundle, ciphertextB64: rBytes.toString('base64') }, pass));
+
+      const dBytes = Buffer.from(dBundle.ivB64, 'base64');
+      dBytes[posRaw % dBytes.length] ^= mask;
+      await assert.rejects(() => decryptDashboardState({ ...dBundle, ivB64: dBytes.toString('base64') }, pass));
+    }),
+    { numRuns: 6 }
+  );
+
+  const kp = generateMessagingKeypair();
+  const msg = await encryptForSupporter('Secret supporter key', kp.publicKeyHex);
+  const dl = await encryptDigitalDownload({
+    filename: 'secret.txt',
+    mimeType: 'text/plain',
+    contentBase64: Buffer.from('binary-release-data').toString('base64'),
+    recipientPublicKeyHex: kp.publicKeyHex,
+  });
+  await fc.assert(
+    fc.asyncProperty(fc.integer({ min: 0, max: 200 }), fc.integer({ min: 1, max: 255 }), async (posRaw, mask) => {
+      const mBytes = Buffer.from(msg.ciphertextB64, 'base64');
+      mBytes[posRaw % mBytes.length] ^= mask;
+      await assert.rejects(() => decryptBySupporter({ ...msg, ciphertextB64: mBytes.toString('base64') }, kp.privateKeyHex));
+
+      const dlBytes = Buffer.from(dl.envelope.ciphertextB64, 'base64');
+      dlBytes[posRaw % dlBytes.length] ^= mask;
+      await assert.rejects(() =>
+        decryptDigitalDownload({ ...dl, envelope: { ...dl.envelope, ciphertextB64: dlBytes.toString('base64') } }, kp.privateKeyHex)
+      );
+    }),
+    { numRuns: 25 }
+  );
+});
+
+test('PBT 16: calculateDonationMatch and createPaymentStreamSchedule conserve BigInt totals and block prototype keys', () => {
+  fc.assert(
+    fc.property(
+      fc.bigInt({ min: 0n, max: 10n ** 12n }),
+      fc.integer({ min: 1, max: 50_000 }),
+      fc.bigInt({ min: 1n, max: 10n ** 8n }),
+      fc.array(
+        fc.record({
+          projectId: fc.constantFrom('alpha', 'beta', 'gamma'),
+          donorId: fc.constantFrom('d1', 'd2', 'd3', 'd4'),
+          amountAtomic: fc.bigInt({ min: 1n, max: 10n ** 9n }),
+        }),
+        { minLength: 1, maxLength: 20 }
+      ),
+      (pool, ratio, cap, contribs) => {
+        const res = calculateDonationMatch({
+          matchingPoolAtomic: pool,
+          matchRatioBps: ratio,
+          perDonorCapAtomic: cap,
+          contributions: contribs,
+        });
+        assert.equal(res.totalMatchedAtomic + res.unallocatedPoolAtomic, pool);
+        const sumAlloc = Object.values(res.allocations).reduce((a, b) => a + b, 0n);
+        assert.equal(sumAlloc, res.totalMatchedAtomic);
+      }
+    ),
+    { numRuns: 100 }
+  );
+
+  fc.assert(
+    fc.property(
+      fc.bigInt({ min: 1n, max: 10n ** 10n }),
+      fc.integer({ min: 1, max: 52 }),
+      fc.constantFrom('__proto__', 'constructor', 'prototype'),
+      (amtAtomic, intervals, badKey) => {
+        const sched = createPaymentStreamSchedule({
+          assetId: 'USDC',
+          networkId: 'eip155:1',
+          totalDecimal: formatAtomicToDecimal(amtAtomic, 6),
+          startIso: '2026-12-10T00:00:00Z',
+          cliffDays: 0,
+          durationDays: 365,
+          intervals,
+        });
+        const trancheSum = sched.tranches.reduce((a, tr) => a + BigInt(tr.amountAtomic), 0n);
+        assert.equal(trancheSum, BigInt(sched.totalAtomic));
+        assert.throws(() =>
+          calculateDonationMatch({
+            matchingPoolAtomic: 100n,
+            matchRatioBps: 10000,
+            contributions: [{ projectId: badKey, donorId: 'd1', amountAtomic: 10n }],
+          })
+        );
+        assert.equal(({}).polluted, undefined);
+      }
+    ),
+    { numRuns: 100 }
+  );
+});
+
+test('PBT 17: buildMerkleRoot avoids odd-leaf duplication collision and depends strictly on leaf count/order', () => {
+  const hexChar = fc.constantFrom(...'0123456789abcdef'.split(''));
+  fc.assert(
+    fc.property(
+      fc.array(fc.string({ unit: hexChar, minLength: 66, maxLength: 66 }), { minLength: 3, maxLength: 11 }).filter((arr) => arr.length % 2 === 1),
+      (oddLeaves) => {
+        const padded = [...oddLeaves, oddLeaves[oddLeaves.length - 1]];
+        assert.notEqual(buildMerkleRoot(oddLeaves), buildMerkleRoot(padded));
+        assert.equal(buildMerkleRoot(oddLeaves), buildMerkleRoot([...oddLeaves]));
+      }
+    ),
+    { numRuns: 100 }
+  );
+});
+
+test('PBT 18: ZK hashToScalar resists | delimiter injection and variable-width/balance thresholds hold cleanly', () => {
+  const safeSeg = fc.string({ unit: fc.constantFrom('a', 'b', 'c', '1', '2', '3'), minLength: 1, maxLength: 12 });
+  fc.assert(
+    fc.property(safeSeg, safeSeg, (p1, p2) => {
+      const c = createPedersenCommitment(200n);
+      const ctx = `${p1}|${p2}`;
+      const proof = proveTierThreshold(c, 100n, 8, ctx);
+      assert.equal(verifyTierThreshold(c.commitmentHex, 100n, proof, ctx), true);
+      assert.equal(verifyTierThreshold(c.commitmentHex, 100n, proof, p1), false);
+      assert.equal(verifyTierThreshold(c.commitmentHex, 100n, proof, `${p1}|${p2}|extra`), false);
+    }),
+    { numRuns: 12 }
+  );
+
+  fc.assert(
+    fc.property(
+      fc.constantFrom(1, 8, 16),
+      fc.integer({ min: 0, max: 1000 }),
+      fc.integer({ min: 0, max: 500 }),
+      (bits, tierMin, rawDiff) => {
+        const maxDiff = (1 << bits) - 1;
+        const diff = rawDiff % (maxDiff + 1);
+        const v1 = BigInt(Math.floor((tierMin + diff) / 2));
+        const v2 = BigInt(tierMin + diff) - v1;
+        const c1 = createPedersenCommitment(v1);
+        const c2 = createPedersenCommitment(v2);
+        const balProof = proveBalanceThreshold([c1, c2], BigInt(tierMin), bits, 'pbt-bal');
+        assert.equal(verifyBalanceThreshold([c1.commitmentHex, c2.commitmentHex], BigInt(tierMin), balProof, 'pbt-bal'), true);
+        if (diff === 0) {
+          assert.equal(verifyBalanceThreshold([c1.commitmentHex, c2.commitmentHex], BigInt(tierMin + 1), balProof, 'pbt-bal'), false);
+        }
+      }
+    ),
+    { numRuns: 12 }
+  );
+});
+
+test('PBT 19: Tor v3 single-char corruption fails curve/checksum check and transport/CID fuzzers never leak clearnet', () => {
+  fc.assert(
+    fc.property(fc.integer({ min: 0, max: 55 }), fc.string({ maxLength: 100 }), (pos, rawStr) => {
+      const { publicKey } = ed25519.keygen();
+      const onionHost = deriveTorV3OnionFromPubkey(publicKey);
+      assert.equal(isValidTorV3OnionHost(onionHost), true);
+      const b32 = 'abcdefghijklmnopqrstuvwxyz234567';
+      const alt = b32[(b32.indexOf(onionHost[pos]) + 1) % b32.length];
+      const badHost = onionHost.slice(0, pos) + alt + onionHost.slice(pos + 1);
+      assert.equal(isValidTorV3OnionHost(badHost), false);
+
+      assert.equal(validateTransportEndpoint('https://clearnet.example.com/' + encodeURIComponent(rawStr), 'tor-only').allowed, false);
+      assert.equal(validateTransportEndpoint('https://clearnet.example.com/' + encodeURIComponent(rawStr), 'i2p-only').allowed, false);
+      assert.equal(validateTransportEndpoint(`http://${onionHost}/rpc`, 'offline-only').allowed, false);
+      assert.equal(typeof validateIpfsCid(rawStr).valid, 'boolean');
+    }),
+    { numRuns: 60 }
+  );
+});
+
+test('PBT 20: detectSecretLeak flags BIP39/Monero word seeds, 64-hex keys, nsec1, Solana JSON arrays, and XRPL s... seeds', () => {
+  const b58Alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+  const b32Chars = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
+  const hexChar = fc.constantFrom(...'0123456789abcdef'.split(''));
+  fc.assert(
+    fc.property(
+      fc.constantFrom(12, 15, 18, 24, 25),
+      fc.array(fc.constantFrom('legal', 'winner', 'thank', 'year', 'wave', 'sausage', 'worth', 'useful', 'yellow', 'abandon'), { minLength: 25, maxLength: 25 }),
+      fc.string({ unit: hexChar, minLength: 64, maxLength: 64 }),
+      fc.array(fc.constantFrom(...b32Chars.split('')), { minLength: 58, maxLength: 58 }),
+      fc.array(fc.integer({ min: 0, max: 255 }), { minLength: 64, maxLength: 64 }),
+      fc.array(fc.constantFrom(...b58Alphabet.split('')), { minLength: 28, maxLength: 28 }),
+      (wc, words, hex64, nsecArr, solArr, xrpSeedArr) => {
+        assert.equal(detectSecretLeak(words.slice(0, wc).join(' ')).detected, true);
+        assert.equal(detectSecretLeak(words.slice(0, wc).join(' ').toUpperCase()).detected, true);
+        assert.equal(detectSecretLeak('0x' + hex64).detected, true);
+        assert.equal(detectSecretLeak('nsec1' + nsecArr.join('')).detected, true);
+        assert.equal(detectSecretLeak(JSON.stringify(solArr)).detected, true);
+        assert.equal(detectSecretLeak('s' + xrpSeedArr.join('')).detected, true);
+      }
+    ),
+    { numRuns: 80 }
+  );
+});
+

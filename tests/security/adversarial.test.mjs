@@ -1,13 +1,43 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { hex } from '@scure/base';
 import { createDonationIntent, detectSecretLeak, transitionIntent } from '../../.build/esm/packages/core/index.js';
-import { createPaymentRequest, executeEip1193Payment, validateDestination } from '../../.build/esm/packages/adapters/index.js';
-import { verifyChainEvidence, ReplayGuard, verifyViaProvider } from '../../.build/esm/packages/receipts/index.js';
-import { decodeProfileFromHash } from '../../.build/esm/packages/profile/index.js';
+import {
+  createPaymentRequest,
+  executeEip1193Payment,
+  executeSolanaWalletPayment,
+  executeTronLinkPayment,
+  validateDestination,
+  parsePaymentUri,
+} from '../../.build/esm/packages/adapters/index.js';
+import {
+  verifyChainEvidence,
+  ReplayGuard,
+  verifyViaProvider,
+  canonicalTxKey,
+  parseEvmReceiptEvidence,
+  parseXrplTxEvidence,
+  parseTronTxEvidence,
+  encryptReceiptBundle,
+  decryptReceiptBundle,
+  createGuardedRpcProvider,
+} from '../../.build/esm/packages/receipts/index.js';
+import { decodeProfileFromHash, generateCreatorKeypair } from '../../.build/esm/packages/profile/index.js';
 import { generateAllEmbeds, sanitizeHostedOrigin } from '../../.build/esm/packages/embed/index.js';
-import { evaluatePrivacyProfile, validateTransportEndpoint } from '../../.build/esm/packages/privacy/index.js';
-import { createObsAlertPayload } from '../../.build/esm/packages/memberships/index.js';
+import { evaluatePrivacyProfile, validateTransportEndpoint, deriveTorV3OnionFromPubkey } from '../../.build/esm/packages/privacy/index.js';
+import { createObsAlertPayload, encryptForSupporter, decryptBySupporter } from '../../.build/esm/packages/memberships/index.js';
+import { calculateQuadraticFunding, tallySignedVotes } from '../../.build/esm/packages/campaigns/index.js';
+import {
+  createPedersenCommitment,
+  proveTierThreshold,
+  verifyTierThreshold,
+  proveBalanceThreshold,
+  verifyBalanceThreshold,
+  buildMerkleRoot,
+  proveAnonymousVote,
+} from '../../.build/esm/packages/zk/index.js';
+import { decryptDashboardState, encryptDashboardState, EncryptedLocalVault, createMemoryVaultStorage } from '../../.build/esm/packages/ui/index.js';
 
 const ETH_ADDR = '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed';
 const SOL_ADDR = 'vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36ZEGQp';
@@ -184,12 +214,15 @@ test('Security: oversized/malformed profile hash, dangerous origins, secret mate
   assert.throws(() => sanitizeHostedOrigin('javascript:alert(1)'));
   assert.throws(() => sanitizeHostedOrigin('data:text/html,<script>alert(1)</script>'));
   assert.throws(() => sanitizeHostedOrigin('http://evil.example.com')); // clearnet HTTP disallowed
-  // Localhost, .onion, .i2p HTTP allowed
+  // Localhost, cryptographically valid .onion, .i2p HTTP allowed
+  const kp = generateCreatorKeypair();
+  const realOnionHost = deriveTorV3OnionFromPubkey(hex.decode(kp.publicKeyHex));
   assert.equal(sanitizeHostedOrigin('http://127.0.0.1:8080'), 'http://127.0.0.1:8080');
   assert.equal(
-    sanitizeHostedOrigin('http://' + 'a'.repeat(56) + '.onion/GhosTip/'),
-    'http://' + 'a'.repeat(56) + '.onion/GhosTip'
+    sanitizeHostedOrigin(`http://${realOnionHost}/GhosTip/`),
+    `http://${realOnionHost}/GhosTip`
   );
+  assert.throws(() => sanitizeHostedOrigin('http://' + 'a'.repeat(56) + '.onion/GhosTip/'));
   assert.equal(sanitizeHostedOrigin('http://ghostip.i2p/'), 'http://ghostip.i2p');
 
   // Seed phrase pasted as BTC address rejected
@@ -233,3 +266,225 @@ test('Security: oversized/malformed profile hash, dangerous origins, secret mate
   });
   assert.throws(() => transitionIntent(expiredIntent, 'reviewed', 2000), /expired/i);
 });
+
+test('Security Regressions: all 5 prohibited EVM selectors, dirty ABI padding, > uint256 value, and unallowlisted tokens fail closed', async () => {
+  let txSent = false;
+  const mockEth = {
+    async request({ method }) {
+      if (method === 'eth_requestAccounts') return [ETH_ADDR];
+      if (method === 'eth_chainId') return '0x1';
+      if (method === 'eth_sendTransaction') {
+        txSent = true;
+        return '0x' + 'a'.repeat(64);
+      }
+      return null;
+    },
+  };
+
+  for (const selector of ['0x095ea7b3', '0x39509351', '0xa22cb465', '0xd505accf', '0x23b872dd', '0xdeadbeef']) {
+    await assert.rejects(() =>
+      executeEip1193Payment(mockEth, {
+        kind: 'eip1193',
+        chainId: 1,
+        chainIdHex: '0x1',
+        recipient: ETH_ADDR,
+        tx: {
+          to: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
+          value: '0x0',
+          data: selector + '0'.repeat(128),
+        },
+      })
+    );
+  }
+
+  // Dirty non-zero ABI padding in 12 upper bytes of recipient address arg in 0xa9059cbb transfer
+  const dirtyCalldata = '0xa9059cbb' + '000000000000000000000001' + ETH_ADDR.slice(2).toLowerCase() + '1'.padStart(64, '0');
+  await assert.rejects(
+    () =>
+      executeEip1193Payment(mockEth, {
+        kind: 'eip155' === 'eip155' ? 'eip1193' : 'eip1193',
+        chainId: 1,
+        chainIdHex: '0x1',
+        recipient: ETH_ADDR,
+        tx: { to: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', value: '0x0', data: dirtyCalldata },
+      }),
+    /padding/i
+  );
+
+  // Native value > MAX_UINT256 rejected
+  await assert.rejects(
+    () =>
+      executeEip1193Payment(mockEth, {
+        kind: 'eip1193',
+        chainId: 1,
+        chainIdHex: '0x1',
+        recipient: ETH_ADDR,
+        tx: { to: ETH_ADDR, value: '0x' + '1' + '0'.repeat(64), data: '0x' },
+      }),
+    /uint256/i
+  );
+
+  // Unallowlisted ERC-20 contract & zero calldata amount rejected
+  await assert.rejects(() =>
+    executeEip1193Payment(mockEth, {
+      kind: 'eip1193',
+      chainId: 1,
+      chainIdHex: '0x1',
+      recipient: ETH_ADDR,
+      tx: {
+        to: '0x1111111111111111111111111111111111111111',
+        value: '0x0',
+        data: '0xa9059cbb' + '0'.repeat(24) + ETH_ADDR.slice(2).toLowerCase() + '1'.padStart(64, '0'),
+      },
+    })
+  );
+  await assert.rejects(() =>
+    executeEip1193Payment(mockEth, {
+      kind: 'eip1193',
+      chainId: 1,
+      chainIdHex: '0x1',
+      recipient: ETH_ADDR,
+      tx: {
+        to: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
+        value: '0x0',
+        data: '0xa9059cbb' + '0'.repeat(24) + ETH_ADDR.slice(2).toLowerCase() + '0'.repeat(64),
+      },
+    })
+  );
+  assert.equal(txSent, false);
+});
+
+test('Security Regressions: Solana/TronLink hostile providers, XRPL Partial Payments, ERC-721 log spoof, and txHash substitution blocked', async () => {
+  await assert.rejects(() =>
+    executeSolanaWalletPayment(
+      { async connect() { return { publicKey: 'not-a-valid-sol-key' }; }, async signAndSendTransfer() { return 'x'; } },
+      { kind: 'solana-wallet-standard', cluster: 'mainnet-beta', recipient: SOL_ADDR, amountAtomic: '1000' }
+    )
+  );
+  await assert.rejects(() =>
+    executeTronLinkPayment(
+      { async sendTransfer() { return { txid: 'short' }; } },
+      { kind: 'tronlink', network: 'mainnet', recipient: TRX_ADDR, amountAtomic: '1000000' }
+    )
+  );
+  assert.equal(parsePaymentUri('solana:' + SOL_ADDR + '?amount=1&spl-token=FakeMint111').valid, false);
+
+  // XRPL Partial Payment attack: tx.Amount is 1000 XRP but meta.delivered_amount is 1 drop or "unavailable"
+  const xrpIntent = createDonationIntent({
+    assetId: 'XRP',
+    networkId: 'xrpl:mainnet',
+    creatorRecipient: { address: 'rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe' },
+    creatorAmountDecimal: '100',
+  });
+  const partialEv = parseXrplTxEvidence({
+    networkId: 'xrpl:mainnet',
+    tx: {
+      hash: 'e'.repeat(64),
+      Destination: 'rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe',
+      Amount: '100000000',
+      validated: true,
+      meta: { TransactionResult: 'tesSUCCESS', delivered_amount: '1' },
+    },
+  });
+  assert.equal(verifyChainEvidence(xrpIntent, partialEv).verified, false);
+
+  const unavailEv = parseXrplTxEvidence({
+    networkId: 'xrpl:mainnet',
+    tx: {
+      hash: 'e'.repeat(64),
+      Destination: 'rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe',
+      Amount: '100000000',
+      validated: true,
+      meta: { TransactionResult: 'tesSUCCESS', delivered_amount: 'unavailable' },
+    },
+  });
+  assert.equal(verifyChainEvidence(xrpIntent, unavailEv).verified, false);
+
+  // Tron native without on-chain to_address fails closed
+  const trxIntent = createDonationIntent({
+    assetId: 'TRX',
+    networkId: 'tron:0x2b6653dc',
+    creatorRecipient: { address: TRX_ADDR },
+    creatorAmountDecimal: '10',
+  });
+  const trxSpoof = parseTronTxEvidence({
+    networkId: 'tron:0x2b6653dc',
+    expectedRecipient: TRX_ADDR,
+    txInfo: { id: 'f'.repeat(64), confirmations: 20, receipt: { result: 'SUCCESS' }, amount: '10000000' },
+  });
+  assert.equal(verifyChainEvidence(trxIntent, trxSpoof).verified, false);
+
+  // ERC-721 4-topic Transfer must NOT satisfy USDC ERC-20 3-topic Transfer check
+  const erc721Topic = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+  const toTopic = '0x' + '0'.repeat(24) + ETH_ADDR.slice(2).toLowerCase();
+  const ev721 = parseEvmReceiptEvidence({
+    networkId: 'eip155:1',
+    receipt: {
+      transactionHash: '0x' + '1'.repeat(64),
+      status: '0x1',
+      blockNumber: '0x10',
+      logs: [{ address: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', topics: [erc721Topic, toTopic, toTopic, toTopic], data: '0x' }],
+    },
+    currentBlockNumber: 40,
+    expectedRecipient: ETH_ADDR,
+    expectedContractOrMint: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
+  });
+  assert.equal(ev721.amountAtomic, '0');
+
+  // ReplayGuard case-normalized claim & verifyViaProvider txHash substitution blocked
+  const g = new ReplayGuard();
+  assert.equal(g.claim(canonicalTxKey('eip155:1', '0x' + 'AB'.repeat(32)), 'intent-1'), true);
+  assert.equal(g.claim(canonicalTxKey('eip155:1', '0x' + 'ab'.repeat(32)), 'intent-2'), false);
+});
+
+test('Security Regressions: BiDi/secret leaks, Markdown phishing, X25519 zero key, ZK attacks, and prototype pollution blocked', async () => {
+  // Secret formats (25-word Monero, nsec1, Solana JSON array, XRPL s... seed, ETH V3 keystore)
+  assert.equal(detectSecretLeak('legal '.repeat(24) + 'yellow').detected, true);
+  assert.equal(detectSecretLeak('nsec1' + 'q'.repeat(58)).detected, true);
+  assert.equal(detectSecretLeak(JSON.stringify(new Array(64).fill(1))).detected, true);
+  assert.equal(detectSecretLeak('s' + 'p'.repeat(28)).detected, true);
+  assert.equal(detectSecretLeak('{"version":3,"crypto":{"ciphertext":"abc"}}').detected, true);
+  assert.equal(validateDestination('ETH', 'eip155:1', { address: ETH_ADDR + '\u202e' }).valid, false);
+
+  // Markdown phishing injection
+  const embeds = generateAllEmbeds({
+    creatorName: 'Alice](https://evil.example) <img src=x',
+    assetId: 'BTC',
+    networkId: 'bip122:000000000019d6689c085ae165831e93',
+    target: { address: 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4' },
+  });
+  assert.ok(!embeds.markdownReadme.includes('](https://evil.example)'));
+
+  // X25519 low-order zero point & wrong recipient
+  await assert.rejects(() => encryptForSupporter('secret', '00'.repeat(32)));
+
+  // ZK: '|' delimiter injection, duplicate commitment, Merkle odd-leaf duplication, LSAG dup ring keys
+  const c1 = createPedersenCommitment(500n);
+  const thr = proveTierThreshold(c1, 100n, 16, 'ctxA|ctxB');
+  assert.equal(verifyTierThreshold(c1.commitmentHex, 100n, thr, 'ctxA'), false);
+  const bal = proveBalanceThreshold([c1, createPedersenCommitment(100n)], 600n, 16, 'bal');
+  assert.equal(verifyBalanceThreshold([c1.commitmentHex, c1.commitmentHex], 600n, bal, 'bal'), false);
+  const leaf3 = createPedersenCommitment(200n).commitmentHex;
+  assert.notEqual(buildMerkleRoot([c1.commitmentHex, leaf3, c1.commitmentHex]), buildMerkleRoot([c1.commitmentHex, leaf3, c1.commitmentHex, c1.commitmentHex]));
+  const sk1 = '00'.repeat(31) + '07';
+  const pk1 = proveAnonymousVote.deriveMemberLeaf(sk1);
+  assert.throws(() => proveAnonymousVote({ secretKeyHex: sk1, memberLeaves: [pk1], campaignId: 'c1', choice: 'yes' }));
+  assert.throws(() => proveAnonymousVote({ secretKeyHex: sk1, memberLeaves: [pk1, pk1], campaignId: 'c1', choice: 'yes' }));
+
+  // URL credential injection & unclosed OBS tag
+  assert.throws(() => sanitizeHostedOrigin('https://user:pass@djshellshoxxx.github.io'));
+  const obs = createObsAlertPayload({ relayUrl: 'ws://127.0.0.1:4455', supporterLabel: '<img src=x', assetId: 'BTC', amountDecimal: '0.01' });
+  assert.ok(!obs.sanitizedText.includes('<'));
+
+  // Prototype pollution & KDF bounds on Vault/Receipt
+  assert.throws(() => decodeProfileFromHash('#profile=' + Buffer.from('{"__proto__":{"p":1}}').toString('base64url')));
+  const kp = generateCreatorKeypair();
+  assert.equal(tallySignedVotes('c1', [{ schema: 'ghostip.vote.v1', campaignId: 'c1', choice: '__proto__', voterPublicKeyHex: kp.publicKeyHex, nullifierHex: '0'.repeat(64), castAtIso: '', signatureHex: '0'.repeat(128) }], [kp.publicKeyHex]).rejectedInvalidCount, 1);
+  assert.throws(() => calculateQuadraticFunding({ matchingPoolAtomic: 100n, requireVerifiedCredential: false, contributions: [{ projectId: 'constructor', contributorId: 'd1', amountAtomic: 10n, verifiedCredential: true }] }));
+  const vault = new EncryptedLocalVault(createMemoryVaultStorage(), 'sec.vault');
+  await vault.save({ ok: true }, 'passphrase-1234', 0);
+  await assert.rejects(() => decryptDashboardState({ schema: 'ghostip.encrypted-dashboard.v1', cipher: 'AES-256-GCM', kdf: 'PBKDF2-SHA256', iterations: 10_000_000, saltB64: 'A'.repeat(24), ivB64: 'A'.repeat(16), ciphertextB64: 'A'.repeat(32) }, 'passphrase-1234'));
+  await assert.rejects(() => decryptReceiptBundle({ schema: 'ghostip.encrypted-receipts.v1', cipher: 'AES-256-GCM', kdf: 'PBKDF2-SHA256', iterations: 1000, saltB64: 'A'.repeat(24), ivB64: 'A'.repeat(16), ciphertextB64: 'A'.repeat(32) }, 'passphrase-1234'));
+  assert.equal(({}).p, undefined);
+});
+

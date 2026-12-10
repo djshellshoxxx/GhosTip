@@ -28,6 +28,8 @@ jobs:
           diff -u /tmp/sha1.txt dist/SHA256SUMS
       - name: Run full test suite
         run: npm test
+      - name: Run static security and bytecode audit
+        run: npm run audit:static
       - name: Upload dist artifact for Pages
         if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v4

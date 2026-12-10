@@ -57,5 +57,5 @@ test('all 11 assets are wired and ERC-20 approve() allowance calls are never gen
   }
   const evmTs = readFileSync('packages/adapters/evm/index.ts', 'utf8');
   assert.match(evmTs, /0xa9059cbb/);
-  assert.match(evmTs, /approve\(\) calls are prohibited/);
+  assert.match(evmTs, /approve\(\).*prohibited/i);
 });

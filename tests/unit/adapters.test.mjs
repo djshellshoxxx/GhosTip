@@ -3,14 +3,19 @@ import assert from 'node:assert/strict';
 import { keccak_256 } from '@noble/hashes/sha3.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { base58xmr, base58xrp, createBase58check } from '@scure/base';
+import { base58, base58xmr, base58xrp, createBase58check } from '@scure/base';
 
 import {
   getAdapter,
   validateDestination,
   createPaymentRequest,
+  createMaintainerPaymentRequest,
+  parsePaymentUri,
   encodeErc20TransferCalldata,
+  executeSolanaWalletPayment,
+  executeTronLinkPayment,
 } from '../../.build/esm/packages/adapters/index.js';
+import { createDonationIntent } from '../../.build/esm/packages/core/index.js';
 
 const b58check = createBase58check(sha256);
 
@@ -302,3 +307,185 @@ test('every adapter reports non-empty privacy limits without false anonymity cla
     assert.ok(Array.isArray(limits) && limits.length > 0, `missing privacy limits for ${id}`);
   }
 });
+
+test('Solana Wallet Standard execution helper verifies recipient, cluster, allowlisted SPL mint, and valid signature', async () => {
+  const validSig = base58.encode(new Uint8Array(64).fill(9));
+  const solSender = 'vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36ZEGQp';
+  let captured = null;
+  const okProvider = {
+    async connect() {
+      return { publicKey: solSender };
+    },
+    async signAndSendTransfer(payload) {
+      captured = payload;
+      return { signature: validSig };
+    },
+  };
+
+  const res = await executeSolanaWalletPayment(okProvider, {
+    kind: 'solana-wallet-standard',
+    cluster: 'mainnet-beta',
+    recipient: solSender,
+    amountAtomic: '1000000',
+    splMint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+  });
+  assert.equal(res.signature, validSig);
+  assert.equal(res.from, solSender);
+  assert.equal(captured.splMint, 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v');
+
+  // Reject unallowlisted SPL mint
+  await assert.rejects(() =>
+    executeSolanaWalletPayment(okProvider, {
+      kind: 'solana-wallet-standard',
+      cluster: 'mainnet-beta',
+      recipient: solSender,
+      amountAtomic: '1000',
+      splMint: '11111111111111111111111111111111',
+    })
+  );
+  // Reject malformed signature
+  const badSigProvider = {
+    async connect() { return { publicKey: solSender }; },
+    async signAndSendTransfer() { return { signature: 'too-short' }; },
+  };
+  await assert.rejects(() =>
+    executeSolanaWalletPayment(badSigProvider, {
+      kind: 'solana-wallet-standard',
+      cluster: 'mainnet-beta',
+      recipient: solSender,
+      amountAtomic: '1000000',
+    })
+  );
+});
+
+test('TronLink execution helper verifies TRON address, allowlisted TRC-20 contract, and 64-hex txid', async () => {
+  const trxAddr = 'TNPeeaaFB7K9cmo4uQpcU32zGK8G1NYqeL';
+  const okTron = {
+    defaultAddress: { base58: trxAddr },
+    async request() { return { code: 200 }; },
+    async sendTransfer() { return { txid: 'A'.repeat(64) }; },
+  };
+  const res = await executeTronLinkPayment(okTron, {
+    kind: 'tronlink',
+    network: 'mainnet',
+    recipient: trxAddr,
+    amountAtomic: '5000000',
+    trc20Contract: 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t',
+  });
+  assert.equal(res.txHash, 'a'.repeat(64));
+  assert.equal(res.from, trxAddr);
+
+  await assert.rejects(() =>
+    executeTronLinkPayment(okTron, {
+      kind: 'tronlink',
+      network: 'mainnet',
+      recipient: trxAddr,
+      amountAtomic: '5000000',
+      trc20Contract: 'T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb',
+    })
+  );
+  await assert.rejects(() =>
+    executeTronLinkPayment(
+      { async sendTransfer() { return { txid: 'not-hex' }; } },
+      { kind: 'tronlink', network: 'mainnet', recipient: trxAddr, amountAtomic: '5000000' }
+    )
+  );
+});
+
+test('createMaintainerPaymentRequest builds optional 0.0055 request only when owner-configured and donor-consented', () => {
+  const ethAddr = '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed';
+  const unconsented = createDonationIntent({
+    assetId: 'ETH',
+    networkId: 'eip155:1',
+    creatorRecipient: { address: ethAddr },
+    creatorAmountDecimal: '0.1',
+  });
+  assert.equal(createMaintainerPaymentRequest(unconsented), null);
+
+  const ownerCfg = {
+    schema: 'ghostip.maintainer.v1',
+    enabled: true,
+    fixedSupportUnits: '0.0055',
+    ownerVerifiedAt: '2026-12-09T00:00:00Z',
+    recipients: { 'ETH@eip155:1': { address: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48' } },
+  };
+  const consented = createDonationIntent({
+    assetId: 'ETH',
+    networkId: 'eip155:1',
+    creatorRecipient: { address: ethAddr },
+    creatorAmountDecimal: '0.1',
+    includeMaintainerSupport: true,
+    maintainerExplicitConsent: true,
+    maintainerConfig: ownerCfg,
+  });
+  const mReq = createMaintainerPaymentRequest(consented);
+  assert.ok(mReq);
+  assert.equal(mReq.amountAtomic, '5500000000000000');
+  assert.equal(mReq.recipient, '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48');
+});
+
+test('parsePaymentUri validates all 5 URI schemes and rejects /approve, duplicate params, and unallowlisted tokens', () => {
+  const btcReq = createPaymentRequest({
+    assetId: 'BTC',
+    networkId: 'bip122:000000000019d6689c085ae165831e93',
+    target: { address: 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4' },
+    amountAtomic: 2500000n,
+  });
+  const pBtc = parsePaymentUri(btcReq.uri);
+  assert.equal(pBtc.valid, true);
+  assert.equal(pBtc.assetId, 'BTC');
+  assert.equal(pBtc.amountAtomic, '2500000');
+
+  const dogeReq = createPaymentRequest({
+    assetId: 'DOGE',
+    networkId: 'bip122:1a91e3dace36e2be3bf030a65679fe82',
+    target: { address: b58check.encode(new Uint8Array([0x1e, ...new Uint8Array(20).fill(5)])) },
+    amountAtomic: 1000000000n,
+  });
+  assert.equal(parsePaymentUri(dogeReq.uri).assetId, 'DOGE');
+
+  const ethReq = createPaymentRequest({
+    assetId: 'ETH',
+    networkId: 'eip155:1',
+    target: { address: '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed' },
+    amountAtomic: 10000000000000000n,
+  });
+  const pEth = parsePaymentUri(ethReq.uri);
+  assert.equal(pEth.valid, true);
+  assert.equal(pEth.assetId, 'ETH');
+
+  const usdcReq = createPaymentRequest({
+    assetId: 'USDC',
+    networkId: 'eip155:1',
+    target: { address: '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed' },
+    amountAtomic: 15000000n,
+  });
+  const pUsdc = parsePaymentUri(usdcReq.uri);
+  assert.equal(pUsdc.valid, true);
+  assert.equal(pUsdc.assetId, 'USDC');
+  assert.equal(pUsdc.contractOrMint, '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48');
+
+  const solUsdc = createPaymentRequest({
+    assetId: 'USDC',
+    networkId: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
+    target: { address: 'vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36ZEGQp' },
+    amountAtomic: 5000000n,
+  });
+  assert.equal(parsePaymentUri(solUsdc.uri).assetId, 'USDC');
+
+  const xmrReq = createPaymentRequest({
+    assetId: 'XMR',
+    networkId: 'monero:mainnet',
+    target: { address: makeValidXmrAddress(18, 7, 8) },
+    amountAtomic: 50000000000n,
+  });
+  assert.equal(parsePaymentUri(xmrReq.uri).assetId, 'XMR');
+
+  assert.equal(parsePaymentUri('ethereum:0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48@1/approve?spender=0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed').valid, false);
+  assert.equal(parsePaymentUri('bitcoin:bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4?amount=0.1&amount=0.2').valid, false);
+  assert.equal(parsePaymentUri('ethereum:0x1111111111111111111111111111111111111111@1/transfer?address=0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed&uint256=1').valid, false);
+  assert.equal(parsePaymentUri('solana:vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36ZEGQp?amount=1&spl-token=FakeMint1111111111111111111111111111111111111').valid, false);
+  assert.equal(parsePaymentUri('javascript:alert(1)').valid, false);
+  assert.equal(parsePaymentUri('xrpl:rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe').valid, false);
+});
+

@@ -10,6 +10,9 @@ import {
   exportTaxLedgerCsv,
   encryptDashboardState,
   decryptDashboardState,
+  EncryptedLocalVault,
+  VaultConflictError,
+  createMemoryVaultStorage,
 } from '../../.build/esm/packages/ui/index.js';
 
 test('i18n supports 5 locales with fallback to English and no missing keys', () => {
@@ -106,3 +109,107 @@ test('local dashboard AES-256-GCM state encryption roundtrips and rejects wrong 
   assert.deepEqual(dec, state);
   await assert.rejects(() => decryptDashboardState(enc, 'bad-passphrase'));
 });
+
+test('EncryptedLocalVault manages revisions, CAS conflicts, wrong passphrase rejection, and clear lifecycle', async () => {
+  const storage = createMemoryVaultStorage();
+  const vault = new EncryptedLocalVault(storage, 'test.vault.v1');
+  assert.equal(await vault.peekRevision(), 0);
+  assert.equal(await vault.load('long-passphrase-123'), null);
+
+  const s1 = await vault.save({ count: 1 }, 'long-passphrase-123', 0);
+  assert.equal(s1.revision, 1);
+
+  const loaded = await vault.load('long-passphrase-123');
+  assert.equal(loaded.revision, 1);
+  assert.deepEqual(loaded.data, { count: 1 });
+
+  // Stale expectedRevision throws VaultConflictError
+  await assert.rejects(
+    () => vault.save({ count: 2 }, 'long-passphrase-123', 0),
+    (err) => err instanceof VaultConflictError && err.expectedRevision === 0 && err.actualRevision === 1
+  );
+
+  // Wrong passphrase rejected
+  await assert.rejects(() => vault.load('wrong-passphrase-999'));
+
+  await vault.clear();
+  assert.equal(await vault.peekRevision(), 0);
+  assert.equal(await vault.load('long-passphrase-123'), null);
+});
+
+test('summarizeAccounting and CSV exporters respect network-specific decimals across mixed-decimal assets and all 5 locales expose every UI string', () => {
+  const receipts = [
+    {
+      schema: 'ghostip.receipt.v1',
+      receiptId: 'gtr_usdc',
+      intentId: 'gti_usdc',
+      assetId: 'USDC',
+      networkId: 'eip155:1', // 6 decimals
+      recipient: '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed',
+      expectedAmountAtomic: '10000000',
+      verifiedAmountAtomic: '10000000',
+      txHash: '0x' + '1'.repeat(64),
+      confirmations: 15,
+      status: 'finalized',
+      issuedAtIso: '2026-12-10T00:00:00Z',
+      maintainerAuthorized: false,
+      maintainerAmountAtomic: '0',
+    },
+    {
+      schema: 'ghostip.receipt.v1',
+      receiptId: 'gtr_dai',
+      intentId: 'gti_dai',
+      assetId: 'DAI',
+      networkId: 'eip155:1', // 18 decimals
+      recipient: '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed',
+      expectedAmountAtomic: '10000000000000000000',
+      verifiedAmountAtomic: '10000000000000000000',
+      txHash: '0x' + '2'.repeat(64),
+      confirmations: 20,
+      status: 'finalized',
+      issuedAtIso: '2026-12-10T00:01:00Z',
+      maintainerAuthorized: false,
+      maintainerAmountAtomic: '0',
+    },
+    {
+      schema: 'ghostip.receipt.v1',
+      receiptId: 'gtr_sol',
+      intentId: 'gti_sol',
+      assetId: 'SOL',
+      networkId: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', // 9 decimals
+      recipient: 'vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36ZEGQp',
+      expectedAmountAtomic: '10000000000',
+      verifiedAmountAtomic: '10000000000',
+      txHash: '5'.repeat(88),
+      confirmations: 32,
+      status: 'finalized',
+      issuedAtIso: '2026-12-10T00:02:00Z',
+      maintainerAuthorized: false,
+      maintainerAmountAtomic: '0',
+    },
+  ];
+  const summary = summarizeAccounting(receipts);
+  const usdcRow = summary.find((r) => r.assetId === 'USDC' && r.networkId === 'eip155:1');
+  const daiRow = summary.find((r) => r.assetId === 'DAI' && r.networkId === 'eip155:1');
+  const solRow = summary.find((r) => r.assetId === 'SOL');
+  assert.equal(usdcRow.finalizedDecimal, '10');
+  assert.equal(daiRow.finalizedDecimal, '10');
+  assert.equal(solRow.finalizedDecimal, '10');
+  assert.match(exportReceiptsCsv(receipts), /,10,/);
+  assert.match(exportTaxLedgerCsv(receipts), /DAI,eip155:1,10/);
+  assert.match(exportTaxLedgerCsv(receipts), /SOL,solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp,10/);
+
+  const requiredKeys = [
+    'tagline', 'heroDesc', 'studioHeading', 'donateHeading',
+    'dashboardHeading', 'ecosysHeading', 'privacyHeading',
+    'generateWidget', 'copyCode', 'downloadStandalone',
+    'maintainerNote', 'nonCustodialNotice', 'verifyWalletWarning',
+    'supportCreator', 'addressValid', 'addressInvalid',
+  ];
+  for (const loc of SUPPORTED_LOCALES) {
+    for (const k of requiredKeys) {
+      assert.ok(t(loc, k).length > 0, `Missing translation ${loc}.${k}`);
+    }
+  }
+});
+

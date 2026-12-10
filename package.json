@@ -13,7 +13,8 @@
     "test:pbt": "node --test tests/pbt/*.test.mjs",
     "test:stress": "node --test tests/stress/*.test.mjs",
     "test:e2e": "python3 tests/e2e/run_playwright.py",
-    "verify": "npm run typecheck && npm run build && npm run test"
+    "audit:static": "node tools/security-audit.mjs",
+    "verify": "npm run typecheck && npm run build && npm run test && npm run audit:static"
   },
   "dependencies": {
     "@noble/curves": "2.5.0",

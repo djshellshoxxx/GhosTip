@@ -10,6 +10,8 @@ import {
   generateMessagingKeypair,
   encryptForSupporter,
   decryptBySupporter,
+  encryptDigitalDownload,
+  decryptDigitalDownload,
   createObsAlertPayload,
 } from '../../.build/esm/packages/memberships/index.js';
 import { generateCreatorKeypair } from '../../.build/esm/packages/profile/index.js';
@@ -121,3 +123,72 @@ test('OBS livestream alert generator enforces localhost-only relay target and es
   assert.equal(alert.relayUrl, 'ws://127.0.0.1:4455');
   assert.ok(!alert.sanitizedText.includes('<b>'));
 });
+
+test('X25519 encrypted digital download verifies SHA-256 integrity, rejects tampering, and rejects all-zero low-order keys', async () => {
+  const creator = generateMessagingKeypair();
+  const wrongUser = generateMessagingKeypair();
+  const payloadB64 = Buffer.from('GhosTip-Release-Tarball-v1.0.0').toString('base64');
+
+  const encryptedDl = await encryptDigitalDownload({
+    filename: '../evil/release.bin',
+    mimeType: 'application/octet-stream',
+    contentBase64: payloadB64,
+    recipientPublicKeyHex: creator.publicKeyHex,
+  });
+  assert.ok(!encryptedDl.filename.includes('..'));
+
+  const decryptedDl = await decryptDigitalDownload(encryptedDl, creator.privateKeyHex);
+  assert.equal(decryptedDl.contentBase64, payloadB64);
+
+  // Wrong key fails
+  await assert.rejects(() => decryptDigitalDownload(encryptedDl, wrongUser.privateKeyHex));
+  // SHA-256 integrity tamper fails
+  await assert.rejects(() =>
+    decryptDigitalDownload({ ...encryptedDl, sha256Hex: '0'.repeat(64) }, creator.privateKeyHex)
+  );
+  // RFC 7748 all-zero X25519 low-order public key rejected
+  await assert.rejects(() => encryptForSupporter('hello', '00'.repeat(32)));
+});
+
+test('buildManualRecurringReminder includes RFC 5545 UID/DTSTAMP and credential verifier rejects invalid fields', () => {
+  const rem = buildManualRecurringReminder({
+    creatorName: 'Alice;Bob\r\nEvil',
+    assetId: 'XMR',
+    networkId: 'monero:mainnet',
+    amountDecimal: '0.15',
+    cadenceDays: 30,
+    startIso: '2026-12-09T00:00:00Z',
+  });
+  assert.match(rem.icsCalendar, /\r\nUID:ghostip-[0-9a-f]+@local\r\n/);
+  assert.match(rem.icsCalendar, /\r\nDTSTAMP:20261209T000000Z\r\n/);
+  assert.throws(() =>
+    buildManualRecurringReminder({
+      creatorName: 'Alice',
+      assetId: 'XMR',
+      networkId: 'monero:mainnet',
+      amountDecimal: '0.1',
+      cadenceDays: 0,
+    })
+  );
+
+  const kp = generateCreatorKeypair();
+  const tier = createMembershipTier({
+    id: 't1',
+    name: 'Basic',
+    assetId: 'BTC',
+    networkId: 'bip122:000000000019d6689c085ae165831e93',
+    minAmountDecimal: '0.001',
+    durationDays: 30,
+    perks: ['Supporter'],
+  });
+  const cred = issueSupporterCredential({
+    tier,
+    passType: 'prepaid',
+    supporterHandle: 'anon-tester',
+    publicBadgeOptIn: false,
+    receiptTxHash: 'a'.repeat(64),
+    creatorPrivateKeyHex: kp.privateKeyHex,
+  });
+  assert.equal(verifySupporterCredential({ ...cred, receiptTxHash: '' }, kp.publicKeyHex).valid, false);
+});
+
