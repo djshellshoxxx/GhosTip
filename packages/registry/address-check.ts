@@ -16,11 +16,13 @@ const b58check = createBase58check(sha256);
 
 const SECRET_PATTERNS: ReadonlyArray<{ label: string; test: (s: string) => boolean }> = [
   {
-    label: 'BIP39-like mnemonic seed phrase',
+    label: 'BIP39/Monero mnemonic seed phrase',
     test: (s) => {
       const words = s.trim().split(/\s+/);
-      return (words.length === 12 || words.length === 15 || words.length === 18 || words.length === 24)
-        && words.every((w) => /^[a-z]{3,12}$/.test(w));
+      return (
+        (words.length === 12 || words.length === 15 || words.length === 18 || words.length === 24 || words.length === 25) &&
+        words.every((w) => /^[a-zA-Z]{3,15}$/.test(w))
+      );
     },
   },
   {
@@ -30,6 +32,22 @@ const SECRET_PATTERNS: ReadonlyArray<{ label: string; test: (s: string) => boole
   {
     label: 'Extended private key (xprv/yprv/zprv/tprv)',
     test: (s) => /^(?:xprv|yprv|zprv|tprv|uprv|vprv)[1-9A-HJ-NP-Za-km-z]{90,}$/.test(s.trim()),
+  },
+  {
+    label: 'Nostr nsec private key',
+    test: (s) => /^nsec1[02-9ac-hj-np-z]{58}$/i.test(s.trim()),
+  },
+  {
+    label: 'Solana JSON secret key array',
+    test: (s) => /^\[\s*(?:\d{1,3}\s*,\s*){63}\d{1,3}\s*\]$/.test(s.trim()),
+  },
+  {
+    label: 'XRPL family seed',
+    test: (s) => /^s(?:Ed[1-9A-HJ-NP-Za-km-z]{26,28}|[1-9A-HJ-NP-Za-km-z]{28})$/.test(s.trim()),
+  },
+  {
+    label: 'Ethereum V3 keystore JSON',
+    test: (s) => /"crypto"\s*:[\s\S]*"ciphertext"\s*:/i.test(s),
   },
   {
     label: 'Raw 32-byte hex private key',
@@ -97,6 +115,9 @@ export function validateBtcAddress(address: string, testnet: boolean): Validatio
       const witnessVersion = decoded.words[0];
       if (witnessVersion === undefined || witnessVersion > 16) {
         return { valid: false, error: 'Invalid Bitcoin SegWit witness version.', warnings };
+      }
+      if (witnessVersion > 1) {
+        return { valid: false, error: `Unsupported Bitcoin witness version v${witnessVersion}; only SegWit v0 and Taproot v1 are supported.`, warnings };
       }
       if (witnessVersion === 0 && encoding !== 'bech32') {
         return { valid: false, error: 'SegWit v0 addresses must use Bech32 (not Bech32m).', warnings };
@@ -253,12 +274,24 @@ export function validateXmrAddress(address: string, testnet: boolean): Validatio
         warnings,
       };
     }
-    // Verify both 32-byte public spend & view keys are valid Ed25519 curve points
+    // Verify both 32-byte public spend & view keys are valid non-identity, torsion-free Ed25519 curve points
     const spendPub = payload.slice(1, 33);
     const viewPub = payload.slice(33, 65);
     try {
-      ed25519.Point.fromBytes(spendPub);
-      ed25519.Point.fromBytes(viewPub);
+      const spendPt = ed25519.Point.fromBytes(spendPub);
+      const viewPt = ed25519.Point.fromBytes(viewPub);
+      if (
+        spendPt.equals(ed25519.Point.ZERO) ||
+        viewPt.equals(ed25519.Point.ZERO) ||
+        !spendPt.isTorsionFree() ||
+        !viewPt.isTorsionFree()
+      ) {
+        return {
+          valid: false,
+          error: 'Monero spend or view public key failed Ed25519 prime-order subgroup check.',
+          warnings,
+        };
+      }
     } catch {
       return { valid: false, error: 'Monero spend or view public key is not a valid Ed25519 curve point.', warnings };
     }
@@ -370,9 +403,18 @@ export function validateXrpAddress(target: ReceivingTarget, testnet: boolean): V
         warnings,
       };
     }
+    if (payload.slice(2, 22).every((b) => b === 0)) {
+      return { valid: false, error: 'XRP X-Address zero account cannot be used as a receiving address.', warnings };
+    }
     const flag = payload[22]!;
     if (flag !== 0x00 && flag !== 0x01) {
       return { valid: false, error: 'Unsupported XRP X-Address tag flag.', warnings };
+    }
+    if (flag === 0x00 && payload.slice(23, 27).some((b) => b !== 0)) {
+      return { valid: false, error: 'Malformed XRP X-Address: non-zero tag bytes with flag 0x00.', warnings };
+    }
+    if (payload.slice(27, 31).some((b) => b !== 0)) {
+      return { valid: false, error: 'Malformed XRP X-Address: non-zero reserved trailing bytes.', warnings };
     }
     let embeddedTag: number | undefined;
     if (flag === 0x01) {
@@ -429,6 +471,65 @@ export function validateTrxAddress(address: string): ValidationResult {
   }
 }
 
+const XPUB_MAIN_VERSIONS = new Map<number, string>([
+  [0x0488b21e, 'xpub'],
+  [0x049d7cb2, 'ypub'],
+  [0x04b24746, 'zpub'],
+]);
+
+const XPUB_TEST_VERSIONS = new Map<number, string>([
+  [0x043587cf, 'tpub'],
+  [0x044a5262, 'upub'],
+  [0x045f1cf6, 'vpub'],
+]);
+
+export function validateWatchOnlyExtendedPubKey(raw: string, testnet: boolean): ValidationResult {
+  const warnings: string[] = [];
+  const key = String(raw ?? '').trim();
+  if (!key) {
+    return { valid: false, error: 'Extended public key is required.', warnings };
+  }
+  const secretCheck = detectSecretInput(key);
+  if (secretCheck.detected) {
+    return { valid: false, error: secretCheck.reason, warnings };
+  }
+  if (/[\s\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]|[^\x21-\x7e]/.test(key)) {
+    return { valid: false, error: 'Extended public key contains disallowed whitespace, BiDi, or non-ASCII characters.', warnings };
+  }
+  try {
+    const decoded = b58check.decode(key);
+    if (decoded.length !== 78) {
+      return { valid: false, error: 'Invalid BIP32 extended public key length (expected 78 bytes).', warnings };
+    }
+    const ver = ((decoded[0]! << 24) | (decoded[1]! << 16) | (decoded[2]! << 8) | decoded[3]!) >>> 0;
+    const expectedMap = testnet ? XPUB_TEST_VERSIONS : XPUB_MAIN_VERSIONS;
+    const kind = expectedMap.get(ver);
+    if (!kind) {
+      return {
+        valid: false,
+        error: `Extended key version 0x${ver.toString(16).padStart(8, '0')} does not match ${testnet ? 'testnet (tpub/upub/vpub)' : 'mainnet (xpub/ypub/zpub)'}.`,
+        warnings,
+      };
+    }
+    const pubPrefix = decoded[45]!;
+    if ((pubPrefix !== 0x02 && pubPrefix !== 0x03) || decoded.slice(46, 78).every((b) => b === 0)) {
+      return { valid: false, error: 'Invalid compressed public key inside extended public key.', warnings };
+    }
+    if (decoded.slice(13, 45).every((b) => b === 0)) {
+      return { valid: false, error: 'Invalid zero chain code inside extended public key.', warnings };
+    }
+    warnings.push('Watch-only extended public key: derive fresh addresses locally or on your own self-hosted node; never expose xpub publicly if privacy matters.');
+    return {
+      valid: true,
+      normalizedAddress: key,
+      addressType: `watch-only-${kind}`,
+      warnings,
+    };
+  } catch {
+    return { valid: false, error: 'Invalid Base58Check encoding for extended public key.', warnings };
+  }
+}
+
 export function validateAddressForPair(
   assetId: string,
   networkId: string,
@@ -439,14 +540,15 @@ export function validateAddressForPair(
   if (!rawAddr) {
     return { valid: false, error: 'Public receiving address is required.', warnings };
   }
-  if (/[\s<>\u0000-\u001f]/.test(rawAddr)) {
-    const sec = detectSecretInput(rawAddr);
-    if (sec.detected) return { valid: false, error: sec.reason, warnings };
-    return { valid: false, error: 'Address contains disallowed whitespace or control/HTML characters.', warnings };
-  }
   const secretCheck = detectSecretInput(rawAddr);
   if (secretCheck.detected) {
     return { valid: false, error: secretCheck.reason, warnings };
+  }
+  if (/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(rawAddr)) {
+    return { valid: false, error: 'Address contains disallowed Unicode BiDi override or zero-width spoofing characters.', warnings };
+  }
+  if (/[\s<>\u0000-\u001f\u007f]|[^\x21-\x7e]/.test(rawAddr)) {
+    return { valid: false, error: 'Address contains disallowed whitespace, control/HTML, or non-ASCII characters.', warnings };
   }
 
   const pair = getSupportedPair(assetId, networkId);

@@ -113,6 +113,35 @@ export function computeMaintainerAtomicUnits(decimals: number): bigint {
   return parseDecimalToAtomic(MAINTAINER_SUGGESTED_UNITS, decimals);
 }
 
+export function formatInformationalFx(
+  amountAtomic: bigint,
+  decimals: number,
+  rateMicrosPerUnit: bigint,
+  quoteLabel: string
+): { display: string; informationalOnly: true; disclaimer: string } {
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) {
+    throw new Error(`Invalid asset decimals: ${decimals}`);
+  }
+  if (amountAtomic < 0n || rateMicrosPerUnit < 0n) {
+    throw new Error('Informational FX calculation requires non-negative amount and rate.');
+  }
+  const cleanLabel = String(quoteLabel ?? '').replace(/[\r\n<>]/g, '').trim().slice(0, 24);
+  if (!cleanLabel) {
+    throw new Error('Quote label is required for informational FX display.');
+  }
+  const unitScale = 10n ** BigInt(decimals);
+  const totalMicros = (amountAtomic * rateMicrosPerUnit) / unitScale;
+  const whole = totalMicros / 1_000_000n;
+  const remMicros = totalMicros % 1_000_000n;
+  const fracPadded = remMicros.toString().padStart(6, '0');
+  const fracTrimmed = fracPadded.slice(0, 2) + fracPadded.slice(2).replace(/0+$/, '');
+  return {
+    display: `~${whole}.${fracTrimmed} ${cleanLabel}`,
+    informationalOnly: true,
+    disclaimer: 'Informational reference estimate only; GhosTip is strictly crypto-only and never executes or guarantees fiat/FX settlement.',
+  };
+}
+
 function randomIntentId(): string {
   const bytes = new Uint8Array(16);
   globalThis.crypto.getRandomValues(bytes);
@@ -149,7 +178,10 @@ export function createDonationIntent(input: CreateIntentInput): DonationIntent {
   const creatorAtomic = parseDecimalToAtomic(input.creatorAmountDecimal, pair.decimals);
   const nowMs = input.nowMs ?? Date.now();
   const ttlMs = input.ttlMs ?? 30 * 60 * 1000;
-  if (ttlMs <= 0 || ttlMs > 7 * 24 * 60 * 60 * 1000) {
+  if (!Number.isSafeInteger(nowMs) || nowMs < 0) {
+    throw new Error('Intent timestamp nowMs must be a non-negative safe integer.');
+  }
+  if (!Number.isSafeInteger(ttlMs) || ttlMs <= 0 || ttlMs > 7 * 24 * 60 * 60 * 1000) {
     throw new Error('Intent expiry TTL must be between 1ms and 7 days.');
   }
 
@@ -187,6 +219,11 @@ export function createDonationIntent(input: CreateIntentInput): DonationIntent {
     );
   }
 
+  const effectiveTag =
+    destValidation.embeddedDestinationTag !== undefined
+      ? String(destValidation.embeddedDestinationTag)
+      : input.creatorRecipient.destinationTag?.trim() || undefined;
+
   return {
     schema: 'ghostip.intent.v1',
     intentId: randomIntentId(),
@@ -198,7 +235,7 @@ export function createDonationIntent(input: CreateIntentInput): DonationIntent {
     contractOrMint: pair.contractOrMint,
     creatorRecipient: {
       address: destValidation.normalizedAddress ?? input.creatorRecipient.address.trim(),
-      destinationTag: input.creatorRecipient.destinationTag?.trim() || undefined,
+      destinationTag: effectiveTag,
       memo: input.creatorRecipient.memo?.trim() || undefined,
     },
     creatorAmountAtomic: creatorAtomic.toString(),
@@ -243,6 +280,9 @@ export function transitionIntent(
   nowMs: number = Date.now(),
   note?: string
 ): DonationIntent {
+  if (!Number.isSafeInteger(nowMs) || nowMs < 0) {
+    throw new Error('Transition timestamp nowMs must be a non-negative safe integer.');
+  }
   if (nowMs > intent.expiresAtMs && ['draft', 'validated', 'reviewed', 'authorized'].includes(intent.state) && nextState !== 'expired') {
     throw new Error(`Intent ${intent.intentId} expired at ${new Date(intent.expiresAtMs).toISOString()}.`);
   }

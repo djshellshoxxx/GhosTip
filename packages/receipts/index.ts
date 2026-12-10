@@ -1,6 +1,7 @@
 import { base64 } from '@scure/base';
 import { getNetwork } from '../registry/index.ts';
-import type { DonationIntent } from '../core/index.ts';
+import { parseDecimalToAtomic, type DonationIntent } from '../core/index.ts';
+import { validateTransportEndpoint, type TransportPolicyMode } from '../privacy/index.ts';
 
 export interface ChainEvidence {
   txHash?: string;
@@ -24,6 +25,7 @@ export interface VerifiedPayment {
   verified: boolean;
   status: VerificationStatus;
   txHash?: string;
+  observedAmountAtomic?: string;
   confirmations: number;
   requiredFinalityConfirmations: number;
   reason: string;
@@ -74,6 +76,18 @@ function isPlausibleTxHash(family: string, txHash: string): boolean {
   }
 }
 
+export function canonicalTxHash(family: string, txHash: string): string {
+  const s = String(txHash ?? '').trim();
+  if (family === 'solana') return s;
+  return s.toLowerCase();
+}
+
+export function canonicalTxKey(networkId: string, txHash: string): string {
+  const net = getNetwork(networkId);
+  const fam = net?.family ?? (networkId.startsWith('solana:') ? 'solana' : 'evm');
+  return `${networkId}:${canonicalTxHash(fam, txHash)}`;
+}
+
 function addressesEqual(family: string, a: string, b: string): boolean {
   if (family === 'evm') return a.trim().toLowerCase() === b.trim().toLowerCase();
   if (family === 'utxo' && (a.toLowerCase().startsWith('bc1') || a.toLowerCase().startsWith('tb1'))) {
@@ -95,8 +109,8 @@ export function verifyChainEvidence(intent: DonationIntent, evidence: ChainEvide
   }
 
   const requiredFinality = net.finalityConfirmations;
-  const txHash = typeof evidence?.txHash === 'string' ? evidence.txHash.trim() : '';
-  if (!txHash || !isPlausibleTxHash(net.family, txHash)) {
+  const rawHash = typeof evidence?.txHash === 'string' ? evidence.txHash.trim() : '';
+  if (!rawHash || !isPlausibleTxHash(net.family, rawHash)) {
     return {
       verified: false,
       status: 'unverified',
@@ -105,6 +119,7 @@ export function verifyChainEvidence(intent: DonationIntent, evidence: ChainEvide
       reason: 'Missing or malformed transaction hash for this chain family.',
     };
   }
+  const txHash = canonicalTxHash(net.family, rawHash);
 
   if (evidence.reorged === true) {
     return {
@@ -131,6 +146,17 @@ export function verifyChainEvidence(intent: DonationIntent, evidence: ChainEvide
       confirmations: 0,
       requiredFinalityConfirmations: requiredFinality,
       reason: 'Bare transaction hash is never proof of donation; full chain evidence (network, recipient, amount, status, confirmations) is required.',
+    };
+  }
+
+  if (typeof evidence.confirmations !== 'number' || !Number.isSafeInteger(evidence.confirmations) || evidence.confirmations < 0) {
+    return {
+      verified: false,
+      status: 'unverified',
+      txHash,
+      confirmations: 0,
+      requiredFinalityConfirmations: requiredFinality,
+      reason: 'Invalid confirmations count (must be a non-negative safe integer).',
     };
   }
 
@@ -191,7 +217,11 @@ export function verifyChainEvidence(intent: DonationIntent, evidence: ChainEvide
 
   if (intent.creatorRecipient.destinationTag !== undefined) {
     const expectedTag = Number(intent.creatorRecipient.destinationTag);
-    if (evidence.destinationTag !== expectedTag) {
+    if (
+      typeof evidence.destinationTag !== 'number' ||
+      !Number.isSafeInteger(evidence.destinationTag) ||
+      evidence.destinationTag !== expectedTag
+    ) {
       return {
         verified: false,
         status: 'failed',
@@ -203,19 +233,17 @@ export function verifyChainEvidence(intent: DonationIntent, evidence: ChainEvide
     }
   }
 
-  let observedAmount: bigint;
-  try {
-    observedAmount = BigInt(evidence.amountAtomic);
-  } catch {
+  if (typeof evidence.amountAtomic !== 'string' || !/^[1-9]\d*$/.test(evidence.amountAtomic.trim())) {
     return {
       verified: false,
       status: 'unverified',
       txHash,
       confirmations: evidence.confirmations,
       requiredFinalityConfirmations: requiredFinality,
-      reason: 'Invalid atomic amount in chain evidence.',
+      reason: 'Invalid atomic amount in chain evidence (expected positive canonical decimal integer string).',
     };
   }
+  const observedAmount = BigInt(evidence.amountAtomic.trim());
   const expectedAmount = BigInt(intent.creatorAmountAtomic);
   if (observedAmount < expectedAmount) {
     return {
@@ -228,12 +256,14 @@ export function verifyChainEvidence(intent: DonationIntent, evidence: ChainEvide
     };
   }
 
-  const confirmations = Math.max(0, Math.floor(evidence.confirmations));
+  const confirmations = evidence.confirmations;
+  const observedAmountAtomic = observedAmount.toString();
   if (confirmations >= requiredFinality) {
     return {
       verified: true,
       status: 'finalized',
       txHash,
+      observedAmountAtomic,
       confirmations,
       requiredFinalityConfirmations: requiredFinality,
       reason: `Verified and finalized with ${confirmations}/${requiredFinality} confirmations.`,
@@ -244,6 +274,7 @@ export function verifyChainEvidence(intent: DonationIntent, evidence: ChainEvide
       verified: false,
       status: 'confirmed',
       txHash,
+      observedAmountAtomic,
       confirmations,
       requiredFinalityConfirmations: requiredFinality,
       reason: `Confirmed (${confirmations} confirmations), awaiting finality threshold (${requiredFinality}).`,
@@ -253,25 +284,51 @@ export function verifyChainEvidence(intent: DonationIntent, evidence: ChainEvide
     verified: false,
     status: 'observed',
     txHash,
+    observedAmountAtomic,
     confirmations,
     requiredFinalityConfirmations: requiredFinality,
     reason: 'Transaction observed in mempool (0 confirmations); not yet confirmed.',
   };
 }
 
+function normalizeReplayKey(txKey: string): string {
+  const raw = String(txKey ?? '').trim();
+  const lastColon = raw.lastIndexOf(':');
+  if (lastColon <= 0) return raw;
+  const prefix = raw.slice(0, lastColon);
+  const hash = raw.slice(lastColon + 1);
+  return prefix.startsWith('solana:') ? `${prefix}:${hash}` : `${prefix}:${hash.toLowerCase()}`;
+}
+
 export class ReplayGuard {
   private readonly claimed = new Map<string, string>();
 
   claim(txKey: string, intentId: string): boolean {
-    const existing = this.claimed.get(txKey);
+    const key = normalizeReplayKey(txKey);
+    const existing = this.claimed.get(key);
     if (existing !== undefined && existing !== intentId) return false;
-    this.claimed.set(txKey, intentId);
+    this.claimed.set(key, intentId);
     return true;
   }
 
   isClaimedByOther(txKey: string, intentId: string): boolean {
-    const existing = this.claimed.get(txKey);
+    const key = normalizeReplayKey(txKey);
+    const existing = this.claimed.get(key);
     return existing !== undefined && existing !== intentId;
+  }
+
+  exportEntries(): Array<[string, string]> {
+    return Array.from(this.claimed.entries());
+  }
+
+  importEntries(entries: ReadonlyArray<readonly [string, string]>): void {
+    for (const entry of entries) {
+      if (!Array.isArray(entry) || entry.length !== 2) continue;
+      const [rawKey, intentId] = entry;
+      if (typeof rawKey === 'string' && typeof intentId === 'string' && rawKey && intentId) {
+        this.claim(rawKey, intentId);
+      }
+    }
   }
 
   size(): number {
@@ -296,7 +353,7 @@ export function createReceipt(intent: DonationIntent, verified: VerifiedPayment)
     contractOrMint: intent.contractOrMint,
     recipient: intent.creatorRecipient.address,
     expectedAmountAtomic: intent.creatorAmountAtomic,
-    verifiedAmountAtomic: intent.creatorAmountAtomic,
+    verifiedAmountAtomic: verified.observedAmountAtomic ?? intent.creatorAmountAtomic,
     txHash: verified.txHash,
     confirmations: verified.confirmations,
     status: verified.status,
@@ -315,6 +372,8 @@ function base64ToBytes(b64: string): Uint8Array {
 }
 
 const KDF_ITERATIONS = 310_000;
+const MIN_KDF_ITERATIONS = 100_000;
+const MAX_KDF_ITERATIONS = 2_000_000;
 
 async function deriveAesKey(passphrase: string, salt: Uint8Array, iterations: number): Promise<CryptoKey> {
   const enc = new TextEncoder();
@@ -368,27 +427,433 @@ export async function decryptReceiptBundle(
   if (!bundle || bundle.schema !== 'ghostip.encrypted-receipts.v1' || bundle.cipher !== 'AES-256-GCM') {
     throw new Error('Unsupported encrypted receipt bundle format.');
   }
-  if (!Number.isInteger(bundle.iterations) || bundle.iterations < 100_000) {
-    throw new Error('Refusing weak KDF iteration count in encrypted receipt bundle.');
+  if (bundle.kdf !== 'PBKDF2-SHA256') {
+    throw new Error('Unsupported KDF in encrypted receipt bundle.');
+  }
+  if (!Number.isInteger(bundle.iterations) || bundle.iterations < MIN_KDF_ITERATIONS || bundle.iterations > MAX_KDF_ITERATIONS) {
+    throw new Error('Refusing weak or excessive KDF iteration count in encrypted receipt bundle.');
   }
   const salt = base64ToBytes(bundle.saltB64);
   const iv = base64ToBytes(bundle.ivB64);
   const ciphertext = base64ToBytes(bundle.ciphertextB64);
+  if (salt.length !== 16 || iv.length !== 12 || ciphertext.length < 16) {
+    throw new Error('Malformed AES-GCM salt, IV, or ciphertext length in encrypted receipt bundle.');
+  }
   const key = await deriveAesKey(passphrase, salt, bundle.iterations);
   const pt = await globalThis.crypto.subtle.decrypt(
     { name: 'AES-GCM', iv: iv as BufferSource },
     key,
     ciphertext as BufferSource
   );
-  const parsed = JSON.parse(new TextDecoder().decode(pt));
-  if (!Array.isArray(parsed)) throw new Error('Corrupt receipt bundle payload.');
+  const parsed = JSON.parse(new TextDecoder().decode(pt), (k, v) =>
+    k === '__proto__' || k === 'constructor' || k === 'prototype' ? undefined : v
+  );
+  if (
+    !Array.isArray(parsed) ||
+    !parsed.every((r) => r && typeof r === 'object' && r.schema === 'ghostip.receipt.v1' && typeof r.txHash === 'string' && typeof r.intentId === 'string')
+  ) {
+    throw new Error('Corrupt receipt bundle payload.');
+  }
   return parsed as DonationReceipt[];
+}
+
+const ERC20_TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+
+export function parseEvmReceiptEvidence(input: {
+  networkId: string;
+  receipt: {
+    transactionHash?: string;
+    status?: string | number | boolean;
+    blockNumber?: string | number;
+    logs?: Array<{ address?: string; topics?: string[]; data?: string }>;
+  };
+  tx?: { to?: string; value?: string };
+  currentBlockNumber: number;
+  expectedRecipient: string;
+  expectedContractOrMint?: string;
+}): ChainEvidence {
+  const r = input.receipt ?? {};
+  let blockNum = NaN;
+  if (typeof r.blockNumber === 'string') {
+    if (/^0x[0-9a-f]+$/i.test(r.blockNumber)) {
+      const bn = BigInt(r.blockNumber);
+      if (bn <= BigInt(Number.MAX_SAFE_INTEGER)) blockNum = Number(bn);
+    }
+  } else if (typeof r.blockNumber === 'number') {
+    blockNum = r.blockNumber;
+  }
+  const confirmations =
+    Number.isSafeInteger(blockNum) &&
+    blockNum >= 0 &&
+    Number.isSafeInteger(input.currentBlockNumber) &&
+    input.currentBlockNumber >= blockNum
+      ? input.currentBlockNumber - blockNum + 1
+      : 0;
+  const txSucceeded = r.status === '0x1' || r.status === 1 || r.status === true;
+
+  if (input.expectedContractOrMint) {
+    const targetContract = input.expectedContractOrMint.toLowerCase();
+    const recipSuffix = input.expectedRecipient.trim().toLowerCase().replace(/^0x/, '');
+    let total = 0n;
+    let matchedRecipient: string | undefined;
+    for (const log of Array.isArray(r.logs) ? r.logs : []) {
+      if (!log || typeof log !== 'object') continue;
+      if (log.address?.toLowerCase() !== targetContract) continue;
+      if (!Array.isArray(log.topics) || log.topics.length !== 3) continue;
+      if (log.topics[0]?.toLowerCase() !== ERC20_TRANSFER_TOPIC) continue;
+      const toTopic = log.topics[2]?.toLowerCase() ?? '';
+      if (!/^0x0{24}[0-9a-f]{40}$/.test(toTopic)) continue;
+      if (toTopic.slice(26) === recipSuffix && typeof log.data === 'string' && /^0x[0-9a-f]{64}$/i.test(log.data)) {
+        total += BigInt(log.data);
+        matchedRecipient = '0x' + toTopic.slice(26);
+      }
+    }
+    return {
+      txHash: r.transactionHash,
+      networkId: input.networkId,
+      recipient: matchedRecipient,
+      contractOrMint: matchedRecipient ? input.expectedContractOrMint : undefined,
+      amountAtomic: total > 0n ? total.toString() : '0',
+      confirmations,
+      blockHeight: Number.isSafeInteger(blockNum) && blockNum >= 0 ? blockNum : undefined,
+      txSucceeded,
+    };
+  }
+
+  let nativeAmount = '0';
+  if (typeof input.tx?.value === 'string' && /^0x[0-9a-f]{1,64}$/i.test(input.tx.value)) {
+    nativeAmount = BigInt(input.tx.value).toString();
+  }
+  return {
+    txHash: r.transactionHash,
+    networkId: input.networkId,
+    recipient: input.tx?.to,
+    amountAtomic: nativeAmount,
+    confirmations,
+    blockHeight: Number.isSafeInteger(blockNum) && blockNum >= 0 ? blockNum : undefined,
+    txSucceeded,
+  };
+}
+
+export function parseUtxoTxEvidence(input: {
+  networkId: string;
+  tx: {
+    txid?: string;
+    confirmations?: number;
+    vout?: Array<{
+      valueSat?: number | string;
+      value?: string | number;
+      scriptPubKey?: { address?: string; addresses?: string[] };
+    }>;
+  };
+  expectedRecipient: string;
+}): ChainEvidence {
+  const tx = input.tx ?? {};
+  let sumSats = 0n;
+  let matched = false;
+  const targetTrimmed = String(input.expectedRecipient ?? '').trim();
+  const targetLower = targetTrimmed.toLowerCase();
+  for (const out of Array.isArray(tx.vout) ? tx.vout : []) {
+    if (!out || typeof out !== 'object') continue;
+    const rawAddr = typeof out.scriptPubKey?.address === 'string' ? [out.scriptPubKey.address] : [];
+    const rawAddrs = Array.isArray(out.scriptPubKey?.addresses)
+      ? out.scriptPubKey.addresses.filter((a): a is string => typeof a === 'string')
+      : [];
+    const addrs = [...rawAddr, ...rawAddrs];
+    const hits = addrs.some((a) =>
+      targetLower.startsWith('bc1') || targetLower.startsWith('tb1')
+        ? a.trim().toLowerCase() === targetLower
+        : a.trim() === targetTrimmed
+    );
+    if (!hits) continue;
+    let valSat: bigint | null = null;
+    if (out.valueSat !== undefined) {
+      if (typeof out.valueSat === 'number' && Number.isSafeInteger(out.valueSat) && out.valueSat >= 0) {
+        valSat = BigInt(out.valueSat);
+      } else if (typeof out.valueSat === 'string' && /^\d+$/.test(out.valueSat)) {
+        valSat = BigInt(out.valueSat);
+      }
+    } else if (typeof out.value === 'string') {
+      try {
+        valSat = parseDecimalToAtomic(out.value, 8);
+      } catch {
+        valSat = null;
+      }
+    } else if (typeof out.value === 'number' && Number.isFinite(out.value) && out.value > 0) {
+      try {
+        valSat = parseDecimalToAtomic(out.value.toFixed(8), 8);
+      } catch {
+        valSat = null;
+      }
+    }
+    if (valSat !== null) {
+      matched = true;
+      sumSats += valSat;
+    }
+  }
+  return {
+    txHash: tx.txid,
+    networkId: input.networkId,
+    recipient: matched ? input.expectedRecipient : undefined,
+    amountAtomic: sumSats.toString(),
+    confirmations:
+      typeof tx.confirmations === 'number' && Number.isSafeInteger(tx.confirmations) ? Math.max(0, tx.confirmations) : 0,
+    txSucceeded: true,
+  };
+}
+
+export function parseSolanaTxEvidence(input: {
+  networkId: string;
+  txResponse: {
+    transaction?: {
+      signatures?: string[];
+      message?: { accountKeys?: Array<string | { pubkey?: string }> };
+    };
+    meta?: {
+      err: unknown;
+      preBalances?: number[];
+      postBalances?: number[];
+      preTokenBalances?: Array<{ owner?: string; mint?: string; uiTokenAmount?: { amount?: string } }>;
+      postTokenBalances?: Array<{ owner?: string; mint?: string; uiTokenAmount?: { amount?: string } }>;
+    };
+    confirmationStatus?: 'processed' | 'confirmed' | 'finalized';
+    confirmations?: number | null;
+  };
+  expectedRecipient: string;
+  expectedMint?: string;
+}): ChainEvidence {
+  const resp = input.txResponse ?? {};
+  const sig = Array.isArray(resp.transaction?.signatures) ? resp.transaction.signatures[0] : undefined;
+  const txSucceeded = resp.meta?.err === null;
+  const confirmations =
+    resp.confirmationStatus === 'finalized'
+      ? 32
+      : typeof resp.confirmations === 'number' && Number.isSafeInteger(resp.confirmations)
+        ? Math.max(0, resp.confirmations)
+        : resp.confirmationStatus === 'confirmed'
+          ? 1
+          : 0;
+
+  if (input.expectedMint) {
+    const preList = (Array.isArray(resp.meta?.preTokenBalances) ? resp.meta.preTokenBalances : []).filter(
+      (b) => b && b.owner === input.expectedRecipient && b.mint === input.expectedMint
+    );
+    const postList = (Array.isArray(resp.meta?.postTokenBalances) ? resp.meta.postTokenBalances : []).filter(
+      (b) => b && b.owner === input.expectedRecipient && b.mint === input.expectedMint
+    );
+    let preAmt = 0n;
+    for (const pre of preList) {
+      const amt = pre?.uiTokenAmount?.amount;
+      if (typeof amt === 'string' && /^\d+$/.test(amt)) preAmt += BigInt(amt);
+    }
+    let postAmt = 0n;
+    for (const post of postList) {
+      const amt = post?.uiTokenAmount?.amount;
+      if (typeof amt === 'string' && /^\d+$/.test(amt)) postAmt += BigInt(amt);
+    }
+    const delta = postAmt > preAmt ? postAmt - preAmt : 0n;
+    return {
+      txHash: sig,
+      networkId: input.networkId,
+      recipient: postList.length > 0 ? input.expectedRecipient : undefined,
+      contractOrMint: postList.length > 0 ? input.expectedMint : undefined,
+      amountAtomic: delta.toString(),
+      confirmations,
+      txSucceeded,
+    };
+  }
+
+  const keys = (Array.isArray(resp.transaction?.message?.accountKeys) ? resp.transaction.message.accountKeys : []).map((k) =>
+    typeof k === 'string' ? k : k?.pubkey ?? ''
+  );
+  const idx = keys.indexOf(input.expectedRecipient);
+  let delta = 0n;
+  if (idx >= 0 && Array.isArray(resp.meta?.preBalances) && Array.isArray(resp.meta?.postBalances)) {
+    const preRaw = resp.meta.preBalances[idx];
+    const postRaw = resp.meta.postBalances[idx];
+    if (
+      typeof preRaw === 'number' &&
+      typeof postRaw === 'number' &&
+      Number.isSafeInteger(preRaw) &&
+      Number.isSafeInteger(postRaw) &&
+      preRaw >= 0 &&
+      postRaw >= 0 &&
+      postRaw > preRaw
+    ) {
+      delta = BigInt(postRaw - preRaw);
+    }
+  }
+  return {
+    txHash: sig,
+    networkId: input.networkId,
+    recipient: idx >= 0 ? input.expectedRecipient : undefined,
+    amountAtomic: delta.toString(),
+    confirmations,
+    txSucceeded,
+  };
+}
+
+export function parseXrplTxEvidence(input: {
+  networkId: string;
+  tx: {
+    hash?: string;
+    Destination?: string;
+    DestinationTag?: number;
+    Amount?: string;
+    validated?: boolean;
+    ledger_index?: number;
+    meta?: { TransactionResult?: string; delivered_amount?: unknown };
+  };
+  currentValidatedLedger?: number;
+}): ChainEvidence {
+  const tx = input.tx ?? {};
+  const txSucceeded = Boolean(tx.validated && tx.meta?.TransactionResult === 'tesSUCCESS');
+  // Never fall back to tx.Amount: XRPL Partial Payments can set large tx.Amount while meta.delivered_amount is tiny or "unavailable"
+  const delivered = tx.meta?.delivered_amount;
+  const amountAtomic = typeof delivered === 'string' && /^\d+$/.test(delivered) ? delivered : '0';
+  const confirmations = tx.validated
+    ? typeof input.currentValidatedLedger === 'number' &&
+      Number.isSafeInteger(input.currentValidatedLedger) &&
+      typeof tx.ledger_index === 'number' &&
+      Number.isSafeInteger(tx.ledger_index) &&
+      input.currentValidatedLedger >= tx.ledger_index
+      ? input.currentValidatedLedger - tx.ledger_index + 1
+      : 1
+    : 0;
+  return {
+    txHash: tx.hash,
+    networkId: input.networkId,
+    recipient: tx.Destination,
+    destinationTag: tx.DestinationTag,
+    amountAtomic,
+    confirmations,
+    txSucceeded,
+  };
+}
+
+export function parseTronTxEvidence(input: {
+  networkId: string;
+  txInfo: {
+    id?: string;
+    confirmations?: number;
+    receipt?: { result?: string };
+    log?: Array<{ address?: string; topics?: string[]; data?: string }>;
+    trc20TransferInfo?: Array<{ contract_address?: string; to_address?: string; amount_str?: string }>;
+    to_address?: string;
+    amount?: string | number;
+  };
+  expectedRecipient: string;
+  expectedContractOrMint?: string;
+}): ChainEvidence {
+  const info = input.txInfo ?? {};
+  const txSucceeded = info.receipt?.result === 'SUCCESS';
+  const confirmations =
+    typeof info.confirmations === 'number' && Number.isSafeInteger(info.confirmations) ? Math.max(0, info.confirmations) : 0;
+
+  if (input.expectedContractOrMint) {
+    let total = 0n;
+    let matched = false;
+    for (const tr of Array.isArray(info.trc20TransferInfo) ? info.trc20TransferInfo : []) {
+      if (
+        tr &&
+        tr.contract_address === input.expectedContractOrMint &&
+        tr.to_address === input.expectedRecipient &&
+        typeof tr.amount_str === 'string' &&
+        /^\d+$/.test(tr.amount_str)
+      ) {
+        total += BigInt(tr.amount_str);
+        matched = true;
+      }
+    }
+    return {
+      txHash: info.id,
+      networkId: input.networkId,
+      recipient: matched ? input.expectedRecipient : undefined,
+      contractOrMint: matched ? input.expectedContractOrMint : undefined,
+      amountAtomic: total.toString(),
+      confirmations,
+      txSucceeded,
+    };
+  }
+
+  let nativeAmount = '0';
+  if (typeof info.amount === 'string' && /^\d+$/.test(info.amount)) {
+    nativeAmount = info.amount;
+  } else if (typeof info.amount === 'number' && Number.isSafeInteger(info.amount) && info.amount >= 0) {
+    nativeAmount = String(info.amount);
+  }
+  return {
+    txHash: info.id,
+    networkId: input.networkId,
+    recipient: typeof info.to_address === 'string' ? info.to_address : undefined,
+    amountAtomic: nativeAmount,
+    confirmations,
+    txSucceeded,
+  };
+}
+
+export function parseMoneroTxProofEvidence(input: {
+  networkId: string;
+  txHash: string;
+  proofResult: {
+    good?: boolean;
+    in_pool?: boolean;
+    confirmations?: number;
+    received?: string | number;
+    address?: string;
+  };
+  expectedRecipient: string;
+}): ChainEvidence {
+  const pr = input.proofResult ?? {};
+  const confirmations =
+    pr.in_pool === true
+      ? 0
+      : typeof pr.confirmations === 'number' && Number.isSafeInteger(pr.confirmations)
+        ? Math.max(0, pr.confirmations)
+        : 0;
+  let receivedAtomic = '0';
+  if (typeof pr.received === 'string' && /^\d+$/.test(pr.received)) {
+    receivedAtomic = pr.received;
+  } else if (typeof pr.received === 'number' && Number.isSafeInteger(pr.received) && pr.received >= 0) {
+    receivedAtomic = String(pr.received);
+  }
+  return {
+    txHash: input.txHash,
+    networkId: input.networkId,
+    recipient: typeof pr.address === 'string' ? pr.address : pr.good === true ? input.expectedRecipient : undefined,
+    amountAtomic: receivedAtomic,
+    confirmations,
+    txSucceeded: pr.good === true,
+  };
 }
 
 export interface ReadOnlyRpcProvider {
   readonly networkId: string;
   readonly endpointUrl: string;
   fetchTransactionEvidence(txHash: string, intent: DonationIntent): Promise<ChainEvidence>;
+}
+
+export function createGuardedRpcProvider(input: {
+  networkId: string;
+  endpointUrl: string;
+  transportPolicy: TransportPolicyMode;
+  fetcher: (endpointUrl: string, txHash: string, intent: DonationIntent) => Promise<ChainEvidence>;
+}): ReadOnlyRpcProvider {
+  const check = validateTransportEndpoint(input.endpointUrl, input.transportPolicy);
+  if (!check.allowed) {
+    throw new Error(`Blocked RPC endpoint under "${input.transportPolicy}" policy: ${check.reason}`);
+  }
+  return {
+    networkId: input.networkId,
+    endpointUrl: input.endpointUrl,
+    async fetchTransactionEvidence(txHash: string, intent: DonationIntent): Promise<ChainEvidence> {
+      const runtimeCheck = validateTransportEndpoint(input.endpointUrl, input.transportPolicy);
+      if (!runtimeCheck.allowed) {
+        throw new Error(`Blocked RPC endpoint under "${input.transportPolicy}" policy: ${runtimeCheck.reason}`);
+      }
+      return input.fetcher(input.endpointUrl, txHash, intent);
+    },
+  };
 }
 
 /**
@@ -404,9 +869,24 @@ export async function verifyViaProvider(
     throw new Error(`RPC provider network mismatch: ${provider.networkId} != ${intent.networkId}`);
   }
   const evidence = await provider.fetchTransactionEvidence(txHash, intent);
+  const net = getNetwork(intent.networkId);
+  const requiredFinality = net?.finalityConfirmations ?? 1;
+  if (
+    !evidence?.txHash ||
+    canonicalTxKey(intent.networkId, evidence.txHash) !== canonicalTxKey(intent.networkId, txHash)
+  ) {
+    return {
+      verified: false,
+      status: 'failed',
+      txHash: evidence?.txHash,
+      confirmations: evidence?.confirmations ?? 0,
+      requiredFinalityConfirmations: requiredFinality,
+      reason: 'RPC evidence txHash does not match requested transaction hash.',
+    };
+  }
   const result = verifyChainEvidence(intent, evidence);
   if (result.verified && replayGuard && result.txHash) {
-    const key = `${intent.networkId}:${result.txHash}`;
+    const key = canonicalTxKey(intent.networkId, result.txHash);
     if (!replayGuard.claim(key, intent.intentId)) {
       return {
         verified: false,

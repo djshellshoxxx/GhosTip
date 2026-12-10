@@ -1,4 +1,4 @@
-import { validateAddressForPair, validateEvmAddress } from '../../registry/index.ts';
+import { SUPPORTED_PAIRS, validateAddressForPair, validateEvmAddress } from '../../registry/index.ts';
 import type { AssetId, ReceivingTarget, ValidationResult } from '../../registry/index.ts';
 import {
   requireValidPairAndTarget,
@@ -11,6 +11,13 @@ import {
 
 // ERC-20 transfer(address,uint256) selector: keccak256("transfer(address,uint256)")[0..4]
 const ERC20_TRANSFER_SELECTOR = '0xa9059cbb';
+const PROHIBITED_APPROVAL_SELECTORS = [
+  '0x095ea7b3', // approve(address,uint256)
+  '0x39509351', // increaseAllowance(address,uint256)
+  '0xa22cb465', // setApprovalForAll(address,bool)
+  '0xd505accf', // permit(...)
+  '0x23b872dd', // transferFrom(address,address,uint256)
+];
 const MAX_UINT256 = (1n << 256n) - 1n;
 
 export function encodeErc20TransferCalldata(recipientAddress: string, amountAtomic: bigint): string {
@@ -32,7 +39,7 @@ export interface Eip1193Provider {
 
 /**
  * Initiates a strictly user-confirmed, chain-verified, approval-free EIP-1193 wallet transaction.
- * Never requests private keys and never emits ERC-20 approve() calls.
+ * Never requests private keys and strictly allowlists native transfers or direct ERC-20 transfer() calls.
  */
 export async function executeEip1193Payment(
   provider: Eip1193Provider,
@@ -41,13 +48,77 @@ export async function executeEip1193Payment(
   if (!provider || typeof provider.request !== 'function') {
     throw new Error('No EIP-1193 external wallet detected.');
   }
-  // Security invariant: never allow ERC-20 approve() selector (0x095ea7b3) or increaseAllowance
-  if (action.tx.data.toLowerCase().startsWith('0x095ea7b3')) {
-    throw new Error('Security policy violation: ERC-20 approve() calls are prohibited.');
+  if (!action || action.kind !== 'eip1193' || !Number.isInteger(action.chainId) || action.chainId <= 0) {
+    throw new Error('Invalid EIP-1193 payment action.');
   }
+  if (action.chainIdHex.toLowerCase() !== `0x${action.chainId.toString(16)}`) {
+    throw new Error('EVM action chainId and chainIdHex do not match.');
+  }
+
+  const dataLower = String(action.tx?.data ?? '').toLowerCase();
+  for (const badSel of PROHIBITED_APPROVAL_SELECTORS) {
+    if (dataLower.startsWith(badSel)) {
+      throw new Error('Security policy violation: ERC-20 approve() and allowance calls are prohibited.');
+    }
+  }
+
+  const toCheck = validateEvmAddress(action.tx?.to ?? '');
+  const recipCheck = validateEvmAddress(action.recipient ?? '');
+  if (!toCheck.valid || !toCheck.normalizedAddress || !recipCheck.valid || !recipCheck.normalizedAddress) {
+    throw new Error('Invalid EVM transaction target or recipient address.');
+  }
+
+  if (dataLower === '0x') {
+    if (action.tokenContract !== undefined) {
+      throw new Error('Native EVM transfer cannot specify a tokenContract.');
+    }
+    if (toCheck.normalizedAddress.toLowerCase() !== recipCheck.normalizedAddress.toLowerCase()) {
+      throw new Error('Native EVM transfer destination does not match recipient.');
+    }
+    if (!/^0x[1-9a-f][0-9a-f]*$/i.test(action.tx.value)) {
+      throw new Error('Native EVM transfer must have a strictly positive canonical hex value.');
+    }
+    if (BigInt(action.tx.value) > MAX_UINT256) {
+      throw new Error('Native EVM transfer value exceeds uint256 range.');
+    }
+  } else {
+    if (!/^0xa9059cbb[0-9a-f]{128}$/.test(dataLower)) {
+      throw new Error('Security policy violation: only direct ERC-20 transfer(address,uint256) calldata is permitted.');
+    }
+    if (action.tx.value !== '0x0') {
+      throw new Error('ERC-20 token transfer must have zero native ETH value (0x0).');
+    }
+    const networkId = `eip155:${action.chainId}`;
+    const allowlisted = SUPPORTED_PAIRS.some(
+      (p) =>
+        p.networkId === networkId &&
+        p.namespace === 'erc20' &&
+        p.contractOrMint?.toLowerCase() === toCheck.normalizedAddress!.toLowerCase()
+    );
+    if (!allowlisted) {
+      throw new Error(`ERC-20 contract ${toCheck.normalizedAddress} is not allowlisted on ${networkId}.`);
+    }
+    if (action.tokenContract && action.tokenContract.toLowerCase() !== toCheck.normalizedAddress.toLowerCase()) {
+      throw new Error('Action tokenContract does not match transaction target contract.');
+    }
+    if (dataLower.slice(10, 34) !== '0'.repeat(24)) {
+      throw new Error('ERC-20 calldata recipient has non-zero ABI padding bytes.');
+    }
+    const calldataRecipient = '0x' + dataLower.slice(34, 74);
+    if (calldataRecipient !== recipCheck.normalizedAddress.toLowerCase()) {
+      throw new Error('ERC-20 calldata recipient does not match declared recipient.');
+    }
+    const calldataAmount = BigInt('0x' + dataLower.slice(74, 138));
+    if (calldataAmount <= 0n) {
+      throw new Error('ERC-20 calldata transfer amount must be greater than zero.');
+    }
+  }
+
   const accounts = (await provider.request({ method: 'eth_requestAccounts' })) as string[];
   const from = accounts?.[0];
-  if (!from) throw new Error('Wallet returned no authorized account.');
+  if (!from || !validateEvmAddress(from).valid) {
+    throw new Error('Wallet returned no valid authorized account.');
+  }
 
   const currentChainHex = String(await provider.request({ method: 'eth_chainId' })).toLowerCase();
   if (currentChainHex !== action.chainIdHex.toLowerCase()) {

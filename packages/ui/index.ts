@@ -1,14 +1,21 @@
-import { base64 } from '@scure/base';
-import { getAsset } from '../registry/index.ts';
+import { getAsset, getSupportedPair } from '../registry/index.ts';
 import type { AssetId } from '../registry/index.ts';
 import { formatAtomicToDecimal } from '../core/index.ts';
 import type { DonationReceipt } from '../receipts/index.ts';
+
+export * from './vault.ts';
 
 export const SUPPORTED_LOCALES = ['en', 'es', 'fr', 'de', 'ja'] as const;
 export type Locale = (typeof SUPPORTED_LOCALES)[number];
 
 export interface I18nStrings {
   tagline: string;
+  heroDesc: string;
+  studioHeading: string;
+  donateHeading: string;
+  dashboardHeading: string;
+  ecosysHeading: string;
+  privacyHeading: string;
   generateWidget: string;
   copyCode: string;
   downloadStandalone: string;
@@ -23,6 +30,12 @@ export interface I18nStrings {
 const DICTIONARY: Readonly<Record<Locale, I18nStrings>> = Object.freeze({
   en: {
     tagline: 'Support creators. Not gatekeepers.',
+    heroDesc: 'Paste your public wallet address, verify your network, copy one HTML block, and receive direct cryptocurrency support on any website. No fiat rails, no platform custody, no account, no CLI, no remote CDN.',
+    studioHeading: 'Paste public address. Copy code. Paste on your site.',
+    donateHeading: 'Verify recipient, authorize in your own wallet',
+    dashboardHeading: 'Independent receipt verification & encrypted local accounting',
+    ecosysHeading: 'Private credentials, encrypted content, splits & Quadratic Funding',
+    privacyHeading: 'Fail-closed privacy policy & verifiable secp256k1 ZK proofs',
     generateWidget: 'Generate Widget',
     copyCode: 'Copy Code',
     downloadStandalone: 'Download Standalone HTML',
@@ -35,6 +48,12 @@ const DICTIONARY: Readonly<Record<Locale, I18nStrings>> = Object.freeze({
   },
   es: {
     tagline: 'Apoya a creadores. Sin intermediarios.',
+    heroDesc: 'Pega tu dirección pública, verifica tu red, copia un bloque HTML y recibe apoyo directo en criptomonedas en cualquier sitio web. Sin dinero fiat, sin custodia, sin cuenta ni CDN remoto.',
+    studioHeading: 'Pega tu dirección pública. Copia el código. Pégalo en tu sitio.',
+    donateHeading: 'Verifica al destinatario y autoriza en tu propia cartera',
+    dashboardHeading: 'Verificación independiente de recibos y contabilidad local cifrada',
+    ecosysHeading: 'Credenciales privadas, contenido cifrado, repartos y Financiación Cuadrática',
+    privacyHeading: 'Política de privacidad fail-closed y pruebas ZK secp256k1 verificables',
     generateWidget: 'Generar Widget',
     copyCode: 'Copiar Código',
     downloadStandalone: 'Descargar HTML Independiente',
@@ -47,6 +66,12 @@ const DICTIONARY: Readonly<Record<Locale, I18nStrings>> = Object.freeze({
   },
   fr: {
     tagline: 'Soutenez les créateurs. Pas les intermédiaires.',
+    heroDesc: 'Collez votre adresse publique, vérifiez votre réseau, copiez un bloc HTML et recevez des dons directs en cryptomonnaie sur n’importe quel site. Sans fiat, sans garde de fonds, sans compte ni CDN.',
+    studioHeading: 'Collez l’adresse publique. Copiez le code. Collez-le sur votre site.',
+    donateHeading: 'Vérifiez le destinataire, autorisez dans votre propre portefeuille',
+    dashboardHeading: 'Vérification indépendante des reçus et comptabilité locale chiffrée',
+    ecosysHeading: 'Justificatifs privés, contenu chiffré, partages et Financement Quadratique',
+    privacyHeading: 'Politique de confidentialité stricte et preuves ZK secp256k1 vérifiables',
     generateWidget: 'Générer le Widget',
     copyCode: 'Copier le Code',
     downloadStandalone: 'Télécharger HTML Autonome',
@@ -59,6 +84,12 @@ const DICTIONARY: Readonly<Record<Locale, I18nStrings>> = Object.freeze({
   },
   de: {
     tagline: 'Unterstütze Kreative. Keine Gatekeeper.',
+    heroDesc: 'Öffentliche Wallet-Adresse einfügen, Netzwerk prüfen, einen HTML-Block kopieren und direkte Krypto-Unterstützung auf jeder Website erhalten. Kein Fiat, keine Verwahrung, kein Konto, kein Remote-CDN.',
+    studioHeading: 'Öffentliche Adresse einfügen. Code kopieren. Auf deiner Website einfügen.',
+    donateHeading: 'Empfänger prüfen, in der eigenen Wallet autorisieren',
+    dashboardHeading: 'Unabhängige Belegprüfung & verschlüsselte lokale Buchhaltung',
+    ecosysHeading: 'Private Zugangsdaten, verschlüsselte Inhalte, Splits & Quadratic Funding',
+    privacyHeading: 'Fail-closed Datenschutzrichtlinie & verifizierbare secp256k1-ZK-Beweise',
     generateWidget: 'Widget erstellen',
     copyCode: 'Code kopieren',
     downloadStandalone: 'Eigenständiges HTML herunterladen',
@@ -71,6 +102,12 @@ const DICTIONARY: Readonly<Record<Locale, I18nStrings>> = Object.freeze({
   },
   ja: {
     tagline: 'クリエイターを直接支援。仲介者なし。',
+    heroDesc: '公開アドレスを貼り付け、ネットワークを検証し、HTMLコードを1つコピーするだけで任意のWebサイトで暗号資産の直接支援を受け取れます。法定通貨・カストディ・アカウント・外部CDNは不要です。',
+    studioHeading: '公開アドレスを貼り付け、コードをコピーしてサイトに配置。',
+    donateHeading: '受取先を確認し、ご自身のウォレットで承認してください',
+    dashboardHeading: '独立した受領証拠の検証と暗号化ローカル会計',
+    ecosysHeading: '秘密クレデンシャル・暗号化コンテンツ・分配・二次資金調達 (QF)',
+    privacyHeading: 'フェイルクローズドのプライバシー方針と検証可能な secp256k1 ZK 証明',
     generateWidget: 'ウィジェットを生成',
     copyCode: 'コードをコピー',
     downloadStandalone: 'スタンドアロンHTMLをダウンロード',
@@ -175,8 +212,7 @@ export function summarizeAccounting(receipts: readonly ReceiptRecord[]): CoinAcc
 
   for (const r of receipts) {
     const key = `${r.assetId}@${r.networkId}`;
-    const asset = getAsset(r.assetId);
-    const decimals = asset?.decimals ?? 8;
+    const decimals = getSupportedPair(r.assetId, r.networkId)?.decimals ?? getAsset(r.assetId)?.decimals ?? 8;
     let bucket = map.get(key);
     if (!bucket) {
       bucket = {
@@ -253,7 +289,7 @@ export function exportReceiptsCsv(receipts: readonly ReceiptRecord[]): string {
   ].join(',');
 
   const rows = receipts.map((r) => {
-    const decimals = getAsset(r.assetId)?.decimals ?? 8;
+    const decimals = getSupportedPair(r.assetId, r.networkId)?.decimals ?? getAsset(r.assetId)?.decimals ?? 8;
     const dec = formatAtomicToDecimal(r.verifiedAmountAtomic || '0', decimals);
     return [
       r.receiptId,
@@ -283,7 +319,7 @@ export function exportTaxLedgerCsv(receipts: readonly ReceiptRecord[]): string {
   const preamble = '# Informational coin-level ledger exported by GhosTip (no fiat FX valuation implied; consult a qualified tax advisor)\n';
   const header = 'dateUtc,type,asset,network,quantity,atomicUnits,txHash,recipient,notes';
   const rows = finalized.map((r) => {
-    const decimals = getAsset(r.assetId)?.decimals ?? 8;
+    const decimals = getSupportedPair(r.assetId, r.networkId)?.decimals ?? getAsset(r.assetId)?.decimals ?? 8;
     return [
       r.issuedAtIso,
       'CREATOR_DONATION_IN',
@@ -299,74 +335,4 @@ export function exportTaxLedgerCsv(receipts: readonly ReceiptRecord[]): string {
       .join(',');
   });
   return preamble + [header, ...rows].join('\n') + '\n';
-}
-
-export interface EncryptedDashboardBlob {
-  schema: 'ghostip.encrypted-dashboard.v1';
-  cipher: 'AES-256-GCM';
-  kdf: 'PBKDF2-SHA256';
-  iterations: number;
-  saltB64: string;
-  ivB64: string;
-  ciphertextB64: string;
-}
-
-const DASHBOARD_KDF_ITERATIONS = 310_000;
-
-async function deriveDashboardKey(passphrase: string, salt: Uint8Array, iterations: number): Promise<CryptoKey> {
-  const baseKey = await globalThis.crypto.subtle.importKey(
-    'raw',
-    new TextEncoder().encode(passphrase),
-    'PBKDF2',
-    false,
-    ['deriveKey']
-  );
-  return globalThis.crypto.subtle.deriveKey(
-    { name: 'PBKDF2', salt: salt as BufferSource, iterations, hash: 'SHA-256' },
-    baseKey,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt', 'decrypt']
-  );
-}
-
-export async function encryptDashboardState<T>(state: T, passphrase: string): Promise<EncryptedDashboardBlob> {
-  if (!passphrase || passphrase.length < 8) {
-    throw new Error('Passphrase must be at least 8 characters.');
-  }
-  const salt = new Uint8Array(16);
-  const iv = new Uint8Array(12);
-  globalThis.crypto.getRandomValues(salt);
-  globalThis.crypto.getRandomValues(iv);
-  const key = await deriveDashboardKey(passphrase, salt, DASHBOARD_KDF_ITERATIONS);
-  const pt = new TextEncoder().encode(JSON.stringify(state));
-  const ct = await globalThis.crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, pt);
-  return {
-    schema: 'ghostip.encrypted-dashboard.v1',
-    cipher: 'AES-256-GCM',
-    kdf: 'PBKDF2-SHA256',
-    iterations: DASHBOARD_KDF_ITERATIONS,
-    saltB64: base64.encode(salt),
-    ivB64: base64.encode(iv),
-    ciphertextB64: base64.encode(new Uint8Array(ct)),
-  };
-}
-
-export async function decryptDashboardState<T = unknown>(
-  blob: EncryptedDashboardBlob,
-  passphrase: string
-): Promise<T> {
-  if (!blob || blob.schema !== 'ghostip.encrypted-dashboard.v1' || blob.cipher !== 'AES-256-GCM') {
-    throw new Error('Unsupported encrypted dashboard backup format.');
-  }
-  if (!Number.isInteger(blob.iterations) || blob.iterations < 100_000) {
-    throw new Error('Refusing weak KDF iteration count.');
-  }
-  const key = await deriveDashboardKey(passphrase, base64.decode(blob.saltB64), blob.iterations);
-  const pt = await globalThis.crypto.subtle.decrypt(
-    { name: 'AES-GCM', iv: base64.decode(blob.ivB64) as BufferSource },
-    key,
-    base64.decode(blob.ciphertextB64) as BufferSource
-  );
-  return JSON.parse(new TextDecoder().decode(pt)) as T;
 }

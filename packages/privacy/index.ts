@@ -1,6 +1,8 @@
+import { ed25519 } from '@noble/curves/ed25519.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { hex, utf8 } from '@scure/base';
+import { sha3_256 } from '@noble/hashes/sha3.js';
+import { base32, base32nopad, base58, hex, utf8 } from '@scure/base';
 import { getNetwork } from '../registry/index.ts';
 import type { AssetId } from '../registry/index.ts';
 
@@ -48,8 +50,75 @@ export interface NostrEvent {
   sig: string;
 }
 
-const ONION_V3_REGEX = /^[a-z2-7]{56}\.onion$/;
-const I2P_HOST_REGEX = /^(?:[a-z2-7]{52}\.b32\.i2p|[a-z0-9-]+\.i2p)$/;
+const ONION_CHECKSUM_PREFIX = utf8.decode('.onion checksum');
+const DNS_LABEL_REGEX = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+export function deriveTorV3OnionFromPubkey(ed25519Pubkey32: Uint8Array): string {
+  if (!(ed25519Pubkey32 instanceof Uint8Array) || ed25519Pubkey32.length !== 32) {
+    throw new Error('Tor v3 onion derivation requires a 32-byte Ed25519 public key.');
+  }
+  const pt = ed25519.Point.fromBytes(ed25519Pubkey32);
+  if (pt.equals(ed25519.Point.ZERO) || !pt.isTorsionFree()) {
+    throw new Error('Tor v3 Ed25519 public key failed curve subgroup validity.');
+  }
+  const hashInput = new Uint8Array(ONION_CHECKSUM_PREFIX.length + 32 + 1);
+  hashInput.set(ONION_CHECKSUM_PREFIX, 0);
+  hashInput.set(ed25519Pubkey32, ONION_CHECKSUM_PREFIX.length);
+  hashInput[ONION_CHECKSUM_PREFIX.length + 32] = 0x03;
+  const checksum = sha3_256(hashInput).slice(0, 2);
+
+  const addrBytes = new Uint8Array(35);
+  addrBytes.set(ed25519Pubkey32, 0);
+  addrBytes.set(checksum, 32);
+  addrBytes[34] = 0x03;
+  return base32.encode(addrBytes).toLowerCase() + '.onion';
+}
+
+export function isValidTorV3OnionHost(hostname: string): boolean {
+  const host = String(hostname ?? '').trim().toLowerCase();
+  const labels = host.split('.');
+  if (labels.length < 2 || labels[labels.length - 1] !== 'onion') return false;
+  const onionLabel = labels[labels.length - 2]!;
+  if (!/^[a-z2-7]{56}$/.test(onionLabel)) return false;
+  for (let i = 0; i < labels.length - 2; i++) {
+    if (!DNS_LABEL_REGEX.test(labels[i]!)) return false;
+  }
+
+  try {
+    const raw = base32.decode(onionLabel.toUpperCase());
+    if (raw.length !== 35 || raw[34] !== 0x03) return false;
+    const pubkey = raw.slice(0, 32);
+    const checksum = raw.slice(32, 34);
+    const hashInput = new Uint8Array(ONION_CHECKSUM_PREFIX.length + 33);
+    hashInput.set(ONION_CHECKSUM_PREFIX, 0);
+    hashInput.set(pubkey, ONION_CHECKSUM_PREFIX.length);
+    hashInput[ONION_CHECKSUM_PREFIX.length + 32] = 0x03;
+    const expected = sha3_256(hashInput).slice(0, 2);
+    if (checksum[0] !== expected[0] || checksum[1] !== expected[1]) return false;
+
+    const pt = ed25519.Point.fromBytes(pubkey);
+    return !pt.equals(ed25519.Point.ZERO) && pt.isTorsionFree();
+  } catch {
+    return false;
+  }
+}
+
+export function isValidI2pHost(hostname: string): boolean {
+  const host = String(hostname ?? '').trim().toLowerCase();
+  if (!host.endsWith('.i2p')) return false;
+  const labels = host.split('.');
+  if (labels.length < 2 || labels.some((l) => l.length === 0)) return false;
+  if (host.endsWith('.b32.i2p')) {
+    if (labels.length < 3) return false;
+    const b32Label = labels[labels.length - 3]!;
+    if (!/^(?:[a-z2-7]{52}|[a-z2-7]{56,64})$/.test(b32Label)) return false;
+    for (let i = 0; i < labels.length - 3; i++) {
+      if (!DNS_LABEL_REGEX.test(labels[i]!)) return false;
+    }
+    return true;
+  }
+  return labels.slice(0, -1).every((l) => DNS_LABEL_REGEX.test(l));
+}
 
 export function evaluatePrivacyProfile(input: PrivacyEvaluationInput): PrivacyEvaluationResult {
   const net = getNetwork(input.networkId);
@@ -153,6 +222,15 @@ export function validateTransportEndpoint(
     return { allowed: false, transport: 'invalid', reason: 'Malformed endpoint URL.', warnings };
   }
 
+  if (parsed.username || parsed.password) {
+    return {
+      allowed: false,
+      transport: 'invalid',
+      reason: 'Credentials embedded in endpoint URL are prohibited.',
+      warnings,
+    };
+  }
+
   const proto = parsed.protocol.toLowerCase();
   if (proto !== 'http:' && proto !== 'https:') {
     return { allowed: false, transport: 'invalid', reason: `Unsupported endpoint scheme ${proto}.`, warnings };
@@ -160,11 +238,11 @@ export function validateTransportEndpoint(
 
   const host = parsed.hostname.toLowerCase();
   if (host.endsWith('.onion')) {
-    if (!ONION_V3_REGEX.test(host)) {
+    if (!isValidTorV3OnionHost(host)) {
       return {
         allowed: false,
         transport: 'invalid',
-        reason: 'Only Tor v3 onion hostnames (56 base32 chars + .onion) are permitted; deprecated v2 .onion rejected.',
+        reason: 'Invalid Tor v3 onion address (failed 56-char base32 SHA3-256 checksum, v3 version, or Ed25519 point validation; v2 .onion rejected).',
         warnings,
       };
     }
@@ -178,7 +256,7 @@ export function validateTransportEndpoint(
   }
 
   if (host.endsWith('.i2p')) {
-    if (!I2P_HOST_REGEX.test(host)) {
+    if (!isValidI2pHost(host)) {
       return { allowed: false, transport: 'invalid', reason: 'Malformed I2P hostname or .b32.i2p address.', warnings };
     }
     const ok = policy === 'i2p-only' || policy === 'tor-or-i2p' || policy === 'user-rpc-opt-in';
@@ -269,8 +347,49 @@ export function createSignedNostrProfileEvent(input: {
   };
 }
 
+export function createSignedNostrAnnouncementEvent(input: {
+  content: string;
+  ghostipUrl: string;
+  privateKeyHex?: string;
+  createdAtSec?: number;
+  tags?: string[][];
+}): { event: NostrEvent; publicKeyHex: string; privateKeyHex: string } {
+  const cleanContent = String(input.content ?? '').trim().slice(0, 1000);
+  if (!cleanContent) {
+    throw new Error('Nostr announcement content is required.');
+  }
+  const privBytes = input.privateKeyHex ? hex.decode(input.privateKeyHex) : schnorr.keygen().secretKey;
+  const pubHex = hex.encode(schnorr.getPublicKey(privBytes));
+  const created_at = input.createdAtSec ?? Math.floor(Date.now() / 1000);
+  const tags: string[][] = [
+    ['client', 'GhosTip'],
+    ['r', input.ghostipUrl.trim().slice(0, 200)],
+    ...(input.tags ?? []).slice(0, 10),
+  ];
+  const serialized = JSON.stringify([0, pubHex, created_at, 1, tags, cleanContent]);
+  const idBytes = sha256(utf8.decode(serialized));
+  const id = hex.encode(idBytes);
+  const sig = hex.encode(schnorr.sign(idBytes, privBytes));
+
+  return {
+    event: { id, pubkey: pubHex, created_at, kind: 1, tags, content: cleanContent, sig },
+    publicKeyHex: pubHex,
+    privateKeyHex: hex.encode(privBytes),
+  };
+}
+
 export function verifyNostrEvent(event: NostrEvent): boolean {
   try {
+    if (!event || typeof event !== 'object') return false;
+    if (!/^[0-9a-f]{64}$/.test(event.id) || !/^[0-9a-f]{64}$/.test(event.pubkey) || !/^[0-9a-f]{128}$/.test(event.sig)) {
+      return false;
+    }
+    if (!Number.isSafeInteger(event.created_at) || event.created_at < 0) return false;
+    if (!Number.isSafeInteger(event.kind) || event.kind < 0) return false;
+    if (typeof event.content !== 'string') return false;
+    if (!Array.isArray(event.tags) || !event.tags.every((row) => Array.isArray(row) && row.every((c) => typeof c === 'string'))) {
+      return false;
+    }
     const serialized = JSON.stringify([0, event.pubkey, event.created_at, event.kind, event.tags, event.content]);
     const idBytes = sha256(utf8.decode(serialized));
     if (hex.encode(idBytes) !== event.id) return false;
@@ -278,6 +397,34 @@ export function verifyNostrEvent(event: NostrEvent): boolean {
   } catch {
     return false;
   }
+}
+
+export function validateIpfsCid(cid: string): { valid: boolean; version?: 0 | 1; error?: string } {
+  const s = String(cid ?? '').trim();
+  if (!s) return { valid: false, error: 'IPFS CID is required.' };
+  if (/^Qm[1-9A-HJ-NP-Za-km-z]{44}$/.test(s)) {
+    try {
+      const bytes = base58.decode(s);
+      if (bytes.length === 34 && bytes[0] === 0x12 && bytes[1] === 0x20) {
+        return { valid: true, version: 0 };
+      }
+      return { valid: false, error: 'CIDv0 multihash prefix must be sha2-256 (0x12 0x20, 34 bytes).' };
+    } catch {
+      return { valid: false, error: 'Invalid Base58 encoding in IPFS CIDv0.' };
+    }
+  }
+  if (/^b(?:afy|afk|afq)[a-z2-7]{50,120}$/.test(s)) {
+    try {
+      const bytes = base32nopad.decode(s.slice(1).toUpperCase());
+      if (bytes.length >= 36 && bytes[0] === 0x01) {
+        return { valid: true, version: 1 };
+      }
+      return { valid: false, error: 'Invalid CIDv1 version byte or multihash length.' };
+    } catch {
+      return { valid: false, error: 'Invalid Base32 encoding in IPFS CIDv1.' };
+    }
+  }
+  return { valid: false, error: 'Unsupported or malformed IPFS CID (expected Qm... CIDv0 or bafy.../bafk... CIDv1).' };
 }
 
 export interface PirDiscoveryRequest {

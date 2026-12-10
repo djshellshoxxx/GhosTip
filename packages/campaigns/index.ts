@@ -6,6 +6,8 @@ import type { AssetId } from '../registry/index.ts';
 import { parseDecimalToAtomic } from '../core/index.ts';
 import { canonicalJson } from '../profile/index.ts';
 
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 export interface SplitRecipient {
   label: string;
   address: string;
@@ -59,6 +61,33 @@ export interface QfResult {
   cappedContributionCount: number;
 }
 
+export interface DonationMatchResult {
+  schema: 'ghostip.match.v1';
+  allocations: Record<string, bigint>;
+  totalMatchedAtomic: bigint;
+  unallocatedPoolAtomic: bigint;
+  cappedDonorCount: number;
+}
+
+export interface PaymentStreamTranche {
+  index: number;
+  unlockAtIso: string;
+  amountAtomic: string;
+}
+
+export interface PaymentStreamSchedule {
+  schema: 'ghostip.stream-schedule.v1';
+  autoExecutionSupported: false;
+  assetId: AssetId;
+  networkId: string;
+  totalAtomic: string;
+  startIso: string;
+  cliffDays: number;
+  durationDays: number;
+  tranches: PaymentStreamTranche[];
+  notice: string;
+}
+
 export interface SignedVoteBallot {
   schema: 'ghostip.vote.v1';
   campaignId: string;
@@ -104,11 +133,19 @@ export function createCampaign(input: {
   recipients: SplitRecipient[];
   milestones?: Array<{ id: string; title: string; targetDecimal: string }>;
 }): CrowdfundingCampaign {
+  const id = String(input.id ?? '').trim().slice(0, 64);
+  const title = String(input.title ?? '').trim().slice(0, 120);
+  if (!id || !title) {
+    throw new Error('Campaign id and title are required.');
+  }
   const pair = getSupportedPair(input.assetId, input.networkId);
   if (!pair) throw new Error(`Unsupported campaign asset/network: ${input.assetId}@${input.networkId}`);
   const goalAtomic = parseDecimalToAtomic(input.goalDecimal, pair.decimals);
   if (Number.isNaN(Date.parse(input.deadlineIso))) {
     throw new Error('Invalid campaign deadline ISO timestamp.');
+  }
+  if (!Array.isArray(input.recipients) || input.recipients.length === 0) {
+    throw new Error('Campaign requires at least one receiving recipient.');
   }
 
   let totalBps = 0;
@@ -133,8 +170,8 @@ export function createCampaign(input: {
 
   return {
     schema: 'ghostip.campaign.v1',
-    id: input.id.trim().slice(0, 64),
-    title: input.title.trim().slice(0, 120),
+    id,
+    title,
     assetId: input.assetId,
     networkId: input.networkId,
     decimals: pair.decimals,
@@ -175,6 +212,14 @@ export function splitAmountExact(
   splits: ReadonlyArray<{ recipient: string; shareBps: number }>
 ): SplitAllocation[] {
   if (totalAtomic < 0n) throw new Error('Split total cannot be negative.');
+  if (!Array.isArray(splits) || splits.length === 0) {
+    throw new Error('Split configuration requires at least one recipient.');
+  }
+  for (const s of splits) {
+    if (!Number.isInteger(s.shareBps) || s.shareBps <= 0) {
+      throw new Error(`Invalid split shareBps for ${s.recipient}`);
+    }
+  }
   const bpsSum = splits.reduce((acc, s) => acc + s.shareBps, 0);
   if (bpsSum !== 10_000) {
     throw new Error(`Split shares must sum to 10000 bps, got ${bpsSum}.`);
@@ -218,6 +263,9 @@ export function calculateQuadraticFunding(input: {
   perContributorCapAtomic?: bigint;
 }): QfResult {
   if (input.matchingPoolAtomic < 0n) throw new Error('Matching pool cannot be negative.');
+  if (input.perContributorCapAtomic !== undefined && input.perContributorCapAtomic <= 0n) {
+    throw new Error('perContributorCapAtomic must be positive when specified.');
+  }
   const SCALE = 1_000_000n; // fixed-point precision factor before sqrt
   let excludedSybilCount = 0;
   let cappedContributionCount = 0;
@@ -225,6 +273,12 @@ export function calculateQuadraticFunding(input: {
   // Aggregate per (project, contributor) to prevent splitting one contributor into multiple micro-transfers
   const perProjectContributor = new Map<string, Map<string, bigint>>();
   for (const c of input.contributions) {
+    if (FORBIDDEN_KEYS.has(c.projectId) || FORBIDDEN_KEYS.has(c.contributorId)) {
+      throw new Error('Prohibited identifier in Quadratic Funding contribution.');
+    }
+    if (!c.projectId.trim() || !c.contributorId.trim()) {
+      throw new Error('Project and contributor IDs must be non-empty.');
+    }
     if (c.amountAtomic <= 0n) continue;
     if (input.requireVerifiedCredential && !c.verifiedCredential) {
       excludedSybilCount += 1;
@@ -258,7 +312,7 @@ export function calculateQuadraticFunding(input: {
     totalScore += score;
   }
 
-  const allocations: Record<string, bigint> = {};
+  const allocations: Record<string, bigint> = Object.create(null) as Record<string, bigint>;
   if (totalScore === 0n || projectIds.length === 0) {
     return { allocations, excludedSybilCount, cappedContributionCount };
   }
@@ -282,6 +336,162 @@ export function calculateQuadraticFunding(input: {
   return { allocations, excludedSybilCount, cappedContributionCount };
 }
 
+export function calculateDonationMatch(input: {
+  matchingPoolAtomic: bigint;
+  matchRatioBps: number;
+  perDonorCapAtomic?: bigint;
+  contributions: ReadonlyArray<{ projectId: string; donorId: string; amountAtomic: bigint }>;
+}): DonationMatchResult {
+  if (input.matchingPoolAtomic < 0n) throw new Error('Matching pool cannot be negative.');
+  if (!Number.isInteger(input.matchRatioBps) || input.matchRatioBps < 1 || input.matchRatioBps > 100_000) {
+    throw new Error('matchRatioBps must be an integer between 1 and 100000.');
+  }
+  if (input.perDonorCapAtomic !== undefined && input.perDonorCapAtomic <= 0n) {
+    throw new Error('perDonorCapAtomic must be positive when specified.');
+  }
+
+  const perProjectDonor = new Map<string, Map<string, bigint>>();
+  let cappedDonorCount = 0;
+
+  for (const c of input.contributions) {
+    if (FORBIDDEN_KEYS.has(c.projectId) || FORBIDDEN_KEYS.has(c.donorId)) {
+      throw new Error('Prohibited identifier in donation match contribution.');
+    }
+    if (!c.projectId.trim() || !c.donorId.trim()) {
+      throw new Error('Project and donor IDs must be non-empty.');
+    }
+    if (c.amountAtomic <= 0n) continue;
+    let projMap = perProjectDonor.get(c.projectId);
+    if (!projMap) {
+      projMap = new Map();
+      perProjectDonor.set(c.projectId, projMap);
+    }
+    let nextAmt = (projMap.get(c.donorId) ?? 0n) + c.amountAtomic;
+    if (input.perDonorCapAtomic !== undefined && nextAmt > input.perDonorCapAtomic) {
+      nextAmt = input.perDonorCapAtomic;
+      cappedDonorCount += 1;
+    }
+    projMap.set(c.donorId, nextAmt);
+  }
+
+  const projectIds = Array.from(perProjectDonor.keys()).sort();
+  const rawMatch = new Map<string, bigint>();
+  let totalRawMatch = 0n;
+  for (const pid of projectIds) {
+    let projDonationSum = 0n;
+    for (const amt of perProjectDonor.get(pid)!.values()) {
+      projDonationSum += amt;
+    }
+    const matched = (projDonationSum * BigInt(input.matchRatioBps)) / 10_000n;
+    rawMatch.set(pid, matched);
+    totalRawMatch += matched;
+  }
+
+  const allocations: Record<string, bigint> = Object.create(null) as Record<string, bigint>;
+  if (totalRawMatch === 0n || projectIds.length === 0 || input.matchingPoolAtomic === 0n) {
+    return {
+      schema: 'ghostip.match.v1',
+      allocations,
+      totalMatchedAtomic: 0n,
+      unallocatedPoolAtomic: input.matchingPoolAtomic,
+      cappedDonorCount,
+    };
+  }
+
+  if (totalRawMatch <= input.matchingPoolAtomic) {
+    for (const pid of projectIds) {
+      allocations[pid] = rawMatch.get(pid)!;
+    }
+    return {
+      schema: 'ghostip.match.v1',
+      allocations,
+      totalMatchedAtomic: totalRawMatch,
+      unallocatedPoolAtomic: input.matchingPoolAtomic - totalRawMatch,
+      cappedDonorCount,
+    };
+  }
+
+  let distributed = 0n;
+  for (const pid of projectIds) {
+    const share = (input.matchingPoolAtomic * rawMatch.get(pid)!) / totalRawMatch;
+    allocations[pid] = share;
+    distributed += share;
+  }
+  const rem = input.matchingPoolAtomic - distributed;
+  if (rem > 0n) {
+    let topPid = projectIds[0]!;
+    for (const pid of projectIds) {
+      if (rawMatch.get(pid)! > rawMatch.get(topPid)!) topPid = pid;
+    }
+    allocations[topPid] = (allocations[topPid] ?? 0n) + rem;
+    distributed += rem;
+  }
+
+  return {
+    schema: 'ghostip.match.v1',
+    allocations,
+    totalMatchedAtomic: distributed,
+    unallocatedPoolAtomic: input.matchingPoolAtomic - distributed,
+    cappedDonorCount,
+  };
+}
+
+export function createPaymentStreamSchedule(input: {
+  assetId: AssetId;
+  networkId: string;
+  totalDecimal: string;
+  startIso: string;
+  cliffDays: number;
+  durationDays: number;
+  intervals: number;
+}): PaymentStreamSchedule {
+  const pair = getSupportedPair(input.assetId, input.networkId);
+  if (!pair) throw new Error(`Unsupported stream asset/network: ${input.assetId}@${input.networkId}`);
+  const totalAtomic = parseDecimalToAtomic(input.totalDecimal, pair.decimals);
+  const startMs = Date.parse(input.startIso);
+  if (Number.isNaN(startMs)) {
+    throw new Error('Invalid stream startIso timestamp.');
+  }
+  if (!Number.isInteger(input.cliffDays) || input.cliffDays < 0 || input.cliffDays > 3650) {
+    throw new Error('Stream cliffDays must be an integer between 0 and 3650.');
+  }
+  if (!Number.isInteger(input.durationDays) || input.durationDays < 1 || input.durationDays > 3650) {
+    throw new Error('Stream durationDays must be an integer between 1 and 3650.');
+  }
+  if (!Number.isInteger(input.intervals) || input.intervals < 1 || input.intervals > 365) {
+    throw new Error('Stream intervals must be an integer between 1 and 365.');
+  }
+
+  const base = totalAtomic / BigInt(input.intervals);
+  const rem = totalAtomic % BigInt(input.intervals);
+  const cliffEndMs = startMs + input.cliffDays * 86_400_000;
+  const totalDurMs = input.durationDays * 86_400_000;
+  const tranches: PaymentStreamTranche[] = [];
+
+  for (let i = 0; i < input.intervals; i++) {
+    const unlockMs = cliffEndMs + Math.floor(((i + 1) * totalDurMs) / input.intervals);
+    const amt = i === input.intervals - 1 ? base + rem : base;
+    tranches.push({
+      index: i + 1,
+      unlockAtIso: new Date(unlockMs).toISOString(),
+      amountAtomic: amt.toString(),
+    });
+  }
+
+  return {
+    schema: 'ghostip.stream-schedule.v1',
+    autoExecutionSupported: false,
+    assetId: input.assetId,
+    networkId: input.networkId,
+    totalAtomic: totalAtomic.toString(),
+    startIso: new Date(startMs).toISOString(),
+    cliffDays: input.cliffDays,
+    durationDays: input.durationDays,
+    tranches,
+    notice: 'Non-custodial schedule only: static mode cannot execute unattended streaming withdrawals without an explicit audited streaming contract.',
+  };
+}
+
 const DOMAIN_VOTE = 'GhosTip-Vote-v1:';
 
 function voteSigningBytes(ballot: Omit<SignedVoteBallot, 'signatureHex'>): Uint8Array {
@@ -293,6 +503,10 @@ export function castSignedVote(input: {
   choice: string;
   voterPrivateKeyHex: string;
 }): SignedVoteBallot {
+  const cleanChoice = String(input.choice ?? '').trim().slice(0, 80);
+  if (!cleanChoice || FORBIDDEN_KEYS.has(cleanChoice)) {
+    throw new Error('Invalid or prohibited ballot choice.');
+  }
   const priv = hex.decode(input.voterPrivateKeyHex);
   const pubHex = hex.encode(ed25519.getPublicKey(priv));
   const nullifierHex = hex.encode(sha256(utf8.decode(`GhosTip-VoteNullifier-v1:${input.campaignId}:${pubHex}`)));
@@ -300,7 +514,7 @@ export function castSignedVote(input: {
   const unsigned: Omit<SignedVoteBallot, 'signatureHex'> = {
     schema: 'ghostip.vote.v1',
     campaignId: input.campaignId,
-    choice: input.choice.trim().slice(0, 80),
+    choice: cleanChoice,
     voterPublicKeyHex: pubHex,
     nullifierHex,
     castAtIso: new Date().toISOString(),
@@ -321,17 +535,24 @@ export function tallySignedVotes(
 } {
   const eligible = new Set(eligiblePublicKeysHex.map((k) => k.toLowerCase()));
   const seenNullifiers = new Set<string>();
-  const counts: Record<string, number> = {};
+  const counts: Record<string, number> = Object.create(null) as Record<string, number>;
   let validVoteCount = 0;
   let rejectedDuplicateCount = 0;
   let rejectedInvalidCount = 0;
 
   for (const b of ballots) {
-    if (!b || b.schema !== 'ghostip.vote.v1' || b.campaignId !== campaignId) {
+    if (
+      !b ||
+      b.schema !== 'ghostip.vote.v1' ||
+      b.campaignId !== campaignId ||
+      typeof b.choice !== 'string' ||
+      !b.choice.trim() ||
+      FORBIDDEN_KEYS.has(b.choice)
+    ) {
       rejectedInvalidCount += 1;
       continue;
     }
-    const pubLower = b.voterPublicKeyHex.toLowerCase();
+    const pubLower = String(b.voterPublicKeyHex ?? '').toLowerCase();
     if (!eligible.has(pubLower)) {
       rejectedInvalidCount += 1;
       continue;
@@ -372,12 +593,15 @@ export function createBounty(input: {
   networkId: string;
   rewardDecimal: string;
 }): CampaignBounty {
+  const id = String(input.id ?? '').trim().slice(0, 64);
+  const title = String(input.title ?? '').trim().slice(0, 120);
+  if (!id || !title) throw new Error('Bounty id and title are required.');
   const pair = getSupportedPair(input.assetId, input.networkId);
   if (!pair) throw new Error(`Unsupported bounty asset/network: ${input.assetId}@${input.networkId}`);
   return {
     schema: 'ghostip.bounty.v1',
-    id: input.id.trim().slice(0, 64),
-    title: input.title.trim().slice(0, 120),
+    id,
+    title,
     assetId: input.assetId,
     networkId: input.networkId,
     rewardAtomic: parseDecimalToAtomic(input.rewardDecimal, pair.decimals).toString(),
@@ -397,10 +621,14 @@ export function advanceBounty(bounty: CampaignBounty, nextStatus: BountyStatus, 
   if (!BOUNTY_TRANSITIONS[bounty.status].includes(nextStatus)) {
     throw new Error(`Illegal bounty transition: ${bounty.status} -> ${nextStatus}`);
   }
+  const cleanAssignee = assignee !== undefined ? assignee.trim() : bounty.assignee;
+  if (nextStatus === 'claimed' && !cleanAssignee) {
+    throw new Error('Claiming a bounty requires a non-empty assignee identifier.');
+  }
   return {
     ...bounty,
     status: nextStatus,
-    assignee: assignee ?? bounty.assignee,
+    assignee: nextStatus === 'open' ? undefined : cleanAssignee,
   };
 }
 
@@ -410,6 +638,10 @@ export function createEscrowPolicy(input: {
   networkId: string;
   signers?: string[];
 }): EscrowPolicy {
+  const pair = getSupportedPair(input.assetId, input.networkId);
+  if (!pair) {
+    throw new Error(`Unsupported escrow asset/network: ${input.assetId}@${input.networkId}`);
+  }
   if (input.mode === 'smart-contract') {
     return {
       schema: 'ghostip.escrow-policy.v1',
@@ -422,8 +654,9 @@ export function createEscrowPolicy(input: {
       notice: 'Never deploy unapproved escrow contracts or send live funds to unaudited contracts.',
     };
   }
-  if (!input.signers || input.signers.length !== 3) {
-    throw new Error('2-of-3 non-custodial multisig policy requires exactly 3 distinct signer descriptors.');
+  const cleanSigners = (input.signers ?? []).map((s) => String(s ?? '').trim()).filter(Boolean);
+  if (cleanSigners.length !== 3 || new Set(cleanSigners).size !== 3) {
+    throw new Error('2-of-3 non-custodial multisig policy requires exactly 3 distinct non-empty signer descriptors.');
   }
   return {
     schema: 'ghostip.escrow-policy.v1',
@@ -432,7 +665,7 @@ export function createEscrowPolicy(input: {
     networkId: input.networkId,
     custodial: false,
     deployable: true,
-    signers: input.signers,
+    signers: cleanSigners,
     notice: 'Transparent 2-of-3 non-custodial multisig refund/milestone workflow; GhosTip never holds any signer key.',
   };
 }

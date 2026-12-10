@@ -1,12 +1,77 @@
-import { validateAddressForPair } from '../../registry/index.ts';
+import { SUPPORTED_PAIRS, validateAddressForPair, validateTrxAddress } from '../../registry/index.ts';
 import type { AssetId, ReceivingTarget, ValidationResult } from '../../registry/index.ts';
 import {
   requireValidPairAndTarget,
   type ChainAdapter,
   type CreateRequestParams,
   type PaymentRequest,
+  type TronWalletAction,
   type WalletCapabilities,
 } from '../shared.ts';
+
+export interface TronLinkProvider {
+  defaultAddress?: { base58?: string };
+  request?(args: { method: string; params?: unknown }): Promise<unknown>;
+  sendTransfer(params: {
+    recipient: string;
+    amountAtomic: string;
+    trc20Contract?: string;
+    network: 'mainnet' | 'shasta';
+  }): Promise<{ txid?: string; txHash?: string } | string>;
+}
+
+export async function executeTronLinkPayment(
+  provider: TronLinkProvider,
+  action: TronWalletAction
+): Promise<{ txHash: string; from?: string }> {
+  if (!provider || typeof provider.sendTransfer !== 'function') {
+    throw new Error('No TronLink wallet provider detected.');
+  }
+  if (!action || action.kind !== 'tronlink') {
+    throw new Error('Invalid TRON wallet payment action.');
+  }
+  const recipCheck = validateTrxAddress(action.recipient);
+  if (!recipCheck.valid || !recipCheck.normalizedAddress) {
+    throw new Error(`Invalid TRON recipient: ${recipCheck.error}`);
+  }
+  if (!/^[1-9]\d*$/.test(String(action.amountAtomic))) {
+    throw new Error('TRON transfer amountAtomic must be a positive integer string.');
+  }
+  const networkId =
+    action.network === 'mainnet'
+      ? 'tron:0x2b6653dc'
+      : action.network === 'shasta'
+        ? 'tron:0x94a9059e'
+        : '';
+  if (!networkId) {
+    throw new Error(`Unsupported TRON network "${String(action.network)}".`);
+  }
+  if (action.trc20Contract !== undefined) {
+    const allowlisted = SUPPORTED_PAIRS.some(
+      (p) => p.networkId === networkId && p.namespace === 'trc20' && p.contractOrMint === action.trc20Contract
+    );
+    if (!allowlisted) {
+      throw new Error(`TRC-20 contract ${action.trc20Contract} is not allowlisted on ${networkId}.`);
+    }
+  }
+
+  if (typeof provider.request === 'function') {
+    await provider.request({ method: 'tron_requestAccounts' });
+  }
+
+  const res = await provider.sendTransfer({
+    recipient: recipCheck.normalizedAddress,
+    amountAtomic: action.amountAtomic,
+    trc20Contract: action.trc20Contract,
+    network: action.network,
+  });
+  const txHash = typeof res === 'string' ? res : res?.txid ?? res?.txHash;
+  if (typeof txHash !== 'string' || !/^[0-9a-fA-F]{64}$/.test(txHash)) {
+    throw new Error('TRON wallet returned an invalid 64-hex transaction ID.');
+  }
+  const from = provider.defaultAddress?.base58;
+  return { txHash: txHash.toLowerCase(), from };
+}
 
 export const tronAdapter: ChainAdapter = {
   family: 'tron',

@@ -1,4 +1,4 @@
-import { validateAddressForPair } from '../../registry/index.ts';
+import { SUPPORTED_PAIRS, validateAddressForPair, validateSolAddress } from '../../registry/index.ts';
 import type { AssetId, ReceivingTarget, ValidationResult } from '../../registry/index.ts';
 import {
   encodeQueryParams,
@@ -6,8 +6,88 @@ import {
   type ChainAdapter,
   type CreateRequestParams,
   type PaymentRequest,
+  type SolanaWalletAction,
   type WalletCapabilities,
 } from '../shared.ts';
+
+export interface SolanaWalletProvider {
+  publicKey?: { toBase58(): string } | string;
+  connect(): Promise<{ publicKey?: { toBase58(): string } | string } | void>;
+  signAndSendTransfer?(payload: {
+    from: string;
+    recipient: string;
+    amountAtomic: string;
+    splMint?: string;
+    cluster: 'mainnet-beta' | 'devnet';
+  }): Promise<{ signature: string } | string>;
+  request?(args: { method: string; params?: unknown }): Promise<{ signature: string } | string>;
+}
+
+export async function executeSolanaWalletPayment(
+  provider: SolanaWalletProvider,
+  action: SolanaWalletAction
+): Promise<{ signature: string; from: string }> {
+  if (!provider || typeof provider.connect !== 'function') {
+    throw new Error('No Solana Wallet Standard provider detected.');
+  }
+  if (!action || action.kind !== 'solana-wallet-standard') {
+    throw new Error('Invalid Solana wallet payment action.');
+  }
+  const recipCheck = validateSolAddress(action.recipient);
+  if (!recipCheck.valid || !recipCheck.normalizedAddress) {
+    throw new Error(`Invalid Solana recipient: ${recipCheck.error}`);
+  }
+  if (!/^[1-9]\d*$/.test(String(action.amountAtomic))) {
+    throw new Error('Solana transfer amountAtomic must be a positive integer string.');
+  }
+  const networkId =
+    action.cluster === 'mainnet-beta'
+      ? 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp'
+      : action.cluster === 'devnet'
+        ? 'solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1'
+        : '';
+  if (!networkId) {
+    throw new Error(`Unsupported Solana cluster "${String(action.cluster)}".`);
+  }
+  if (action.splMint !== undefined) {
+    const allowlisted = SUPPORTED_PAIRS.some(
+      (p) => p.networkId === networkId && p.namespace === 'spl' && p.contractOrMint === action.splMint
+    );
+    if (!allowlisted) {
+      throw new Error(`SPL token mint ${action.splMint} is not allowlisted on ${networkId}.`);
+    }
+  }
+
+  const conn = await provider.connect();
+  const rawPub =
+    (conn && typeof conn === 'object' ? conn.publicKey : undefined) ?? provider.publicKey;
+  const from = typeof rawPub === 'string' ? rawPub : rawPub?.toBase58?.();
+  if (!from || !validateSolAddress(from).valid) {
+    throw new Error('Solana wallet returned no valid public key.');
+  }
+
+  const transferPayload = {
+    from,
+    recipient: recipCheck.normalizedAddress,
+    amountAtomic: action.amountAtomic,
+    splMint: action.splMint,
+    cluster: action.cluster,
+  };
+  let rawResult: { signature: string } | string;
+  if (typeof provider.signAndSendTransfer === 'function') {
+    rawResult = await provider.signAndSendTransfer(transferPayload);
+  } else if (typeof provider.request === 'function') {
+    rawResult = await provider.request({ method: 'ghostip_transfer', params: transferPayload });
+  } else {
+    throw new Error('Solana provider does not implement signAndSendTransfer or request.');
+  }
+
+  const signature = typeof rawResult === 'string' ? rawResult : rawResult?.signature;
+  if (typeof signature !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{64,90}$/.test(signature)) {
+    throw new Error('Solana wallet returned an invalid transaction signature.');
+  }
+  return { signature, from };
+}
 
 export const solanaAdapter: ChainAdapter = {
   family: 'solana',

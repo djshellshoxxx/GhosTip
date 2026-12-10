@@ -2,7 +2,7 @@ import { ed25519, x25519 } from '@noble/curves/ed25519.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { base64, hex, utf8 } from '@scure/base';
-import { getSupportedPair } from '../registry/index.ts';
+import { getAsset, getSupportedPair } from '../registry/index.ts';
 import type { AssetId } from '../registry/index.ts';
 import { parseDecimalToAtomic } from '../core/index.ts';
 import { canonicalJson } from '../profile/index.ts';
@@ -76,6 +76,15 @@ export interface EncryptedSupporterMessage {
   ciphertextB64: string;
 }
 
+export interface EncryptedDigitalDownload {
+  schema: 'ghostip.encrypted-download.v1';
+  filename: string;
+  mimeType: string;
+  sha256Hex: string;
+  byteLength: number;
+  envelope: EncryptedSupporterMessage;
+}
+
 export interface ObsAlertPayload {
   schema: 'ghostip.obs-alert.v1';
   relayUrl: string;
@@ -133,6 +142,9 @@ export function issueSupporterCredential(input: {
   creatorPrivateKeyHex: string;
   issuedAtMs?: number;
 }): SupporterCredential {
+  if (!input.receiptTxHash || !input.receiptTxHash.trim()) {
+    throw new Error('Verified receiptTxHash is required to issue a supporter credential.');
+  }
   const priv = hex.decode(input.creatorPrivateKeyHex);
   const pubHex = hex.encode(ed25519.getPublicKey(priv));
   const nowMs = input.issuedAtMs ?? Date.now();
@@ -191,6 +203,12 @@ export function verifySupporterCredential(
   if (!cred || cred.schema !== 'ghostip.credential.v1') {
     return { valid: false, error: 'Invalid credential schema.' };
   }
+  if (typeof cred.receiptTxHash !== 'string' || !cred.receiptTxHash.trim()) {
+    return { valid: false, error: 'Credential missing receiptTxHash.' };
+  }
+  if (typeof cred.issuedAtIso !== 'string' || Number.isNaN(Date.parse(cred.issuedAtIso))) {
+    return { valid: false, error: 'Credential has invalid issuedAtIso timestamp.' };
+  }
   if (cred.issuerPublicKeyHex.toLowerCase() !== expectedIssuerPublicKeyHex.toLowerCase()) {
     return { valid: false, error: 'Credential issuer public key mismatch.' };
   }
@@ -203,6 +221,9 @@ export function verifySupporterCredential(
   }
 
   if (cred.expiresAtIso !== null) {
+    if (typeof cred.expiresAtIso !== 'string') {
+      return { valid: false, error: 'Invalid credential expiration timestamp.' };
+    }
     const expMs = Date.parse(cred.expiresAtIso);
     if (Number.isNaN(expMs) || nowMs > expMs) {
       return { valid: false, error: 'Membership credential has expired.' };
@@ -245,18 +266,30 @@ export function buildManualRecurringReminder(input: {
   const pair = getSupportedPair(input.assetId, input.networkId);
   if (!pair) throw new Error(`Unsupported asset/network: ${input.assetId}@${input.networkId}`);
   parseDecimalToAtomic(input.amountDecimal, pair.decimals);
+  if (!Number.isInteger(input.cadenceDays) || input.cadenceDays < 1 || input.cadenceDays > 3650) {
+    throw new Error('Reminder cadenceDays must be an integer between 1 and 3650.');
+  }
   const startIso = input.startIso ?? new Date().toISOString();
-  const nextDueMs = Date.parse(startIso) + input.cadenceDays * 86_400_000;
+  const startMs = Date.parse(startIso);
+  if (Number.isNaN(startMs)) {
+    throw new Error('Invalid startIso timestamp for manual recurring reminder.');
+  }
+  const nextDueMs = startMs + input.cadenceDays * 86_400_000;
   const nextDueIso = new Date(nextDueMs).toISOString();
   const safeCreator = input.creatorName.replace(/[\r\n,;]/g, ' ').trim().slice(0, 64);
+  const uidBytes = new Uint8Array(8);
+  globalThis.crypto.getRandomValues(uidBytes);
+  const uid = `ghostip-${hex.encode(uidBytes)}@local`;
 
   const icsCalendar = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
     'PRODID:-//GhosTip//Manual Non-Custodial Reminder//EN',
     'BEGIN:VEVENT',
+    `UID:${uid}`,
+    `DTSTAMP:${formatIcsDate(startIso)}`,
     `DTSTART:${formatIcsDate(nextDueIso)}`,
-    `RRULE:FREQ=DAILY;INTERVAL=${Math.max(1, Math.floor(input.cadenceDays))}`,
+    `RRULE:FREQ=DAILY;INTERVAL=${input.cadenceDays}`,
     `SUMMARY:GhosTip manual donation reminder for ${safeCreator} (${input.amountDecimal} ${input.assetId})`,
     'DESCRIPTION:Non-custodial reminder only. Open your wallet and verify destination address before sending.',
     'END:VEVENT',
@@ -295,30 +328,37 @@ export async function encryptForSupporter(
   if (recipientPub.length !== 32) throw new Error('Invalid X25519 recipient public key length.');
   const eph = x25519.keygen();
   const shared = x25519.getSharedSecret(eph.secretKey, recipientPub);
-  const salt = sha256(new Uint8Array([...eph.publicKey, ...recipientPub]));
-  const aesKeyBytes = hkdf(sha256, shared, salt, utf8.decode(`GhosTip-Msg-v1:${context}`), 32);
+  let aesKeyBytes = new Uint8Array(0);
+  try {
+    if (shared.every((b) => b === 0)) {
+      throw new Error('Rejected low-order X25519 recipient public key (all-zero shared secret).');
+    }
+    const salt = sha256(new Uint8Array([...eph.publicKey, ...recipientPub]));
+    aesKeyBytes = hkdf(sha256, shared, salt, utf8.decode(`GhosTip-Msg-v1:${context}`), 32);
 
-  const aesKey = await globalThis.crypto.subtle.importKey('raw', aesKeyBytes as BufferSource, 'AES-GCM', false, ['encrypt']);
-  const iv = new Uint8Array(12);
-  globalThis.crypto.getRandomValues(iv);
-  const ct = await globalThis.crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv, additionalData: utf8.decode(context) as BufferSource },
-    aesKey,
-    utf8.decode(plaintext) as BufferSource
-  );
-  // Zeroize derived key material buffer
-  aesKeyBytes.fill(0);
-  shared.fill(0);
+    const aesKey = await globalThis.crypto.subtle.importKey('raw', aesKeyBytes as BufferSource, 'AES-GCM', false, ['encrypt']);
+    const iv = new Uint8Array(12);
+    globalThis.crypto.getRandomValues(iv);
+    const ct = await globalThis.crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv, additionalData: utf8.decode(context) as BufferSource },
+      aesKey,
+      utf8.decode(plaintext) as BufferSource
+    );
 
-  return {
-    schema: 'ghostip.encrypted-message.v1',
-    cipher: 'X25519-HKDF-SHA256-AES-256-GCM',
-    ephemeralPublicKeyHex: hex.encode(eph.publicKey),
-    recipientPublicKeyHex: recipientPublicKeyHex.toLowerCase(),
-    context,
-    ivB64: base64.encode(iv),
-    ciphertextB64: base64.encode(new Uint8Array(ct)),
-  };
+    return {
+      schema: 'ghostip.encrypted-message.v1',
+      cipher: 'X25519-HKDF-SHA256-AES-256-GCM',
+      ephemeralPublicKeyHex: hex.encode(eph.publicKey),
+      recipientPublicKeyHex: recipientPublicKeyHex.toLowerCase(),
+      context,
+      ivB64: base64.encode(iv),
+      ciphertextB64: base64.encode(new Uint8Array(ct)),
+    };
+  } finally {
+    aesKeyBytes.fill(0);
+    shared.fill(0);
+    eph.secretKey.fill(0);
+  }
 }
 
 export async function decryptBySupporter(
@@ -328,29 +368,111 @@ export async function decryptBySupporter(
   if (!envelope || envelope.schema !== 'ghostip.encrypted-message.v1') {
     throw new Error('Unsupported encrypted supporter message format.');
   }
+  if (envelope.cipher !== 'X25519-HKDF-SHA256-AES-256-GCM') {
+    throw new Error('Unsupported encrypted supporter message cipher.');
+  }
   const priv = hex.decode(recipientPrivateKeyHex);
-  const myPub = x25519.getPublicKey(priv);
   const ephPub = hex.decode(envelope.ephemeralPublicKeyHex);
+  const iv = base64.decode(envelope.ivB64);
+  const ct = base64.decode(envelope.ciphertextB64);
+  if (priv.length !== 32 || ephPub.length !== 32 || iv.length !== 12 || ct.length < 16) {
+    throw new Error('Malformed X25519 key, IV, or ciphertext length.');
+  }
+  const myPub = x25519.getPublicKey(priv);
+  if (envelope.recipientPublicKeyHex.toLowerCase() !== hex.encode(myPub)) {
+    throw new Error('Encrypted supporter envelope recipient key mismatch.');
+  }
   const shared = x25519.getSharedSecret(priv, ephPub);
-  const salt = sha256(new Uint8Array([...ephPub, ...myPub]));
-  const aesKeyBytes = hkdf(sha256, shared, salt, utf8.decode(`GhosTip-Msg-v1:${envelope.context}`), 32);
-
+  let aesKeyBytes = new Uint8Array(0);
   try {
+    if (shared.every((b) => b === 0)) {
+      throw new Error('Rejected low-order X25519 ephemeral key (all-zero shared secret).');
+    }
+    const salt = sha256(new Uint8Array([...ephPub, ...myPub]));
+    aesKeyBytes = hkdf(sha256, shared, salt, utf8.decode(`GhosTip-Msg-v1:${envelope.context}`), 32);
+
     const aesKey = await globalThis.crypto.subtle.importKey('raw', aesKeyBytes as BufferSource, 'AES-GCM', false, ['decrypt']);
     const pt = await globalThis.crypto.subtle.decrypt(
       {
         name: 'AES-GCM',
-        iv: base64.decode(envelope.ivB64) as BufferSource,
+        iv: iv as BufferSource,
         additionalData: utf8.decode(envelope.context) as BufferSource,
       },
       aesKey,
-      base64.decode(envelope.ciphertextB64) as BufferSource
+      ct as BufferSource
     );
     return utf8.encode(new Uint8Array(pt));
   } finally {
     aesKeyBytes.fill(0);
     shared.fill(0);
   }
+}
+
+export async function encryptDigitalDownload(input: {
+  filename: string;
+  mimeType: string;
+  contentBase64: string;
+  recipientPublicKeyHex: string;
+  context?: string;
+}): Promise<EncryptedDigitalDownload> {
+  const safeName = String(input.filename ?? '')
+    .replace(/[\u0000-\u001f\u007f/\\]/g, '')
+    .replace(/\.\./g, '')
+    .trim()
+    .slice(0, 120);
+  if (!safeName) throw new Error('Valid filename is required for encrypted digital download.');
+  const mime = String(input.mimeType ?? '').trim();
+  if (!/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i.test(mime)) {
+    throw new Error('Invalid MIME type for encrypted digital download.');
+  }
+  const rawBytes = base64.decode(input.contentBase64);
+  const sha256Hex = hex.encode(sha256(rawBytes));
+  const payload = JSON.stringify({
+    filename: safeName,
+    mimeType: mime,
+    sha256Hex,
+    contentBase64: base64.encode(rawBytes),
+  });
+  const envelope = await encryptForSupporter(
+    payload,
+    input.recipientPublicKeyHex,
+    input.context ?? 'ghostip-digital-download-v1'
+  );
+  return {
+    schema: 'ghostip.encrypted-download.v1',
+    filename: safeName,
+    mimeType: mime,
+    sha256Hex,
+    byteLength: rawBytes.length,
+    envelope,
+  };
+}
+
+export async function decryptDigitalDownload(
+  download: EncryptedDigitalDownload,
+  recipientPrivateKeyHex: string
+): Promise<{ filename: string; mimeType: string; sha256Hex: string; contentBase64: string }> {
+  if (!download || download.schema !== 'ghostip.encrypted-download.v1') {
+    throw new Error('Unsupported encrypted digital download format.');
+  }
+  const plaintext = await decryptBySupporter(download.envelope, recipientPrivateKeyHex);
+  const parsed = JSON.parse(plaintext) as {
+    filename: string;
+    mimeType: string;
+    sha256Hex: string;
+    contentBase64: string;
+  };
+  const decodedBytes = base64.decode(parsed.contentBase64);
+  const actualHash = hex.encode(sha256(decodedBytes));
+  if (actualHash !== download.sha256Hex || decodedBytes.length !== download.byteLength) {
+    throw new Error('Encrypted digital download failed SHA-256 integrity verification.');
+  }
+  return {
+    filename: parsed.filename,
+    mimeType: parsed.mimeType,
+    sha256Hex: actualHash,
+    contentBase64: parsed.contentBase64,
+  };
 }
 
 export function createObsAlertPayload(input: {
@@ -366,24 +488,32 @@ export function createObsAlertPayload(input: {
   } catch {
     throw new Error('Invalid OBS relay URL.');
   }
+  if (parsed.username || parsed.password) {
+    throw new Error('Credentials embedded in OBS relay URL are prohibited.');
+  }
   const host = parsed.hostname.toLowerCase();
   const isLocalhost = host === '127.0.0.1' || host === 'localhost' || host === '[::1]';
   if (!isLocalhost || (parsed.protocol !== 'ws:' && parsed.protocol !== 'http:')) {
     throw new Error('OBS livestream alerts require an explicit localhost relay (ws://127.0.0.1 or http://127.0.0.1) to prevent metadata leakage.');
   }
-  const stripHtml = (s: string) => s.replace(/<[^>]*>/g, '').replace(/[\u0000-\u001f]/g, '').trim();
-  const supporter = stripHtml(input.supporterLabel).slice(0, 48) || 'Supporter';
-  const msg = stripHtml(input.message ?? '').slice(0, 140);
+  const asset = getAsset(input.assetId);
+  if (!asset) throw new Error(`Unsupported asset "${input.assetId}" for OBS alert.`);
+  parseDecimalToAtomic(input.amountDecimal, asset.decimals);
+
+  const sanitizeAlertText = (s: string) =>
+    s.replace(/[<>]/g, '').replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  const supporter = sanitizeAlertText(input.supporterLabel).slice(0, 48) || 'Supporter';
+  const msg = sanitizeAlertText(input.message ?? '').slice(0, 140);
   const sanitizedText = msg
-    ? `${supporter} sent ${input.amountDecimal} ${input.assetId}: ${msg}`
-    : `${supporter} sent ${input.amountDecimal} ${input.assetId}`;
+    ? `${supporter} sent ${input.amountDecimal.trim()} ${input.assetId}: ${msg}`
+    : `${supporter} sent ${input.amountDecimal.trim()} ${input.assetId}`;
 
   return {
     schema: 'ghostip.obs-alert.v1',
     relayUrl: input.relayUrl,
     sanitizedText,
     assetId: input.assetId,
-    amountDecimal: input.amountDecimal,
+    amountDecimal: input.amountDecimal.trim(),
     timestampIso: new Date().toISOString(),
   };
 }

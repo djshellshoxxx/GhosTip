@@ -1,7 +1,7 @@
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { base64urlnopad, hex, utf8 } from '@scure/base';
-import { validateAddressForPair } from '../registry/index.ts';
+import { getAsset, validateAddressForPair } from '../registry/index.ts';
 import type { AssetId } from '../registry/index.ts';
 
 export interface CreatorTarget {
@@ -61,6 +61,26 @@ export interface ProfileVerificationResult {
 
 const DOMAIN_PROFILE = 'GhosTip-Profile-v1:';
 const DOMAIN_ROTATION = 'GhosTip-KeyRotation-v1:';
+const UNSAFE_CONTROL_BIDI_RE = /[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
+
+function cleanText(raw: unknown, maxLen: number): string {
+  return typeof raw === 'string' ? raw.replace(UNSAFE_CONTROL_BIDI_RE, '').trim().slice(0, maxLen) : '';
+}
+
+function assertNoPrototypePollution(val: unknown): void {
+  if (!val || typeof val !== 'object') return;
+  if (Array.isArray(val)) {
+    for (const item of val) assertNoPrototypePollution(item);
+    return;
+  }
+  const obj = val as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+      throw new Error(`Prohibited prototype-pollution key "${key}" in profile payload.`);
+    }
+    assertNoPrototypePollution(obj[key]);
+  }
+}
 
 export function canonicalJson(value: unknown): string {
   if (value === null || typeof value !== 'object') {
@@ -76,23 +96,26 @@ export function canonicalJson(value: unknown): string {
 }
 
 export function sanitizePublicProfile(raw: Record<string, unknown>): CreatorProfile {
-  const name = typeof raw.name === 'string' ? raw.name.trim().slice(0, 80) : '';
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Creator profile must be a plain object.');
+  }
+  assertNoPrototypePollution(raw);
+  const name = cleanText(raw.name, 80);
   if (!name) throw new Error('Creator display name is required.');
-  const bio = typeof raw.bio === 'string' ? raw.bio.trim().slice(0, 280) : '';
-  const id = typeof raw.id === 'string' && raw.id.trim()
-    ? raw.id.trim().slice(0, 64)
-    : 'creator-' + hex.encode(sha256(utf8.decode(name)).slice(0, 6));
+  const bio = cleanText(raw.bio, 280);
+  const rawId = cleanText(raw.id, 64);
+  const id = rawId || 'creator-' + hex.encode(sha256(utf8.decode(name)).slice(0, 6));
 
   const rawTargets = Array.isArray(raw.targets) ? raw.targets : [];
   const targets: CreatorTarget[] = [];
   for (const item of rawTargets) {
     if (!item || typeof item !== 'object') throw new Error('Invalid target entry in profile.');
     const t = item as Record<string, unknown>;
-    const assetId = String(t.assetId ?? '') as AssetId;
-    const networkId = String(t.networkId ?? '');
-    const address = String(t.address ?? '').trim();
-    const destinationTag = typeof t.destinationTag === 'string' && t.destinationTag.trim() ? t.destinationTag.trim() : undefined;
-    const memo = typeof t.memo === 'string' && t.memo.trim() ? t.memo.trim().slice(0, 120) : undefined;
+    const assetId = cleanText(t.assetId, 16) as AssetId;
+    const networkId = cleanText(t.networkId, 80);
+    const address = cleanText(t.address, 140);
+    const destinationTag = cleanText(t.destinationTag, 16) || undefined;
+    const memo = cleanText(t.memo, 120) || undefined;
 
     const check = validateAddressForPair(assetId, networkId, { address, destinationTag, memo });
     if (!check.valid) {
@@ -107,22 +130,41 @@ export function sanitizePublicProfile(raw: Record<string, unknown>): CreatorProf
     });
   }
 
+  let preferredAsset: AssetId | undefined;
+  const prefStr = cleanText(raw.preferredAsset, 16);
+  if (prefStr) {
+    const assetDef = getAsset(prefStr);
+    if (!assetDef) throw new Error(`Unsupported preferredAsset "${prefStr}" in profile.`);
+    preferredAsset = assetDef.id;
+  }
+
+  let customDomain: string | undefined;
+  const domStr = cleanText(raw.customDomain, 128);
+  if (domStr) {
+    if (/javascript:|data:|vbscript:|[\s<>"']/i.test(domStr)) {
+      throw new Error('Unsafe or malformed customDomain in profile.');
+    }
+    customDomain = domStr;
+  }
+
+  const themeClean = cleanText(raw.theme, 32) || undefined;
+  const privacyNoticeClean = cleanText(raw.privacyNotice, 280) || undefined;
+  const accentClean = cleanText(raw.accentColor, 16);
+
   return {
     schema: 'ghostip.profile.v1',
     id,
     name,
     bio,
     targets,
-    preferredAsset: typeof raw.preferredAsset === 'string' ? (raw.preferredAsset as AssetId) : undefined,
+    preferredAsset,
     presets: Array.isArray(raw.presets)
       ? raw.presets.filter((x): x is string => typeof x === 'string' && /^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(x.trim())).slice(0, 6)
       : undefined,
-    theme: typeof raw.theme === 'string' ? raw.theme.trim().slice(0, 32) : undefined,
-    accentColor: typeof raw.accentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.accentColor.trim())
-      ? raw.accentColor.trim()
-      : undefined,
-    customDomain: typeof raw.customDomain === 'string' ? raw.customDomain.trim().slice(0, 128) : undefined,
-    privacyNotice: typeof raw.privacyNotice === 'string' ? raw.privacyNotice.trim().slice(0, 280) : undefined,
+    theme: themeClean,
+    accentColor: /^#[0-9a-fA-F]{6}$/.test(accentClean) ? accentClean : undefined,
+    customDomain,
+    privacyNotice: privacyNoticeClean,
     updatedAtIso: typeof raw.updatedAtIso === 'string' && !Number.isNaN(Date.parse(raw.updatedAtIso))
       ? raw.updatedAtIso
       : new Date().toISOString(),
@@ -192,12 +234,18 @@ export function rotateCreatorKey(
     throw new Error('Rotation target key must differ from current active key.');
   }
 
+  const prevMs = currentSigned.rotations.length > 0
+    ? Date.parse(currentSigned.rotations[currentSigned.rotations.length - 1]!.rotatedAtIso)
+    : 0;
+  const nowMs = Math.max(Date.now(), prevMs);
+  const rotatedAtIso = new Date(nowMs).toISOString();
+
   const unsignedCert = {
     schema: 'ghostip.key-rotation.v1' as const,
     oldPublicKeyHex: derivedOldPubHex,
     newPublicKeyHex: derivedNewPubHex,
-    rotatedAtIso: new Date().toISOString(),
-    reason: (reason || 'Key rotation').trim().slice(0, 140),
+    rotatedAtIso,
+    reason: cleanText(reason || 'Key rotation', 140) || 'Key rotation',
   };
   const sigByOld = ed25519.sign(rotationSigningBytes(unsignedCert), oldPriv);
   const cert: KeyRotationCertificate = {
@@ -206,17 +254,27 @@ export function rotateCreatorKey(
   };
 
   return signCreatorProfile(
-    { ...currentSigned.profile, updatedAtIso: unsignedCert.rotatedAtIso },
+    { ...currentSigned.profile, updatedAtIso: rotatedAtIso },
     newPrivateKeyHex,
     [...currentSigned.rotations, cert]
   );
 }
 
+const LOWER_HEX64_RE = /^[0-9a-f]{64}$/;
+const LOWER_HEX128_RE = /^[0-9a-f]{128}$/;
+
 export function verifySignedProfile(signed: SignedCreatorProfile): ProfileVerificationResult {
-  if (!signed || signed.schema !== 'ghostip.signed-profile.v1') {
+  if (!signed || typeof signed !== 'object' || signed.schema !== 'ghostip.signed-profile.v1') {
     return { valid: false, error: 'Unsupported signed profile schema.', rotationCount: 0 };
   }
   try {
+    if (
+      !LOWER_HEX64_RE.test(signed.publicKeyHex) ||
+      !LOWER_HEX64_RE.test(signed.profileDigestHex) ||
+      !LOWER_HEX128_RE.test(signed.signatureHex)
+    ) {
+      return { valid: false, error: 'Malformed lowercase Ed25519 key, digest, or signature hex.', rotationCount: 0 };
+    }
     const clean = sanitizePublicProfile(signed.profile as unknown as Record<string, unknown>);
     const expectedDigest = computeProfileDigest(clean);
     if (expectedDigest !== signed.profileDigestHex) {
@@ -224,26 +282,49 @@ export function verifySignedProfile(signed: SignedCreatorProfile): ProfileVerifi
     }
     const pubBytes = hex.decode(signed.publicKeyHex);
     const sigBytes = hex.decode(signed.signatureHex);
-    if (pubBytes.length !== 32 || sigBytes.length !== 64) {
-      return { valid: false, error: 'Malformed Ed25519 public key or signature length.', rotationCount: 0 };
-    }
-
     const sigOk = ed25519.verify(sigBytes, hex.decode(expectedDigest), pubBytes);
     if (!sigOk) {
       return { valid: false, error: 'Ed25519 profile signature verification failed.', rotationCount: 0 };
     }
 
-    const rotations = Array.isArray(signed.rotations) ? signed.rotations : [];
+    if (signed.rotations !== undefined && !Array.isArray(signed.rotations)) {
+      return { valid: false, error: 'Invalid key rotations field.', rotationCount: 0 };
+    }
+    const rotations = signed.rotations ?? [];
+    if (rotations.length > 32) {
+      return { valid: false, error: 'Key rotation chain exceeds maximum safe depth (32).', rotationCount: rotations.length };
+    }
+
     let genesisPubHex = signed.publicKeyHex;
     if (rotations.length > 0) {
       genesisPubHex = rotations[0]!.oldPublicKeyHex;
+      if (!LOWER_HEX64_RE.test(genesisPubHex)) {
+        return { valid: false, error: 'Invalid genesis public key hex in rotation chain.', rotationCount: rotations.length };
+      }
       let expectedPub = genesisPubHex;
+      const seenKeys = new Set<string>([genesisPubHex]);
+      let prevTime = -Infinity;
+
       for (const cert of rotations) {
-        if (cert.schema !== 'ghostip.key-rotation.v1') {
+        if (!cert || cert.schema !== 'ghostip.key-rotation.v1') {
           return { valid: false, error: 'Invalid key rotation certificate schema.', rotationCount: rotations.length };
+        }
+        if (
+          !LOWER_HEX64_RE.test(cert.oldPublicKeyHex) ||
+          !LOWER_HEX64_RE.test(cert.newPublicKeyHex) ||
+          !LOWER_HEX128_RE.test(cert.signatureByOldKeyHex)
+        ) {
+          return { valid: false, error: 'Malformed cryptographic hex in key rotation certificate.', rotationCount: rotations.length };
         }
         if (cert.oldPublicKeyHex !== expectedPub) {
           return { valid: false, error: 'Broken key rotation chain (oldPublicKeyHex continuity mismatch).', rotationCount: rotations.length };
+        }
+        if (cert.oldPublicKeyHex === cert.newPublicKeyHex || seenKeys.has(cert.newPublicKeyHex)) {
+          return { valid: false, error: 'Cyclic or self-referential key rotation detected.', rotationCount: rotations.length };
+        }
+        const currTime = Date.parse(cert.rotatedAtIso);
+        if (Number.isNaN(currTime) || currTime < prevTime) {
+          return { valid: false, error: 'Invalid or non-monotonic rotation timestamp.', rotationCount: rotations.length };
         }
         const unsignedCert = {
           schema: cert.schema,
@@ -260,6 +341,8 @@ export function verifySignedProfile(signed: SignedCreatorProfile): ProfileVerifi
         if (!okCert) {
           return { valid: false, error: 'Forged or invalid key rotation signature.', rotationCount: rotations.length };
         }
+        seenKeys.add(cert.newPublicKeyHex);
+        prevTime = currTime;
         expectedPub = cert.newPublicKeyHex;
       }
       if (expectedPub !== signed.publicKeyHex) {
@@ -287,6 +370,7 @@ const MAX_HASH_PAYLOAD_LEN = 4096;
 
 export function encodeProfileToHash(input: Record<string, unknown>): string {
   // Always strip any private key / secret fields before encoding to a shareable URL fragment.
+  assertNoPrototypePollution(input);
   const isSigned = input.schema === 'ghostip.signed-profile.v1';
   let payload: unknown;
   if (isSigned) {
@@ -316,12 +400,17 @@ export function decodeProfileFromHash(rawHash: string): CreatorProfile | SignedC
   if (!cleaned || cleaned.length > MAX_HASH_PAYLOAD_LEN) {
     throw new Error('Invalid or oversized profile URL fragment.');
   }
-  const parsed = JSON.parse(utf8.encode(base64urlnopad.decode(cleaned))) as Record<string, unknown>;
-  if (parsed.schema === 'ghostip.signed-profile.v1') {
-    const signed = parsed as unknown as SignedCreatorProfile;
+  const parsed = JSON.parse(utf8.encode(base64urlnopad.decode(cleaned))) as unknown;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Profile URL fragment must decode to a JSON object.');
+  }
+  assertNoPrototypePollution(parsed);
+  const rec = parsed as Record<string, unknown>;
+  if (rec.schema === 'ghostip.signed-profile.v1') {
+    const signed = rec as unknown as SignedCreatorProfile;
     const check = verifySignedProfile(signed);
     if (!check.valid) throw new Error(`Tampered signed profile in URL hash: ${check.error}`);
     return signed;
   }
-  return sanitizePublicProfile(parsed);
+  return sanitizePublicProfile(rec);
 }

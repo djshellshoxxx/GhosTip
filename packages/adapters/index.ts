@@ -1,16 +1,30 @@
-import { getNetwork, getSupportedPair } from '../registry/index.ts';
+import { NETWORKS, SUPPORTED_PAIRS, getNetwork, getSupportedPair } from '../registry/index.ts';
 import type { AssetId, ReceivingTarget, ValidationResult } from '../registry/index.ts';
+import { formatAtomicToDecimal, parseDecimalToAtomic, type DonationIntent } from '../core/index.ts';
 import { utxoAdapter } from './utxo/index.ts';
 import { evmAdapter, encodeErc20TransferCalldata, executeEip1193Payment } from './evm/index.ts';
 import { xmrAdapter } from './xmr/index.ts';
-import { solanaAdapter } from './solana/index.ts';
+import { solanaAdapter, executeSolanaWalletPayment } from './solana/index.ts';
 import { xrplAdapter } from './xrpl/index.ts';
-import { tronAdapter } from './tron/index.ts';
+import { tronAdapter, executeTronLinkPayment } from './tron/index.ts';
 import type { ChainAdapter, CreateRequestParams, PaymentRequest, WalletCapabilities } from './shared.ts';
 
 export * from './shared.ts';
-export { utxoAdapter, evmAdapter, xmrAdapter, solanaAdapter, xrplAdapter, tronAdapter, encodeErc20TransferCalldata, executeEip1193Payment };
+export {
+  utxoAdapter,
+  evmAdapter,
+  xmrAdapter,
+  solanaAdapter,
+  xrplAdapter,
+  tronAdapter,
+  encodeErc20TransferCalldata,
+  executeEip1193Payment,
+  executeSolanaWalletPayment,
+  executeTronLinkPayment,
+};
 export type { Eip1193Provider } from './evm/index.ts';
+export type { SolanaWalletProvider } from './solana/index.ts';
+export type { TronLinkProvider } from './tron/index.ts';
 
 const ADAPTER_BY_FAMILY: Readonly<Record<string, ChainAdapter>> = Object.freeze({
   utxo: utxoAdapter,
@@ -70,6 +84,293 @@ export function createPaymentRequest(params: CreateRequestParams): PaymentReques
     throw new Error(`Asset ${params.assetId} is not allowlisted on network ${params.networkId}.`);
   }
   return getAdapter(params.assetId, params.networkId).createPaymentRequest(params);
+}
+
+export function createMaintainerPaymentRequest(intent: DonationIntent): PaymentRequest | null {
+  if (
+    !intent?.maintainerSupport?.available ||
+    !intent.maintainerSupport.authorized ||
+    !intent.maintainerSupport.recipient
+  ) {
+    return null;
+  }
+  const amountAtomic = BigInt(intent.maintainerSupport.amountAtomic);
+  if (amountAtomic <= 0n) return null;
+
+  const req = createPaymentRequest({
+    assetId: intent.assetId,
+    networkId: intent.networkId,
+    target: intent.maintainerSupport.recipient,
+    amountAtomic,
+    label: 'GhosTip Maintainer Support',
+    message: `Optional 0.0055 ${intent.assetId} maintainer contribution (additional to creator intent ${intent.intentId})`,
+  });
+
+  const note = intent.maintainerSupport.atomicWithCreator
+    ? 'UTXO wallets may batch creator and maintainer outputs in a single transaction, or execute separately.'
+    : 'Separate non-atomic wallet transaction on top of the creator donation; declining or failing never blocks the creator transfer.';
+  return {
+    ...req,
+    warnings: [...req.warnings, note],
+  };
+}
+
+export interface ParsedPaymentUri {
+  valid: boolean;
+  scheme?: string;
+  assetId?: AssetId;
+  networkId?: string;
+  recipient?: string;
+  contractOrMint?: string;
+  amountDecimal?: string;
+  amountAtomic?: string;
+  label?: string;
+  message?: string;
+  memo?: string;
+  error?: string;
+}
+
+function parseStrictQueryParams(rawQuery: string): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!rawQuery) return map;
+  for (const part of rawQuery.split('&')) {
+    if (!part) throw new Error('Malformed empty query parameter in payment URI.');
+    const eq = part.indexOf('=');
+    const rawKey = eq >= 0 ? part.slice(0, eq) : part;
+    const rawVal = eq >= 0 ? part.slice(eq + 1) : '';
+    const key = decodeURIComponent(rawKey).trim();
+    const val = decodeURIComponent(rawVal);
+    if (!key) throw new Error('Empty query parameter key in payment URI.');
+    if (map.has(key)) throw new Error(`Duplicate query parameter "${key}" in payment URI.`);
+    if (/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(key + val)) {
+      throw new Error('Payment URI contains disallowed control or BiDi spoofing characters.');
+    }
+    map.set(key, val);
+  }
+  return map;
+}
+
+export function parsePaymentUri(rawUri: string): ParsedPaymentUri {
+  const raw = String(rawUri ?? '').trim();
+  if (!raw) return { valid: false, error: 'Payment URI is empty.' };
+  if (/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(raw)) {
+    return { valid: false, error: 'Payment URI contains disallowed control or BiDi characters.' };
+  }
+  const colon = raw.indexOf(':');
+  if (colon <= 0) return { valid: false, error: 'Payment URI missing scheme.' };
+  const scheme = raw.slice(0, colon).toLowerCase();
+  if (!['bitcoin', 'dogecoin', 'ethereum', 'monero', 'solana'].includes(scheme)) {
+    return { valid: false, error: `Unsupported or prohibited payment URI scheme "${scheme}".` };
+  }
+
+  const rest = raw.slice(colon + 1);
+  if (rest.startsWith('//')) {
+    return { valid: false, error: 'Authority slashes (//) are not valid in crypto payment URIs.' };
+  }
+  const qIdx = rest.indexOf('?');
+  const body = qIdx >= 0 ? rest.slice(0, qIdx) : rest;
+  const queryStr = qIdx >= 0 ? rest.slice(qIdx + 1) : '';
+
+  let params: Map<string, string>;
+  try {
+    params = parseStrictQueryParams(queryStr);
+  } catch (err) {
+    return { valid: false, error: err instanceof Error ? err.message : 'Invalid payment URI query.' };
+  }
+
+  try {
+    if (scheme === 'bitcoin' || scheme === 'dogecoin') {
+      const assetId: AssetId = scheme === 'bitcoin' ? 'BTC' : 'DOGE';
+      const mainNet = scheme === 'bitcoin' ? 'bip122:000000000019d6689c085ae165831e93' : 'bip122:1a91e3dace36e2be3bf030a65679fe82';
+      const testNet = scheme === 'bitcoin' ? 'bip122:000000000933ea01ad0ee984209779ba' : 'bip122:bb0a78264637406b6360aad926284d54';
+      let networkId = mainNet;
+      let check = validateDestination(assetId, mainNet, { address: body });
+      if (!check.valid) {
+        const testCheck = validateDestination(assetId, testNet, { address: body });
+        if (testCheck.valid) {
+          check = testCheck;
+          networkId = testNet;
+        }
+      }
+      if (!check.valid || !check.normalizedAddress) {
+        return { valid: false, scheme, error: check.error ?? 'Invalid UTXO address in URI.' };
+      }
+      const amtStr = params.get('amount');
+      let amountAtomic: string | undefined;
+      if (amtStr !== undefined) {
+        amountAtomic = parseDecimalToAtomic(amtStr, 8).toString();
+      }
+      return {
+        valid: true,
+        scheme,
+        assetId,
+        networkId,
+        recipient: check.normalizedAddress,
+        amountDecimal: amtStr,
+        amountAtomic,
+        label: params.get('label'),
+        message: params.get('message'),
+      };
+    }
+
+    if (scheme === 'monero') {
+      const mainNet = 'monero:mainnet';
+      const stageNet = 'monero:stagenet';
+      let networkId = mainNet;
+      let check = validateDestination('XMR', mainNet, { address: body });
+      if (!check.valid) {
+        const stageCheck = validateDestination('XMR', stageNet, { address: body });
+        if (stageCheck.valid) {
+          check = stageCheck;
+          networkId = stageNet;
+        }
+      }
+      if (!check.valid || !check.normalizedAddress) {
+        return { valid: false, scheme, error: check.error ?? 'Invalid Monero address in URI.' };
+      }
+      const amtStr = params.get('tx_amount');
+      const amountAtomic = amtStr !== undefined ? parseDecimalToAtomic(amtStr, 12).toString() : undefined;
+      return {
+        valid: true,
+        scheme,
+        assetId: 'XMR',
+        networkId,
+        recipient: check.normalizedAddress,
+        amountDecimal: amtStr,
+        amountAtomic,
+        label: params.get('recipient_name'),
+        message: params.get('tx_description'),
+      };
+    }
+
+    if (scheme === 'solana') {
+      const splMint = params.get('spl-token');
+      const mainnetId = 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp';
+      let assetId: AssetId = 'SOL';
+      let decimals = 9;
+      if (splMint !== undefined) {
+        const pair = SUPPORTED_PAIRS.find(
+          (p) => p.networkId === mainnetId && p.namespace === 'spl' && p.contractOrMint === splMint
+        );
+        if (!pair) {
+          return { valid: false, scheme, error: `Unallowlisted SPL token mint "${splMint}" in Solana Pay URI.` };
+        }
+        assetId = pair.assetId;
+        decimals = pair.decimals;
+      }
+      const check = validateDestination(assetId, mainnetId, { address: body, memo: params.get('memo') });
+      if (!check.valid || !check.normalizedAddress) {
+        return { valid: false, scheme, error: check.error ?? 'Invalid Solana address in URI.' };
+      }
+      const amtStr = params.get('amount');
+      const amountAtomic = amtStr !== undefined ? parseDecimalToAtomic(amtStr, decimals).toString() : undefined;
+      return {
+        valid: true,
+        scheme,
+        assetId,
+        networkId: mainnetId,
+        recipient: check.normalizedAddress,
+        contractOrMint: splMint,
+        amountDecimal: amtStr,
+        amountAtomic,
+        label: params.get('label'),
+        message: params.get('message'),
+        memo: params.get('memo'),
+      };
+    }
+
+    // EIP-681 ethereum:
+    const trimmed = body.startsWith('pay-') ? body.slice(4) : body;
+    const slashIdx = trimmed.indexOf('/');
+    const targetAndChain = slashIdx >= 0 ? trimmed.slice(0, slashIdx) : trimmed;
+    const fnName = slashIdx >= 0 ? trimmed.slice(slashIdx + 1) : '';
+    if (fnName && fnName !== 'transfer') {
+      return {
+        valid: false,
+        scheme,
+        error: `Security policy violation: EIP-681 function "/${fnName}" is prohibited (only native or /transfer allowed).`,
+      };
+    }
+    if (params.has('data')) {
+      return { valid: false, scheme, error: 'Arbitrary EVM calldata query parameter is prohibited in EIP-681 URI.' };
+    }
+    const atIdx = targetAndChain.indexOf('@');
+    const targetAddr = atIdx >= 0 ? targetAndChain.slice(0, atIdx) : targetAndChain;
+    const chainStr = atIdx >= 0 ? targetAndChain.slice(atIdx + 1) : '1';
+    if (!/^[1-9]\d*$/.test(chainStr)) {
+      return { valid: false, scheme, error: `Invalid EVM chainId "${chainStr}" in EIP-681 URI.` };
+    }
+    const chainId = Number(chainStr);
+    const evmNet = Object.values(NETWORKS).find((n) => n.family === 'evm' && n.chainId === chainId);
+    if (!evmNet) {
+      return { valid: false, scheme, error: `Unsupported EVM chainId ${chainId} in EIP-681 URI.` };
+    }
+
+    if (fnName === 'transfer') {
+      const pair = SUPPORTED_PAIRS.find(
+        (p) =>
+          p.networkId === evmNet.id &&
+          p.namespace === 'erc20' &&
+          p.contractOrMint?.toLowerCase() === targetAddr.toLowerCase()
+      );
+      if (!pair) {
+        return { valid: false, scheme, error: `Unallowlisted ERC-20 contract "${targetAddr}" on ${evmNet.name}.` };
+      }
+      const recipRaw = params.get('address') ?? '';
+      const check = validateDestination(pair.assetId, evmNet.id, { address: recipRaw });
+      if (!check.valid || !check.normalizedAddress) {
+        return { valid: false, scheme, error: check.error ?? 'Invalid ERC-20 recipient in EIP-681 URI.' };
+      }
+      const uintStr = params.get('uint256');
+      let amountAtomic: string | undefined;
+      let amountDecimal: string | undefined;
+      if (uintStr !== undefined) {
+        if (!/^[1-9]\d*$/.test(uintStr)) {
+          return { valid: false, scheme, error: 'Invalid positive uint256 amount in EIP-681 URI.' };
+        }
+        amountAtomic = uintStr;
+        amountDecimal = formatAtomicToDecimal(BigInt(uintStr), pair.decimals);
+      }
+      return {
+        valid: true,
+        scheme,
+        assetId: pair.assetId,
+        networkId: evmNet.id,
+        recipient: check.normalizedAddress,
+        contractOrMint: pair.contractOrMint,
+        amountAtomic,
+        amountDecimal,
+      };
+    }
+
+    // Native EVM transfer
+    const pair = getSupportedPair(evmNet.nativeAsset, evmNet.id)!;
+    const check = validateDestination(pair.assetId, evmNet.id, { address: targetAddr });
+    if (!check.valid || !check.normalizedAddress) {
+      return { valid: false, scheme, error: check.error ?? 'Invalid EVM recipient address in EIP-681 URI.' };
+    }
+    const valStr = params.get('value');
+    let amountAtomic: string | undefined;
+    let amountDecimal: string | undefined;
+    if (valStr !== undefined) {
+      if (!/^[1-9]\d*$/.test(valStr)) {
+        return { valid: false, scheme, error: 'Invalid positive wei value in EIP-681 URI.' };
+      }
+      amountAtomic = valStr;
+      amountDecimal = formatAtomicToDecimal(BigInt(valStr), pair.decimals);
+    }
+    return {
+      valid: true,
+      scheme,
+      assetId: pair.assetId,
+      networkId: evmNet.id,
+      recipient: check.normalizedAddress,
+      amountAtomic,
+      amountDecimal,
+    };
+  } catch (err) {
+    return { valid: false, scheme, error: err instanceof Error ? err.message : 'Failed to parse payment URI.' };
+  }
 }
 
 export function detectWalletCapabilities(

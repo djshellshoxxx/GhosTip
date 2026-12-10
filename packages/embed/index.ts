@@ -5,7 +5,13 @@ import { getAsset, getNetwork, getSupportedPair } from '../registry/index.ts';
 import type { AssetId, ReceivingTarget } from '../registry/index.ts';
 import { parseDecimalToAtomic } from '../core/index.ts';
 import { createPaymentRequest, validateDestination } from '../adapters/index.ts';
-import { encodeProfileToHash } from '../profile/index.ts';
+import {
+  encodeProfileToHash,
+  verifySignedProfile,
+  type CreatorTarget,
+  type SignedCreatorProfile,
+} from '../profile/index.ts';
+import { isValidI2pHost, isValidTorV3OnionHost } from '../privacy/index.ts';
 
 export interface EmbedGeneratorInput {
   creatorName: string;
@@ -20,6 +26,9 @@ export interface EmbedGeneratorInput {
   hostedOrigin?: string;
   includeQr?: boolean;
   minimalButtonLabel?: string;
+  signedProfile?: SignedCreatorProfile;
+  extraTargets?: CreatorTarget[];
+  updatedAtIso?: string;
 }
 
 export interface GeneratedEmbeds {
@@ -57,6 +66,14 @@ export function escapeHtml(raw: string): string {
   });
 }
 
+export function escapeMarkdown(raw: string): string {
+  return String(raw ?? '')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '')
+    .replace(/[\\[\]()<>_*`#!]/g, (ch) => '\\' + ch)
+    .trim();
+}
+
 export function sanitizeHexColor(raw: string | undefined, fallback = '#88ebbf'): string {
   const s = String(raw ?? '').trim();
   return /^#[0-9a-fA-F]{6}$/.test(s) ? s : fallback;
@@ -72,15 +89,33 @@ export function sanitizeHostedOrigin(raw: string | undefined): string {
   } catch {
     throw new Error(`Invalid hostedOrigin URL: "${raw}".`);
   }
+  if (parsed.username || parsed.password) {
+    throw new Error('Credentials embedded in hostedOrigin URL are prohibited.');
+  }
   const proto = parsed.protocol.toLowerCase();
   const host = parsed.hostname.toLowerCase();
-  const isOnionOrI2p = host.endsWith('.onion') || host.endsWith('.i2p');
   const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
-  if (proto === 'https:' || (proto === 'http:' && (isLocal || isOnionOrI2p))) {
+  if (host.endsWith('.onion')) {
+    if (!isValidTorV3OnionHost(host)) {
+      throw new Error('Invalid Tor v3 .onion hostname in hostedOrigin.');
+    }
+    if (proto === 'http:' || proto === 'https:') {
+      return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+    }
+  }
+  if (host.endsWith('.i2p')) {
+    if (!isValidI2pHost(host)) {
+      throw new Error('Invalid I2P .i2p hostname in hostedOrigin.');
+    }
+    if (proto === 'http:' || proto === 'https:') {
+      return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+    }
+  }
+  if (proto === 'https:' || (proto === 'http:' && isLocal)) {
     return parsed.origin + parsed.pathname.replace(/\/+$/, '');
   }
   throw new Error(
-    `Unsafe hostedOrigin protocol "${proto}". Only https://, localhost, .onion, or .i2p origins are permitted.`
+    `Unsafe hostedOrigin protocol "${proto}". Only https://, localhost, valid Tor v3 .onion, or .i2p origins are permitted.`
   );
 }
 
@@ -91,6 +126,31 @@ export function generateQrSvg(payload: string, ariaLabel = 'Cryptocurrency payme
   return rawSvg.replace(
     /^<svg\s+/,
     `<svg role="img" aria-label="${safeLabel}" style="display:block;width:100%;max-width:184px;height:auto;border-radius:8px" `
+  );
+}
+
+export function generateSignedBadgeSvg(input: {
+  creatorName: string;
+  assetId: AssetId;
+  networkName: string;
+  verifiedSigned: boolean;
+  accentColor?: string;
+}): string {
+  const name = escapeHtml(String(input.creatorName ?? 'Creator').trim().slice(0, 36));
+  const asset = escapeHtml(input.assetId);
+  const network = escapeHtml(String(input.networkName ?? '').trim().slice(0, 28));
+  const accent = sanitizeHexColor(input.accentColor, '#88ebbf');
+  const statusLabel = input.verifiedSigned ? 'ED25519 SIGNED CREATOR' : 'CRYPTO SUPPORT TARGET';
+  const aria = escapeHtml(`${name} — ${asset} on ${network} (${statusLabel})`);
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" width="380" height="72" viewBox="0 0 380 72" role="img" aria-label="${aria}">` +
+    `<rect x="1" y="1" width="378" height="70" rx="12" fill="#0d1c22" stroke="${accent}" stroke-width="2"/>` +
+    `<rect x="14" y="16" width="40" height="40" rx="10" fill="${accent}"/>` +
+    `<text x="34" y="43" text-anchor="middle" font-family="system-ui,sans-serif" font-size="22" font-weight="900" fill="#071b16">G</text>` +
+    `<text x="68" y="29" font-family="system-ui,sans-serif" font-size="14" font-weight="700" fill="#e8f2f3">${name}</text>` +
+    `<text x="68" y="47" font-family="system-ui,sans-serif" font-size="11" fill="#a5bec0">${asset} · ${network}</text>` +
+    `<text x="68" y="61" font-family="ui-monospace,monospace" font-size="10" font-weight="700" fill="${accent}">${statusLabel}</text>` +
+    `</svg>`
   );
 }
 
@@ -199,13 +259,15 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
   // Mode 3: WordPress Custom HTML block
   const wordpressBlock = `<!-- wp:html -->\n${styledHtmlCard}\n<!-- /wp:html -->`;
 
-  // Mode 4: Markdown / GitHub README snippet (zero third-party image/tracker beacons)
+  // Mode 4: Markdown / GitHub README snippet (zero third-party image/tracker beacons; Markdown-escaped)
+  const mdName = escapeMarkdown(creatorName);
+  const mdNet = escapeMarkdown(net.name);
   const markdownLines = [
-    `### Support ${creatorName} (${asset.id} on ${net.name})`,
+    `### Support ${mdName} (${asset.id} on ${mdNet})`,
     '',
-    `**[Support ${creatorName} with ${asset.id}](${hostedCheckoutUrl})**`,
+    `**[Support ${mdName} with ${asset.id}](${hostedCheckoutUrl})**`,
     '',
-    `- **Network:** ${net.name} (\`${net.id}\`)`,
+    `- **Network:** ${mdNet} (\`${net.id}\`)`,
     `- **Public Address:** \`${normalizedAddress}\``,
   ];
   if (pair.contractOrMint) {
@@ -223,25 +285,69 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
     styledHtmlCard;
 
   // Mode 6: Hosted iframe widget (remotely loaded from hostedOrigin/widget.html; disclosed clearly)
-  const profileFragment = encodeProfileToHash({
-    schema: 'ghostip.profile.v1',
-    id: 'embed-profile',
-    name: creatorName,
-    bio,
-    targets: [
-      {
-        assetId: asset.id,
-        networkId: net.id,
-        address: normalizedAddress,
-        destinationTag: destinationTag !== undefined ? String(destinationTag) : undefined,
-      },
-    ],
-    preferredAsset: asset.id,
-    presets: input.presets,
-    accentColor,
-    theme: input.theme,
-    updatedAtIso: '2026-12-09T00:00:00Z',
-  });
+  let profilePayloadForHash: Record<string, unknown>;
+  if (input.signedProfile) {
+    const check = verifySignedProfile(input.signedProfile);
+    if (!check.valid) {
+      throw new Error(`Supplied signedProfile failed Ed25519 signature verification: ${check.error}`);
+    }
+    const matchesPrimary = input.signedProfile.profile.targets.some(
+      (t) =>
+        t.assetId === asset.id &&
+        t.networkId === net.id &&
+        t.address === normalizedAddress &&
+        (destinationTag === undefined || t.destinationTag === String(destinationTag))
+    );
+    if (matchesPrimary) {
+      profilePayloadForHash = input.signedProfile as unknown as Record<string, unknown>;
+    } else {
+      throw new Error('Supplied signedProfile does not contain the currently validated receiving address.');
+    }
+  } else {
+    const primaryTarget: CreatorTarget = {
+      assetId: asset.id,
+      networkId: net.id,
+      address: normalizedAddress,
+      destinationTag: destinationTag !== undefined ? String(destinationTag) : undefined,
+      memo: input.target.memo,
+    };
+    const targets: CreatorTarget[] = [primaryTarget];
+    const seen = new Set<string>([`${primaryTarget.assetId}@${primaryTarget.networkId}@${primaryTarget.address}`]);
+    for (const extra of input.extraTargets ?? []) {
+      const ev = validateDestination(extra.assetId, extra.networkId, {
+        address: extra.address,
+        destinationTag: extra.destinationTag,
+        memo: extra.memo,
+      });
+      if (!ev.valid || !ev.normalizedAddress) {
+        throw new Error(`Invalid extra target ${extra.assetId}@${extra.networkId}: ${ev.error}`);
+      }
+      const key = `${extra.assetId}@${extra.networkId}@${ev.normalizedAddress}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      targets.push({
+        assetId: extra.assetId,
+        networkId: extra.networkId,
+        address: ev.normalizedAddress,
+        destinationTag: ev.embeddedDestinationTag !== undefined ? String(ev.embeddedDestinationTag) : extra.destinationTag,
+        memo: extra.memo,
+      });
+    }
+    profilePayloadForHash = {
+      schema: 'ghostip.profile.v1',
+      id: 'embed-profile',
+      name: creatorName,
+      bio,
+      targets,
+      preferredAsset: asset.id,
+      presets: input.presets,
+      accentColor,
+      theme: input.theme,
+      updatedAtIso: input.updatedAtIso ?? '2026-12-09T00:00:00Z',
+    };
+  }
+
+  const profileFragment = encodeProfileToHash(profilePayloadForHash);
   const iframeSrc = `${hostedOrigin}/widget.html#profile=${profileFragment}`;
   const iframeWidget =
     `<!-- Hosted remotely on ${escapeHtml(hostedOrigin)}/widget.html (disclosed: loads widget UI from that origin; use Standalone HTML for 100% self-hosted zero-remote embedding) -->\n` +
@@ -249,15 +355,16 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
     `src="${escapeHtml(iframeSrc)}" ` +
     `referrerpolicy="no-referrer" loading="lazy" ` +
     `sandbox="allow-scripts allow-popups" ` +
-    `style="border:0;width:100%;max-width:440px;height:560px;border-radius:14px"></iframe>`;
+    `style="border:0;width:100%;max-width:440px;height:580px;border-radius:14px"></iframe>`;
 
   // Mode 7: Downloadable single-file self-contained standalone HTML widget
   // Zero external scripts, zero remote fonts, connect-src 'none', SHA-256 hash-pinned minimal copy script!
   const inlineScript =
     `document.getElementById('copy-btn').addEventListener('click',function(){` +
-    `var a=document.getElementById('addr').textContent,s=document.getElementById('copy-status');` +
-    `if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(a).then(function(){s.textContent='Address copied. Verify every character in your wallet.';},function(){s.textContent='Clipboard blocked; select and copy the address manually.';});}` +
-    `else{s.textContent='Select and copy the address manually.';}});`;
+    `var el=document.getElementById('addr'),a=el.textContent,s=document.getElementById('copy-status');` +
+    `var selFail=function(){try{var r=document.createRange();r.selectNodeContents(el);var sel=window.getSelection();sel.removeAllRanges();sel.addRange(r);}catch(e){}s.textContent='Clipboard blocked; address selected for manual Ctrl+C / Cmd+C.';};` +
+    `if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(a).then(function(){s.textContent='Address copied. Verify every character in your wallet.';},selFail);}` +
+    `else{selFail();}});`;
   const scriptHashB64 = base64.encode(sha256(utf8.decode(inlineScript)));
   const standaloneCsp =
     `default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; ` +
@@ -308,7 +415,9 @@ h1{font-size:22px;margin:0 0 6px}
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'">
+<link rel="icon" href="data:,">
 <title>Printable Crypto Support Poster — ${safeName}</title>
 <style>
 body{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:32px;color:#111;background:#fff;text-align:center}

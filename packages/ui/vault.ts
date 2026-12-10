@@ -1,0 +1,313 @@
+import { base64 } from '@scure/base';
+
+export interface EncryptedDashboardBlob {
+  schema: 'ghostip.encrypted-dashboard.v1';
+  cipher: 'AES-256-GCM';
+  kdf: 'PBKDF2-SHA256';
+  iterations: number;
+  saltB64: string;
+  ivB64: string;
+  ciphertextB64: string;
+}
+
+export interface VaultRecordEnvelope {
+  schema: 'ghostip.vault-record.v1';
+  revision: number;
+  updatedAtIso: string;
+  blob: EncryptedDashboardBlob;
+}
+
+export interface VaultStorageAdapter {
+  getItem(key: string): Promise<string | null>;
+  setItem(key: string, value: string): Promise<void>;
+  removeItem(key: string): Promise<void>;
+  compareAndSet?(key: string, expectedRaw: string | null, nextRaw: string): Promise<boolean>;
+}
+
+export class VaultConflictError extends Error {
+  readonly expectedRevision: number;
+  readonly actualRevision: number;
+
+  constructor(expectedRevision: number, actualRevision: number) {
+    super(
+      `Encrypted vault revision conflict: expected revision ${expectedRevision}, found ${actualRevision}. Reload vault before saving.`
+    );
+    this.name = 'VaultConflictError';
+    this.expectedRevision = expectedRevision;
+    this.actualRevision = actualRevision;
+  }
+}
+
+const DASHBOARD_KDF_ITERATIONS = 310_000;
+const MIN_KDF_ITERATIONS = 100_000;
+const MAX_KDF_ITERATIONS = 2_000_000;
+
+async function deriveDashboardKey(passphrase: string, salt: Uint8Array, iterations: number): Promise<CryptoKey> {
+  const baseKey = await globalThis.crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(passphrase),
+    'PBKDF2',
+    false,
+    ['deriveKey']
+  );
+  return globalThis.crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt: salt as BufferSource, iterations, hash: 'SHA-256' },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+}
+
+export async function encryptDashboardState<T>(state: T, passphrase: string): Promise<EncryptedDashboardBlob> {
+  if (typeof passphrase !== 'string' || passphrase.length < 8) {
+    throw new Error('Passphrase must be at least 8 characters.');
+  }
+  const salt = new Uint8Array(16);
+  const iv = new Uint8Array(12);
+  globalThis.crypto.getRandomValues(salt);
+  globalThis.crypto.getRandomValues(iv);
+  const key = await deriveDashboardKey(passphrase, salt, DASHBOARD_KDF_ITERATIONS);
+  const pt = new TextEncoder().encode(JSON.stringify(state));
+  const ct = await globalThis.crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, pt);
+  return {
+    schema: 'ghostip.encrypted-dashboard.v1',
+    cipher: 'AES-256-GCM',
+    kdf: 'PBKDF2-SHA256',
+    iterations: DASHBOARD_KDF_ITERATIONS,
+    saltB64: base64.encode(salt),
+    ivB64: base64.encode(iv),
+    ciphertextB64: base64.encode(new Uint8Array(ct)),
+  };
+}
+
+export async function decryptDashboardState<T = unknown>(
+  blob: EncryptedDashboardBlob,
+  passphrase: string
+): Promise<T> {
+  if (!blob || typeof blob !== 'object' || blob.schema !== 'ghostip.encrypted-dashboard.v1' || blob.cipher !== 'AES-256-GCM') {
+    throw new Error('Unsupported encrypted dashboard backup format.');
+  }
+  if (blob.kdf !== 'PBKDF2-SHA256') {
+    throw new Error('Unsupported KDF in encrypted dashboard backup.');
+  }
+  if (!Number.isInteger(blob.iterations) || blob.iterations < MIN_KDF_ITERATIONS || blob.iterations > MAX_KDF_ITERATIONS) {
+    throw new Error('Refusing out-of-bounds KDF iteration count (expected 100,000 to 2,000,000).');
+  }
+  const salt = base64.decode(blob.saltB64);
+  const iv = base64.decode(blob.ivB64);
+  const ct = base64.decode(blob.ciphertextB64);
+  if (salt.length !== 16 || iv.length !== 12 || ct.length < 16) {
+    throw new Error('Malformed AES-GCM salt, IV, or ciphertext length.');
+  }
+  const key = await deriveDashboardKey(passphrase, salt, blob.iterations);
+  const pt = await globalThis.crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: iv as BufferSource },
+    key,
+    ct as BufferSource
+  );
+  return JSON.parse(new TextDecoder().decode(pt), (k, v) =>
+    k === '__proto__' || k === 'constructor' || k === 'prototype' ? undefined : v
+  ) as T;
+}
+
+export function createMemoryVaultStorage(sharedMap: Map<string, string> = new Map()): VaultStorageAdapter {
+  return {
+    async getItem(key: string): Promise<string | null> {
+      return sharedMap.get(key) ?? null;
+    },
+    async setItem(key: string, value: string): Promise<void> {
+      sharedMap.set(key, value);
+    },
+    async removeItem(key: string): Promise<void> {
+      sharedMap.delete(key);
+    },
+    async compareAndSet(key: string, expectedRaw: string | null, nextRaw: string): Promise<boolean> {
+      const current = sharedMap.get(key) ?? null;
+      if (current !== expectedRaw) return false;
+      sharedMap.set(key, nextRaw);
+      return true;
+    },
+  };
+}
+
+export function createIndexedDbVaultStorage(
+  dbName = 'ghostip-encrypted-vault-v1',
+  storeName = 'vault'
+): VaultStorageAdapter {
+  const openDb = (): Promise<IDBDatabase> => {
+    if (typeof indexedDB === 'undefined') {
+      return Promise.reject(new Error('IndexedDB is unavailable in this environment.'));
+    }
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open(dbName, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(storeName)) {
+          db.createObjectStore(storeName);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error ?? new Error('Failed to open IndexedDB vault.'));
+    });
+  };
+
+  return {
+    async getItem(key: string): Promise<string | null> {
+      const db = await openDb();
+      try {
+        return await new Promise<string | null>((resolve, reject) => {
+          const tx = db.transaction(storeName, 'readonly');
+          const store = tx.objectStore(storeName);
+          const req = store.get(key);
+          req.onsuccess = () => resolve(typeof req.result === 'string' ? req.result : null);
+          req.onerror = () => reject(req.error ?? new Error('IndexedDB read failed.'));
+        });
+      } finally {
+        db.close();
+      }
+    },
+    async setItem(key: string, value: string): Promise<void> {
+      const db = await openDb();
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const tx = db.transaction(storeName, 'readwrite');
+          const store = tx.objectStore(storeName);
+          store.put(value, key);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error ?? new Error('IndexedDB write failed.'));
+          tx.onabort = () => reject(tx.error ?? new Error('IndexedDB write aborted.'));
+        });
+      } finally {
+        db.close();
+      }
+    },
+    async removeItem(key: string): Promise<void> {
+      const db = await openDb();
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const tx = db.transaction(storeName, 'readwrite');
+          tx.objectStore(storeName).delete(key);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error ?? new Error('IndexedDB delete failed.'));
+        });
+      } finally {
+        db.close();
+      }
+    },
+    async compareAndSet(key: string, expectedRaw: string | null, nextRaw: string): Promise<boolean> {
+      const db = await openDb();
+      try {
+        return await new Promise<boolean>((resolve, reject) => {
+          const tx = db.transaction(storeName, 'readwrite');
+          const store = tx.objectStore(storeName);
+          const getReq = store.get(key);
+          let swapped = false;
+          getReq.onsuccess = () => {
+            const current = typeof getReq.result === 'string' ? getReq.result : null;
+            if (current === expectedRaw) {
+              swapped = true;
+              store.put(nextRaw, key);
+            }
+          };
+          tx.oncomplete = () => resolve(swapped);
+          tx.onerror = () => reject(tx.error ?? new Error('IndexedDB compareAndSet failed.'));
+          tx.onabort = () => reject(tx.error ?? new Error('IndexedDB compareAndSet aborted.'));
+        });
+      } finally {
+        db.close();
+      }
+    },
+  };
+}
+
+function parseVaultEnvelope(raw: string | null): VaultRecordEnvelope | null {
+  if (raw === null) return null;
+  const parsed = JSON.parse(raw, (k, v) =>
+    k === '__proto__' || k === 'constructor' || k === 'prototype' ? undefined : v
+  ) as VaultRecordEnvelope;
+  if (
+    !parsed ||
+    parsed.schema !== 'ghostip.vault-record.v1' ||
+    !Number.isInteger(parsed.revision) ||
+    parsed.revision < 1 ||
+    !parsed.blob
+  ) {
+    throw new Error('Corrupt encrypted vault record envelope.');
+  }
+  return parsed;
+}
+
+export class EncryptedLocalVault<T = unknown> {
+  private readonly storage: VaultStorageAdapter;
+  private readonly storageKey: string;
+
+  constructor(storage: VaultStorageAdapter, storageKey = 'ghostip.dashboard.vault.v1') {
+    this.storage = storage;
+    this.storageKey = storageKey;
+  }
+
+  async peekRevision(): Promise<number> {
+    const raw = await this.storage.getItem(this.storageKey);
+    const env = parseVaultEnvelope(raw);
+    return env ? env.revision : 0;
+  }
+
+  async save(
+    payload: T,
+    passphrase: string,
+    expectedRevision?: number
+  ): Promise<{ revision: number; updatedAtIso: string; blob: EncryptedDashboardBlob }> {
+    const beforeRaw = await this.storage.getItem(this.storageKey);
+    const beforeEnv = parseVaultEnvelope(beforeRaw);
+    const currentRevision = beforeEnv ? beforeEnv.revision : 0;
+
+    if (expectedRevision !== undefined && expectedRevision !== currentRevision) {
+      throw new VaultConflictError(expectedRevision, currentRevision);
+    }
+
+    const blob = await encryptDashboardState(payload, passphrase);
+    const nextRevision = currentRevision + 1;
+    const updatedAtIso = new Date().toISOString();
+    const nextEnv: VaultRecordEnvelope = {
+      schema: 'ghostip.vault-record.v1',
+      revision: nextRevision,
+      updatedAtIso,
+      blob,
+    };
+    const nextRaw = JSON.stringify(nextEnv);
+
+    if (this.storage.compareAndSet) {
+      const ok = await this.storage.compareAndSet(this.storageKey, beforeRaw, nextRaw);
+      if (!ok) {
+        const latestEnv = parseVaultEnvelope(await this.storage.getItem(this.storageKey));
+        throw new VaultConflictError(expectedRevision ?? currentRevision, latestEnv ? latestEnv.revision : 0);
+      }
+    } else {
+      const checkRaw = await this.storage.getItem(this.storageKey);
+      if (checkRaw !== beforeRaw) {
+        const latestEnv = parseVaultEnvelope(checkRaw);
+        throw new VaultConflictError(expectedRevision ?? currentRevision, latestEnv ? latestEnv.revision : 0);
+      }
+      await this.storage.setItem(this.storageKey, nextRaw);
+    }
+
+    return { revision: nextRevision, updatedAtIso, blob };
+  }
+
+  async load(passphrase: string): Promise<{ data: T; revision: number; updatedAtIso: string } | null> {
+    const raw = await this.storage.getItem(this.storageKey);
+    const env = parseVaultEnvelope(raw);
+    if (!env) return null;
+    const data = await decryptDashboardState<T>(env.blob, passphrase);
+    return {
+      data,
+      revision: env.revision,
+      updatedAtIso: env.updatedAtIso,
+    };
+  }
+
+  async clear(): Promise<void> {
+    await this.storage.removeItem(this.storageKey);
+  }
+}
