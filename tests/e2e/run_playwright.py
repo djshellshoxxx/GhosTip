@@ -5,6 +5,7 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
+from urllib.parse import urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -36,11 +37,36 @@ def start_server(handler_cls):
     return httpd, port
 
 
+def block_unexpected(context, allowed_origins, unexpected):
+
+    def guard(route):
+        url = urlsplit(route.request.url)
+        if url.scheme in {"http", "https", "ws", "wss"}:
+            if (url.scheme, url.netloc) not in allowed_origins:
+                unexpected.append(f"{url.scheme}://{url.netloc}")
+                route.abort()
+                return
+        route.continue_()
+
+    def reject_socket(socket):
+        url = urlsplit(socket.url)
+        unexpected.append(f"{url.scheme}://{url.netloc}")
+        socket.close()
+
+    context.route("**/*", guard)
+    context.route_web_socket("**/*", reject_socket)
+
+
 def run_suite_for_browser(p, browser_name: str, app_port: int, host_dir: Path, host_port: int):
     launcher = getattr(p, browser_name)
     browser = launcher.launch(headless=True)
     try:
-        context = browser.new_context(viewport={"width": 1280, "height": 800}, accept_downloads=True)
+        allowed_origins = {("http", f"127.0.0.1:{port}") for port in (app_port, host_port)}
+        external_requests = []
+        context = browser.new_context(
+            viewport={"width": 1280, "height": 800}, accept_downloads=True, service_workers="block"
+        )
+        block_unexpected(context, allowed_origins, external_requests)
         # Inject an offline EIP-1193 wallet mock cleanly for non-custodial checkout verification
         context.add_init_script(
             """
@@ -56,18 +82,9 @@ def run_suite_for_browser(p, browser_name: str, app_port: int, host_dir: Path, h
             """
         )
         page = context.new_page()
-        external_requests = []
         console_errors = []
         page_errors = []
 
-        def on_request(req):
-            url = req.url
-            if url.startswith("data:") or url.startswith("blob:") or url.startswith("about:"):
-                return
-            if not (url.startswith(f"http://127.0.0.1:{app_port}/") or url.startswith(f"http://127.0.0.1:{host_port}/")):
-                external_requests.append(url)
-
-        page.on("request", on_request)
         page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
         page.on("pageerror", lambda err: page_errors.append(str(err)))
 
@@ -310,9 +327,11 @@ def run_suite_for_browser(p, browser_name: str, app_port: int, host_dir: Path, h
 
         # 9. Tablet (768px) and Mobile (320px) responsive layout overflow checks
         for width, height, label in [(768, 1024, "tablet-768px"), (320, 640, "mobile-320px")]:
-            vp_ctx = browser.new_context(viewport={"width": width, "height": height})
+            vp_ctx = browser.new_context(
+                viewport={"width": width, "height": height}, service_workers="block"
+            )
+            block_unexpected(vp_ctx, allowed_origins, external_requests)
             vp_page = vp_ctx.new_page()
-            vp_page.on("request", on_request)
             vp_page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
             vp_page.on("pageerror", lambda err: page_errors.append(str(err)))
             vp_page.goto(f"{base_url}/index.html", wait_until="networkidle")

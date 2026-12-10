@@ -1,0 +1,45 @@
+name: GhosTip browser qualification
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: browser-qualification-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  browsers:
+    name: Chromium, Firefox and WebKit (local fixtures)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Build the exact checkout from the npm lockfile
+        run: |
+          git rev-parse HEAD HEAD^{tree}
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Install locked Playwright dependencies and supported browsers
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/ghostip-browser-venv"
+          "$RUNNER_TEMP/ghostip-browser-venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r tests/e2e/requirements-ci.txt
+          "$RUNNER_TEMP/ghostip-browser-venv/bin/python" -m playwright install --with-deps chromium firefox webkit
+      - name: Verify local mock-wallet browser journeys
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: '"$RUNNER_TEMP/ghostip-browser-venv/bin/python" tests/e2e/run_playwright.py'
+      - name: Verify the offline standalone download at 320px
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: '"$RUNNER_TEMP/ghostip-browser-venv/bin/python" tests/e2e/run_mobile_standalone.py'

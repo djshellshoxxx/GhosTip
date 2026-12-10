@@ -22,7 +22,10 @@ GhosTip is a crypto-only, non-custodial, privacy-first, Tor/I2P-compatible creat
    ```bash
    npm run verify
    python3 tests/e2e/run_playwright.py
+   python3 tests/e2e/run_mobile_standalone.py
    ```
+   On GitHub, **GhosTip browser qualification** uses a hash-pinned Python 3.12/Linux x86_64 environment (`tests/e2e/requirements-ci.txt`). It runs all three engines with local fixtures and verifies opening the 320px Studio download as an offline file. It has no publication permissions. This is viewport simulation, not physical mobile, live wallet, Tor Browser, or I2P qualification.
+
 5. Verify reproducible build determinism:
    ```bash
    cp dist/SHA256SUMS /tmp/s1 && npm run build && diff -u /tmp/s1 dist/SHA256SUMS
