@@ -63,9 +63,12 @@ def run_suite_for_browser(p, browser_name: str, app_port: int, host_dir: Path, h
     try:
         allowed_origins = {("http", f"127.0.0.1:{port}") for port in (app_port, host_port)}
         external_requests = []
-        context = browser.new_context(
-            viewport={"width": 1280, "height": 800}, accept_downloads=True, service_workers="block"
-        )
+        # Playwright's service-worker blocker touches Navigator in sandboxed iframe
+        # documents, where the browser intentionally rejects access. Keep the iframe
+        # sandbox, retain the HTTP/WS guards, and verify no service worker registers.
+        context = browser.new_context(viewport={"width": 1280, "height": 800}, accept_downloads=True)
+        service_workers = []
+        context.on("serviceworker", lambda worker: service_workers.append(worker.url))
         block_unexpected(context, allowed_origins, external_requests)
         # Inject an offline EIP-1193 wallet mock cleanly for non-custodial checkout verification
         context.add_init_script(
@@ -327,18 +330,21 @@ def run_suite_for_browser(p, browser_name: str, app_port: int, host_dir: Path, h
 
         # 9. Tablet (768px) and Mobile (320px) responsive layout overflow checks
         for width, height, label in [(768, 1024, "tablet-768px"), (320, 640, "mobile-320px")]:
-            vp_ctx = browser.new_context(
-                viewport={"width": width, "height": height}, service_workers="block"
-            )
+            vp_ctx = browser.new_context(viewport={"width": width, "height": height})
+            vp_ctx.on("serviceworker", lambda worker: service_workers.append(worker.url))
             block_unexpected(vp_ctx, allowed_origins, external_requests)
             vp_page = vp_ctx.new_page()
             vp_page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
             vp_page.on("pageerror", lambda err: page_errors.append(str(err)))
             vp_page.goto(f"{base_url}/index.html", wait_until="networkidle")
+            assert vp_page.evaluate(
+                "async () => !navigator.serviceWorker || !(await navigator.serviceWorker.getRegistrations()).length"
+            ), f"[{browser_name}] Unexpected service worker at {label}"
             overflow = vp_page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
             assert overflow <= 12, f"[{browser_name}] {label} horizontal overflow: {overflow}px"
             vp_ctx.close()
 
+        assert not service_workers, f"[{browser_name}] Unexpected service worker registrations: {service_workers}"
         assert len(external_requests) == 0, f"[{browser_name}] EXTERNAL NETWORK LEAK DETECTED: {external_requests}"
         assert len(page_errors) == 0, f"[{browser_name}] Uncaught page errors: {page_errors}"
         assert len(console_errors) == 0, f"[{browser_name}] Console/CSP errors: {console_errors}"

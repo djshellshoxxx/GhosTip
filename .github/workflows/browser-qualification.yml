@@ -31,6 +31,7 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build
       - name: Install locked Playwright dependencies and supported browsers
+        id: setup_browsers
         run: |
           python3.12 -m venv "$RUNNER_TEMP/ghostip-browser-venv"
           "$RUNNER_TEMP/ghostip-browser-venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r tests/e2e/requirements-ci.txt
@@ -40,6 +41,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE: '1'
         run: '"$RUNNER_TEMP/ghostip-browser-venv/bin/python" tests/e2e/run_playwright.py'
       - name: Verify the offline standalone download at 320px
+        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' }}
         env:
           PYTHONDONTWRITEBYTECODE: '1'
         run: '"$RUNNER_TEMP/ghostip-browser-venv/bin/python" tests/e2e/run_mobile_standalone.py'
