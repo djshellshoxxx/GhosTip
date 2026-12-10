@@ -1,6 +1,6 @@
-# GhosTip — Architecture and Development Specification (2026-12-09)
+# GhosTip — Architecture and Development Specification (Updated 2026-12-10)
 
-Status: PROPOSED; initial repo has nontransactional static prototype.
+Status: IMPLEMENTED & VERIFIED (Static Pre-Audit Complete; Owner Release Gates Isolated — see `docs/SECURITY_AUDIT_REPORT.md`, `docs/BUG_AUDIT_REPORT.md`, `docs/QA_REPORT.md`, and `docs/OWNER_HANDOFF.md`).
 
 ## Charter
 GhosTip provides crypto-only, non-custodial support of creators through donations, memberships, fundraising and private credentials. No fiat, credit cards, bank transfers, Stripe or PayPal. No mandatory accounts or service-operated custody. Support BTC, ETH, XMR, BNB, SOL, XRP, TRX, DOGE; stablecoins USDC, USDT, DAI on verified and explicitly allowlisted networks/contracts. These five extra native assets are initial choices, not a claim of an up-to-the-minute market-cap ranking.
@@ -16,36 +16,31 @@ flowchart TD
  F --> G[(Blockchain)]
  D --> H[Optional privacy-aware RPC/node watcher]
  H --> G
- D --> I[Encrypted local data]
+ D --> I[Encrypted local IndexedDB vault]
  G --> J[Chain-backed receipt verification]
  J --> I
  C --> K[GitHub Pages, own server, onion service, I2P eepsite]
 ```
 
-## Modules and proposed layout
+## Implemented workspace layout
 ```text
-apps/web/                    creator studio, donor UI, desktop/mobile
-packages/core/              typed domain, state machines, strict atomic-unit arithmetic
-packages/profile/           signed portable profiles and key rotation
-packages/embed/             link/button, iframe, downloadable standalone widget
-packages/registry/          verified chain and stablecoin contract allowlists
-packages/adapters/utxo/     Bitcoin and Dogecoin adapter
-packages/adapters/evm/      Ethereum, BNB and ERC20 allowlisted stablecoins
-packages/adapters/xmr/      Monero address/subaddress and wallet integration
-packages/adapters/solana/   SOL and allowlisted SPL stablecoins
-packages/adapters/xrpl/     XRP and destination-tag handling
-packages/adapters/tron/     TRX and allowlisted TRC20 stablecoins
-packages/receipts/          chain evidence, finality and portable donation receipts
-packages/memberships/       tiers, prepay, credentials, optional private access
-packages/campaigns/         fundraising, bounties, matching, escrow policies
-packages/privacy/           Tor/I2P/transport endpoint policies, leakage testing
-packages/zk/                opt-in credential and receipt proof adapters
-packages/ui/                accessible, localized components
-tools/                      static release builder, offline export and recovery
-tests/                      unit, integration, fuzz, stress, E2E, browser qualification
-docs/                       ADRs, threat models, completion and security matrices
+apps/web/                   creator studio, multi-asset signed widget, donor checkout, IndexedDB vault UI
+packages/core/              typed domain, state machines, pure-BigInt atomic & informational FX arithmetic
+packages/profile/           signed portable profiles, key rotation chains, prototype-safe URL hash codec
+packages/embed/             all 7 copy-paste embed modes, offline SVG QR, poster HTML, signed SVG badge
+packages/registry/          CAIP-2 chains, stablecoin allowlists, checksum/curve/BiDi/secret/xpub checks
+packages/adapters/          UTXO (BTC/DOGE), EVM (ETH/BNB/ERC20), XMR, SOL/SPL, XRP, TRX/TRC20, URI parser
+packages/receipts/          6 read-only RPC parsers, guarded RPC provider, canonical ReplayGuard, AES-GCM receipts
+packages/memberships/       tiers, Ed25519 credentials, revocations, iCal reminders, X25519 content/downloads, OBS
+packages/campaigns/         crowdfunding, atomic splits, QF CLR, donation matching, streaming schedules, voting, bounties
+packages/privacy/           Tor v3 SHA3-256 + I2P validation, GhostPay v1 boundary, Nostr NIP-01, IPFS CID, PIR
+packages/zk/                secp256k1 Pedersen/Schnorr/CDS threshold, balance/reputation proofs, Merkle, LSAG, FHE gate
+packages/ui/                5-locale i18n, 4 WCAG themes, pair-aware accounting/CSV/tax, EncryptedLocalVault (CAS + IDB)
+tools/                      static release builder, SBOM & SHA256SUMS generator, static & V8 bytecode security audit
+tests/                      unit, fast-check PBT/fuzz, stress/concurrency, adversarial security, 3-browser Playwright E2E
+docs/                       security/bug/QA reports, architecture, threat model, ledger, owner handoff
 ```
-Start from current dependency-free HTML/CSS/JS demo, transition incrementally to TypeScript strict and a small static build tool where justified. Static offline creator builder must remain available.
+TypeScript strict compilation and deterministic esbuild bundling produce zero-remote-dependency static HTML/CSS/JS bundles suitable for offline preview, GitHub Pages, Tor `.onion`, and I2P `.i2p` hosting.
 
 ## Payment model
 ```ts

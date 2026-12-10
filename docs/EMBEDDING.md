@@ -1,42 +1,32 @@
-# GhosTip — One-address website embed experience
+# GhosTip — One-Address Website Embed Experience
 
-Product requirement: **Paste your public receiving address. Copy code. Paste it into your website.** No repository clone, server, account, signup or CLI necessary. More complex features remain progressive enhancements.
+**Status:** Implemented & verified across Chromium, Firefox, and WebKit (`tests/unit/profile-embed.test.mjs`, `tests/pbt/properties.test.mjs`, `tests/e2e/run_playwright.py`).
+
+Product guarantee: **Paste your public receiving address. Copy code. Paste it into your website.** No repository clone, backend server, account, signup, or CLI required. Multi-asset profiles, Ed25519 signatures, and local encrypted browser persistence act as progressive enhancements.
 
 ```mermaid
 flowchart LR
- A[Open public Studio] --> B[Select asset and exact network]
+ A[Open GhosTip Studio] --> B[Select asset & exact network]
  B --> C[Paste public receiving address]
- C --> D[Validate format and network]
- D --> E[Select button / iframe / standalone export]
- E --> F[Copy code snippet]
- F --> G[Paste in WordPress, Hugo, Jekyll, HTML, GitHub Pages, etc.]
+ C --> D[Cryptographic & anti-secret validation]
+ D --> E[Optional: multi-asset list, presets, Ed25519 sign]
+ E --> F[Select embed mode & Copy / Download]
+ F --> G[Paste into HTML, WordPress, Markdown, Hugo/Jekyll, Iframe, or Standalone HTML]
 ```
 
-Mode 1 — universally compatible plain HTML button. Example is *illustrative*, **not operational** until payment deep-link handling and network address validation are implemented:
-```html
-<a href="https://djshellshoxxx.github.io/GhosTip/?asset=BTC&amp;network=bitcoin&amp;to=REPLACE_WITH_VALID_PUBLIC_BTC_ADDRESS"
- rel="noopener noreferrer">Support with Bitcoin</a>
-```
-No JavaScript needed on host page. For maximum portability generate a verified wallet-standard payment URI when compatible.
+## Implemented Embed & Export Modes (`packages/embed/index.ts`)
 
-Mode 2 — hosted iframe widget. **Conceptual interface; not implemented yet**:
-```html
-<iframe title="Support this creator with crypto"
- src="https://djshellshoxxx.github.io/GhosTip/widget.html#profile=SIGNED_PUBLIC_PROFILE_ID"
- referrerpolicy="no-referrer" loading="lazy"
- sandbox="allow-scripts allow-popups" style="border:0;width:100%;max-width:440px;height:550px"></iframe>
-```
-Audit wallet popup functionality and origin/CSP/frame restrictions. The iframe must never read the host site's secrets. No secret data in fragment or logs.
+1. **Plain HTML Payment Link/Button** — Zero host JavaScript required, XSS-escaped creator label/bio, exact asset & CAIP-2 network parameters.
+2. **Styled Dark/Light/High-Contrast Card + Offline SVG QR** — Inline vector SVG QR (`uqr`), zero remote images or CDNs, verified contract/mint & XRP destination tag badges.
+3. **WordPress Custom HTML Block** — Wrapped in `<!-- wp:html --> ... <!-- /wp:html -->` for instant block-editor pasting without escaping corruption.
+4. **Markdown / GitHub README Snippet** — Escapes `[ ] ( ) < > _ *` `` ` `` `#` `!` via `escapeMarkdown()` to block link-phishing injections; zero external tracker image beacons.
+5. **Hugo / Jekyll Static-Site Partial** — Ready to save as `layouts/partials/ghostip.html` or `_includes/ghostip.html`.
+6. **Hosted Sandboxed Iframe (`widget.html#profile=...`)** — Uses `sandbox="allow-scripts allow-popups"` and `referrerpolicy="no-referrer"`, supports single or multi-asset `CreatorTarget[]` switching (`#w-target-select`), editable `#w-amount` and `#w-presets` buttons with live QR/URI re-rendering, and local Ed25519 verification badge (`ED25519 SIGNATURE VERIFIED`).
+7. **Self-Contained Standalone Downloadable HTML** — Single offline HTML file embedding vector QR, strict `default-src 'none'` / `connect-src 'none'` CSP with a SHA-256 hash-pinned copy button + selection fallback, and `data:,` favicon. Runs cleanly on GitHub Pages, custom domains, Tor `.onion` v3 services, I2P `.i2p` eepsites, or `file://` preview.
+8. **Printable Offline QR Poster & Signed Creator SVG Badge** — `@media print` poster with viewport meta & `data:,` favicon, plus offline `generateSignedBadgeSvg()` badge strictly bound to verified signed profile metadata (`isTargetSignedVerified`).
 
-Mode 3 — standalone downloadable HTML widget or bundled web component with all assets and signed configuration; works on user's own domain, onion, I2P or offline preview. No mandatory remote GhosTip hosted service.
+## Qualification Summary
 
-Studio requires:
-- asset/network picker with exact address validation including Monero subaddress, XRP destination tag, stablecoin contract/chain correctness, BTC main/test separation and TRON formats.
-- optional creator name, logo, description, preset donations, brand colors, currency display, logo-free minimal button, and responsive preview.
-- one-click copy for plain HTML, WordPress Custom HTML, Markdown, GitHub README, Hugo/Jekyll, iframe and download for standalone widget.
-- copy-once snippet, preview on narrow mobile, clear edit/update instructions, ability to import old profile and regenerate embeds.
-- no default platform fee hijack; maintainer support must be disclosed and separately approved.
-- no JS and content-security-restricted fallback to a plain static link; usable with Tor and I2P locally hosted versions.
-- no remote fonts/analytics, local assets only, no cryptographic keys required to create an unsigned basic link.
-
-Pass criteria: novice integrates within minutes using only address and Copy button; tested on plain HTML, WordPress, Jekyll, Hugo and GitHub Pages; controls usable on mobile and keyboard; address errors rejected; malicious parameters safely escaped; payment authorization independently checked in wallet; portable signed profile exports validated end-to-end.
+- **Address & Secret Safety:** Invalid checksums, cross-network testnet/mainnet mismatches, Unicode BiDi/zero-width spoofs, and secret material (BIP39/Monero seeds, WIF, `xprv`, `nsec1`, Solana secret arrays, XRP seeds, keystores) fail closed.
+- **Zero External Network Dependencies:** Hosted origins enforce `https://`, `http://localhost`, Tor v3 `.onion` (SHA3-256 checksum + Ed25519 curve validated), or `.i2p`/`.b32.i2p` with zero credentials in URLs.
+- **E2E Verified:** WordPress, Hugo/Jekyll, Cross-Origin Sandboxed Iframe (including live target/amount/preset interaction), and Standalone HTML verified across Chromium, Firefox, and WebKit at Desktop (`1280x800`), Tablet (`768x1024`), and Mobile (`320x640`).

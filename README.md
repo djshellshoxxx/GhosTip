@@ -37,28 +37,31 @@ All monetary arithmetic uses canonical `BigInt` atomic units parameterized by as
 
 ## Implemented Platform Modules
 
-- `packages/registry`: CAIP-2 networks, verified stablecoin allowlists, cryptographic address validators, anti-secret guard, maintainer config validator.
-- `packages/core`: Exact `BigInt` atomic arithmetic, crypto-only fiat blocker, `DonationIntent` lifecycle state machine.
-- `packages/adapters/*`: Chain adapters for UTXO (`BTC`, `DOGE`), EVM (`ETH`, `BNB`, ERC-20), `XMR`, `SOL`/SPL, `XRP`, `TRX`/TRC-20.
-- `packages/receipts`: Chain evidence verifier (finality, contract/recipient matching, reorg detection), `ReplayGuard`, portable `ghostip.receipt.v1`, AES-256-GCM encrypted receipt bundles.
-- `packages/profile`: Versioned `ghostip.profile.v1`, Ed25519 signing/verification, signed key-rotation chains, secret-stripped URL hash encoding.
-- `packages/embed`: All 7 validated copy-paste embed formats + offline SVG QR (`uqr`) + printable QR poster.
-- `packages/ui`: 5-locale i18n (`en`, `es`, `fr`, `de`, `ja`), 4 WCAG AA/AAA themes, BigInt coin-level accounting, formula-safe CSV/tax exports, AES-256-GCM encrypted local dashboard backups.
-- `packages/memberships`: Tiers, prepaid/gift/lifetime Ed25519 credentials, revocations, manual `.ics` renewal reminders, X25519+HKDF-SHA256+AES-256-GCM encrypted supporter newsletters/downloads, localhost-only OBS alerts.
-- `packages/campaigns`: Funding goals, milestones, exact atomic splits, anti-Sybil Quadratic Funding (CLR), Ed25519 nullifier voting, bounties, non-custodial escrow policies.
-- `packages/privacy`: 5 fail-closed privacy profiles, Tor `.onion` v3 / `.i2p` endpoint leak guard, decoupled `ghostpay.adapter.v1` boundary, BIP340 Nostr `NIP-01` signing, PIR interface contract.
-- `packages/zk`: Secp256k1 Pedersen commitments, Schnorr opening & conservation proofs, 16-bit CDS OR-proof ZK tier thresholds, campaign-scoped LSAG anonymous voting, fail-closed FHE capability gate.
+- `packages/registry`: CAIP-2 networks, verified stablecoin allowlists, cryptographic address validators (incl. BiDi/ZW blocking, Ed25519 XMR checks, XLS-5d), watch-only `xpub`/`ypub`/`zpub` validator, anti-secret guard, maintainer config validator.
+- `packages/core`: Exact `BigInt` atomic arithmetic, pure-`BigInt` informational FX formatter, crypto-only fiat blocker, `DonationIntent` lifecycle state machine (with XRP X-Address tag propagation).
+- `packages/adapters/*`: Chain adapters for UTXO (`BTC`, `DOGE`), EVM (`ETH`, `BNB`, ERC-20 `0xa9059cbb` + ABI/uint256 checks), `XMR`, `SOL`/SPL (Solana Wallet Standard), `XRP`, `TRX`/TRC-20 (TronLink), maintainer request builder, strict `parsePaymentUri`.
+- `packages/receipts`: Chain evidence verifier across all 6 families + 6 read-only RPC evidence parsers (incl. XRPL `delivered_amount` partial-payment defense), guarded transport RPC wrapper, canonical case-insensitive `ReplayGuard`, portable `ghostip.receipt.v1`, AES-256-GCM encrypted receipt bundles (`100k..2M` KDF bounds).
+- `packages/profile`: Versioned `ghostip.profile.v1`, Ed25519 signing/verification, monotonic acyclic key-rotation chains, prototype-safe secret-stripped URL hash encoding.
+- `packages/embed`: All 7 validated copy-paste embed formats (incl. multi-asset signed `#profile=` iframes + Markdown phishing escaping), offline SVG QR (`uqr`), printable QR poster, Ed25519 signed creator SVG badge.
+- `packages/ui`: 5-locale i18n (`en`, `es`, `fr`, `de`, `ja`), 4 WCAG AA/AAA themes, pair-aware `BigInt` coin-level accounting, formula-safe CSV/tax exports, AES-256-GCM `EncryptedLocalVault` with IndexedDB persistence & compare-and-set revision locking.
+- `packages/memberships`: Tiers, prepaid/gift/lifetime Ed25519 credentials, revocations, RFC 5545 `.ics` manual renewal reminders, X25519+HKDF-SHA256+AES-256-GCM encrypted newsletters & SHA-256-verified downloads (with RFC 7748 zero-point check & key zeroization), localhost-only OBS alerts.
+- `packages/campaigns`: Funding goals, milestones, exact atomic splits, anti-Sybil Quadratic Funding (CLR), pro-rata donation matching, non-custodial payment streaming schedules, Ed25519 nullifier voting, bounties, non-custodial escrow policies.
+- `packages/privacy`: 5 fail-closed privacy profiles, cryptographic Tor `.onion` v3 (SHA3-256 checksum + Ed25519 curve validation) & `.i2p`/`.b32.i2p` endpoint leak guard, decoupled `ghostpay.adapter.v1` boundary, BIP340 Nostr `NIP-01` profile/announcement signing, IPFS CID validator, PIR interface contract.
+- `packages/zk`: Secp256k1 Pedersen commitments, length-prefixed Fiat-Shamir proofs (Schnorr opening & conservation, 16-bit/64-bit constant-op CDS OR-proof thresholds, multi-commitment balance/reputation thresholds), domain-separated odd-promotion Merkle roots, campaign-scoped LSAG anonymous voting, fail-closed FHE capability gate.
 
 ## Build, Verify & Reproduce
 
 ```bash
 npm ci --no-audit --no-fund
-npm run verify                   # TypeScript 7 strict typecheck + static build/SBOM/SHA256SUMS + all 65 Node tests
-python3 tests/e2e/run_playwright.py  # Chromium + Firefox + WebKit desktop & 320px mobile + zero-leak network trace
+npm run verify                       # TypeScript 7 strict check + deterministic build/SBOM/SHA256SUMS + 102 Node tests + 7 static/bytecode security gates
+python3 tests/e2e/run_playwright.py  # Chromium + Firefox + WebKit desktop/tablet/mobile + IndexedDB vault reload + 0 external leaks
 ```
 
 ## Documentation
 
+- [Security Audit Report](docs/SECURITY_AUDIT_REPORT.md)
+- [Bug Audit Report](docs/BUG_AUDIT_REPORT.md)
+- [QA Report](docs/QA_REPORT.md)
 - [Completion & Qualification Ledger](docs/COMPLETION_LEDGER.md)
 - [Threat Model & Security Assessment](docs/THREAT_MODEL.md)
 - [Dependency & License Audit](docs/DEPENDENCY_AUDIT.md)
