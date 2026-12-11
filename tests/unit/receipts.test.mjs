@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { hex } from '@scure/base';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { base58xrp, hex } from '@scure/base';
 import { createDonationIntent } from '../../.build/esm/packages/core/index.js';
 import { generateCreatorKeypair } from '../../.build/esm/packages/profile/index.js';
 import { deriveTorV3OnionFromPubkey } from '../../.build/esm/packages/privacy/index.js';
@@ -325,4 +326,223 @@ test('createGuardedRpcProvider, verifyViaProvider, canonical ReplayGuard, and ov
   guard2.importEntries(guard.exportEntries());
   assert.equal(guard2.isClaimedByOther(keyLower, 'other-intent-id'), true);
 });
+
+function makeValidXrpClassic(hash20) {
+  const payload = new Uint8Array(21);
+  payload[0] = 0x00;
+  payload.set(hash20, 1);
+  const checksum = sha256(sha256(payload)).slice(0, 4);
+  const full = new Uint8Array(25);
+  full.set(payload);
+  full.set(checksum, 21);
+  return base58xrp.encode(full);
+}
+
+function makeValidXrpXAddress(hash20, tag = null, testnet = false) {
+  const payload = new Uint8Array(31);
+  payload[0] = 0x05;
+  payload[1] = testnet ? 0x93 : 0x44;
+  payload.set(hash20, 2);
+  if (tag !== null) {
+    payload[22] = 0x01;
+    payload[23] = tag & 0xff;
+    payload[24] = (tag >>> 8) & 0xff;
+    payload[25] = (tag >>> 16) & 0xff;
+    payload[26] = (tag >>> 24) & 0xff;
+  }
+  const checksum = sha256(sha256(payload)).slice(0, 4);
+  const full = new Uint8Array(35);
+  full.set(payload);
+  full.set(checksum, 31);
+  return base58xrp.encode(full);
+}
+
+test('XRPL X-Address intent verifies against Classic r... tx.Destination + DestinationTag and rejects non-Payment tx', () => {
+  const acct20 = new Uint8Array(20).fill(0x3b);
+  const classicAddr = makeValidXrpClassic(acct20);
+  const xAddr = makeValidXrpXAddress(acct20, 12345, false);
+  const otherClassic = makeValidXrpClassic(new Uint8Array(20).fill(0x4c));
+
+  const intent = createDonationIntent({
+    assetId: 'XRP',
+    networkId: 'xrpl:mainnet',
+    creatorRecipient: { address: xAddr },
+    creatorAmountDecimal: '10',
+  });
+  assert.equal(intent.creatorRecipient.destinationTag, '12345');
+
+  const validEv = parseXrplTxEvidence({
+    networkId: 'xrpl:mainnet',
+    currentValidatedLedger: 200,
+    tx: {
+      hash: 'a'.repeat(64),
+      TransactionType: 'Payment',
+      Destination: classicAddr,
+      DestinationTag: 12345,
+      validated: true,
+      ledger_index: 200,
+      meta: { TransactionResult: 'tesSUCCESS', delivered_amount: '10000000' },
+    },
+  });
+  const okRes = verifyChainEvidence(intent, validEv);
+  assert.equal(okRes.verified, true, okRes.reason);
+  assert.equal(okRes.status, 'finalized');
+
+  // Wrong classic account rejected
+  const wrongAcctRes = verifyChainEvidence(intent, { ...validEv, recipient: otherClassic });
+  assert.equal(wrongAcctRes.verified, false);
+
+  // Wrong destination tag rejected
+  const wrongTagRes = verifyChainEvidence(intent, { ...validEv, destinationTag: 99999 });
+  assert.equal(wrongTagRes.verified, false);
+
+  // Non-Payment XRPL transaction (e.g. OfferCreate) fails closed
+  const nonPaymentEv = parseXrplTxEvidence({
+    networkId: 'xrpl:mainnet',
+    currentValidatedLedger: 200,
+    tx: {
+      hash: 'b'.repeat(64),
+      TransactionType: 'OfferCreate',
+      Destination: classicAddr,
+      DestinationTag: 12345,
+      validated: true,
+      ledger_index: 200,
+      meta: { TransactionResult: 'tesSUCCESS', delivered_amount: '10000000' },
+    },
+  });
+  assert.equal(nonPaymentEv.txSucceeded, false);
+  assert.equal(nonPaymentEv.amountAtomic, '0');
+  assert.equal(verifyChainEvidence(intent, nonPaymentEv).verified, false);
+});
+
+test('Solana v0 loadedAddresses, TRON native ret[0].contractRet, and EVM tx.hash mismatch enforcement', () => {
+  // 1. Solana v0 ALT loadedAddresses (writable + readonly)
+  const solRecip = 'vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36ZEGQp';
+  const solWritableEv = parseSolanaTxEvidence({
+    networkId: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
+    expectedRecipient: solRecip,
+    txResponse: {
+      transaction: {
+        signatures: ['5'.repeat(88)],
+        message: { accountKeys: ['FeePayer111111111111111111111111111111111111'] },
+      },
+      confirmationStatus: 'finalized',
+      meta: {
+        err: null,
+        loadedAddresses: {
+          writable: [solRecip],
+          readonly: ['SysvarRent111111111111111111111111111111111'],
+        },
+        preBalances: [5_000_000_000, 1_000_000_000, 100],
+        postBalances: [4_499_995_000, 1_500_000_000, 100],
+      },
+    },
+  });
+  assert.equal(solWritableEv.recipient, solRecip);
+  assert.equal(solWritableEv.amountAtomic, '500000000');
+  assert.equal(solWritableEv.txSucceeded, true);
+
+  const solIntent = createDonationIntent({
+    assetId: 'SOL',
+    networkId: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
+    creatorRecipient: { address: solRecip },
+    creatorAmountDecimal: '0.5',
+  });
+  assert.equal(verifyChainEvidence(solIntent, solWritableEv).verified, true);
+
+  const solReadonlyEv = parseSolanaTxEvidence({
+    networkId: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
+    expectedRecipient: solRecip,
+    txResponse: {
+      transaction: {
+        signatures: ['6'.repeat(88)],
+        message: { accountKeys: ['FeePayer111111111111111111111111111111111111'] },
+      },
+      confirmationStatus: 'finalized',
+      meta: {
+        err: null,
+        loadedAddresses: {
+          writable: ['Writable11111111111111111111111111111111111'],
+          readonly: [solRecip],
+        },
+        preBalances: [5_000_000_000, 200, 100_000_000],
+        postBalances: [4_499_995_000, 200, 600_000_000],
+      },
+    },
+  });
+  assert.equal(solReadonlyEv.amountAtomic, '500000000');
+
+  // 2. TRON native ret[0].contractRet === 'SUCCESS'
+  const trxAddr = 'TNPeeaaFB7K9cmo4uQpcU32zGK8G1NYqeL';
+  const trxIntent = createDonationIntent({
+    assetId: 'TRX',
+    networkId: 'tron:0x2b6653dc',
+    creatorRecipient: { address: trxAddr },
+    creatorAmountDecimal: '10',
+  });
+  const trxNativeRetEv = parseTronTxEvidence({
+    networkId: 'tron:0x2b6653dc',
+    expectedRecipient: trxAddr,
+    txInfo: {
+      id: 'd'.repeat(64),
+      confirmations: 20,
+      ret: [{ contractRet: 'SUCCESS' }],
+      to_address: trxAddr,
+      amount: '10000000',
+    },
+  });
+  assert.equal(trxNativeRetEv.txSucceeded, true);
+  assert.equal(verifyChainEvidence(trxIntent, trxNativeRetEv).verified, true);
+
+  // Explicit receipt failure overrides ret[0].contractRet
+  const trxFailedReceipt = parseTronTxEvidence({
+    networkId: 'tron:0x2b6653dc',
+    expectedRecipient: trxAddr,
+    txInfo: {
+      id: 'd'.repeat(64),
+      confirmations: 20,
+      receipt: { result: 'FAILED' },
+      ret: [{ contractRet: 'SUCCESS' }],
+      to_address: trxAddr,
+      amount: '10000000',
+    },
+  });
+  assert.equal(trxFailedReceipt.txSucceeded, false);
+
+  // TRC-20 still strictly requires receipt.result === 'SUCCESS'
+  const trc20NoReceipt = parseTronTxEvidence({
+    networkId: 'tron:0x2b6653dc',
+    expectedRecipient: trxAddr,
+    expectedContractOrMint: 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t',
+    txInfo: {
+      id: 'd'.repeat(64),
+      confirmations: 20,
+      ret: [{ contractRet: 'SUCCESS' }],
+      trc20TransferInfo: [
+        { contract_address: 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t', to_address: trxAddr, amount_str: '10000000' },
+      ],
+    },
+  });
+  assert.equal(trc20NoReceipt.txSucceeded, false);
+
+  // 3. EVM tx.hash mismatch rejected
+  const evmMismatch = parseEvmReceiptEvidence({
+    networkId: 'eip155:1',
+    receipt: {
+      transactionHash: '0x' + 'a'.repeat(64),
+      status: '0x1',
+      blockNumber: '0x100',
+    },
+    tx: {
+      hash: '0x' + 'b'.repeat(64),
+      to: ETH_ADDR,
+      value: '0xde0b6b3a7640000',
+    },
+    currentBlockNumber: 280,
+    expectedRecipient: ETH_ADDR,
+  });
+  assert.equal(evmMismatch.txSucceeded, false);
+  assert.equal(evmMismatch.amountAtomic, '0');
+});
+
 

@@ -1,8 +1,10 @@
 import {
+  ASSET_DUST_MIN_ATOMIC,
   DEFAULT_MAINTAINER_CONFIG,
   MAINTAINER_SUGGESTED_UNITS,
   detectSecretInput,
   getAsset,
+  getMaintainerEconomicAssessment,
   getNetwork,
   getSupportedPair,
   validateAddressForPair,
@@ -100,6 +102,9 @@ export function parseDecimalToAtomic(raw: string, decimals: number): bigint {
 }
 
 export function formatAtomicToDecimal(atomic: bigint | string, decimals: number): string {
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) {
+    throw new Error(`Invalid decimals: ${decimals}`);
+  }
   const val = typeof atomic === 'bigint' ? atomic : BigInt(atomic);
   if (val < 0n) throw new Error('Atomic amount cannot be negative.');
   if (decimals === 0) return val.toString();
@@ -175,6 +180,24 @@ export function createDonationIntent(input: CreateIntentInput): DonationIntent {
     throw new Error(`Invalid creator destination: ${destValidation.error}`);
   }
 
+  let cleanCreatorMemo: string | undefined;
+  if (input.creatorRecipient.memo !== undefined) {
+    if (typeof input.creatorRecipient.memo !== 'string') {
+      throw new Error('Creator recipient memo must be a string.');
+    }
+    if (/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(input.creatorRecipient.memo)) {
+      throw new Error('Creator recipient memo contains disallowed control or BiDi characters.');
+    }
+    const trimmedMemo = input.creatorRecipient.memo.trim();
+    if (trimmedMemo.length > 0) {
+      const memoSecret = detectSecretInput(trimmedMemo);
+      if (memoSecret.detected) {
+        throw new Error(`Creator recipient memo rejected: ${memoSecret.reason}`);
+      }
+      cleanCreatorMemo = trimmedMemo.slice(0, 120);
+    }
+  }
+
   const creatorAtomic = parseDecimalToAtomic(input.creatorAmountDecimal, pair.decimals);
   const nowMs = input.nowMs ?? Date.now();
   const ttlMs = input.ttlMs ?? 30 * 60 * 1000;
@@ -189,17 +212,46 @@ export function createDonationIntent(input: CreateIntentInput): DonationIntent {
   const cfgValidation = validateMaintainerConfig(cfg);
   const pairKey = pair.key;
   const configuredRecipient = cfgValidation.valid && cfg.enabled ? cfg.recipients[pairKey] : undefined;
-  const maintainerAvailable = Boolean(configuredRecipient);
 
+  let clonedMaintainerRecipient: ReceivingTarget | undefined;
+  if (configuredRecipient) {
+    const mVal = validateAddressForPair(input.assetId, input.networkId, configuredRecipient);
+    if (mVal.valid) {
+      clonedMaintainerRecipient = {
+        address: mVal.normalizedAddress ?? configuredRecipient.address.trim(),
+        destinationTag:
+          mVal.embeddedDestinationTag !== undefined
+            ? String(mVal.embeddedDestinationTag)
+            : configuredRecipient.destinationTag?.trim() || undefined,
+        memo: configuredRecipient.memo?.trim() || undefined,
+      };
+    }
+  }
+
+  const suggestedAtomic = computeMaintainerAtomicUnits(pair.decimals);
+  const dustFloor = ASSET_DUST_MIN_ATOMIC[input.assetId] ?? 0n;
+  const belowDust = suggestedAtomic < dustFloor;
+
+  let maintainerAvailable = Boolean(clonedMaintainerRecipient);
   // Maintainer contribution requires BOTH a verified owner recipient AND explicit donor opt-in + consent.
-  const maintainerAuthorized = Boolean(
+  let maintainerAuthorized = Boolean(
     maintainerAvailable && input.includeMaintainerSupport === true && input.maintainerExplicitConsent === true
   );
-  const maintainerAtomic = maintainerAuthorized ? computeMaintainerAtomicUnits(pair.decimals) : 0n;
-  const atomicWithCreator = net.family === 'utxo'; // Only multi-output UTXO transactions can batch outputs atomically.
+  let maintainerAtomic = maintainerAuthorized ? suggestedAtomic : 0n;
+  const atomicWithCreator = false; // Honest for static URI handoff; BIP21 does not enforce multi-output atomicity.
+
+  if (belowDust) {
+    maintainerAvailable = false;
+    maintainerAuthorized = false;
+    maintainerAtomic = 0n;
+  }
 
   let reason: string;
-  if (!maintainerAvailable) {
+  if (belowDust) {
+    const fmt = (v: bigint) => v.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    const unitLabel = input.assetId === 'DOGE' ? 'koinu' : 'atomic units';
+    reason = `${MAINTAINER_SUGGESTED_UNITS} ${asset.id} (${fmt(suggestedAtomic)} ${unitLabel}) is below the network dust limit (${fmt(dustFloor)} ${unitLabel} = ${formatAtomicToDecimal(dustFloor, pair.decimals)} ${asset.id}); maintainer support is safely disabled without blocking creator donations.`;
+  } else if (!maintainerAvailable) {
     reason = 'Maintainer receiving address is not configured/verified for this network. Maintainer contribution is disabled.';
   } else if (maintainerAuthorized) {
     reason = `Donor explicitly authorized additional ${MAINTAINER_SUGGESTED_UNITS} ${asset.id} maintainer support (creator amount unskimmed).`;
@@ -208,10 +260,14 @@ export function createDonationIntent(input: CreateIntentInput): DonationIntent {
   }
 
   const warnings = [...destValidation.warnings];
+  const econ = getMaintainerEconomicAssessment(input.assetId, input.networkId);
   if (asset.highUnitValueWarning) {
     warnings.push(
       `Note: ${MAINTAINER_SUGGESTED_UNITS} ${asset.id} is a fixed unit amount (not a percentage) and can represent significant financial value.`
     );
+  }
+  if (econ.belowDust || econ.highUnitValue || econ.feeToDonationWarning) {
+    warnings.push(econ.note);
   }
   if (maintainerAuthorized && !atomicWithCreator) {
     warnings.push(
@@ -236,7 +292,7 @@ export function createDonationIntent(input: CreateIntentInput): DonationIntent {
     creatorRecipient: {
       address: destValidation.normalizedAddress ?? input.creatorRecipient.address.trim(),
       destinationTag: effectiveTag,
-      memo: input.creatorRecipient.memo?.trim() || undefined,
+      memo: cleanCreatorMemo,
     },
     creatorAmountAtomic: creatorAtomic.toString(),
     creatorProfileDigest: input.creatorProfileDigest,
@@ -245,7 +301,7 @@ export function createDonationIntent(input: CreateIntentInput): DonationIntent {
       available: maintainerAvailable,
       authorized: maintainerAuthorized,
       amountAtomic: maintainerAtomic.toString(),
-      recipient: configuredRecipient,
+      recipient: maintainerAvailable ? clonedMaintainerRecipient : undefined,
       atomicWithCreator,
       highValueWarning: asset.highUnitValueWarning,
       reason,

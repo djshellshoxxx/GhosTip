@@ -88,6 +88,9 @@ export async function executeEip1193Payment(
     if (action.tx.value !== '0x0') {
       throw new Error('ERC-20 token transfer must have zero native ETH value (0x0).');
     }
+    if (dataLower.slice(10, 34) !== '0'.repeat(24)) {
+      throw new Error('ERC-20 calldata recipient has non-zero ABI padding bytes.');
+    }
     const networkId = `eip155:${action.chainId}`;
     const allowlisted = SUPPORTED_PAIRS.some(
       (p) =>
@@ -98,11 +101,12 @@ export async function executeEip1193Payment(
     if (!allowlisted) {
       throw new Error(`ERC-20 contract ${toCheck.normalizedAddress} is not allowlisted on ${networkId}.`);
     }
-    if (action.tokenContract && action.tokenContract.toLowerCase() !== toCheck.normalizedAddress.toLowerCase()) {
-      throw new Error('Action tokenContract does not match transaction target contract.');
+    const declaredTokenContract = typeof action.tokenContract === 'string' ? action.tokenContract.trim() : '';
+    if (!declaredTokenContract) {
+      throw new Error('ERC-20 payment action must specify tokenContract.');
     }
-    if (dataLower.slice(10, 34) !== '0'.repeat(24)) {
-      throw new Error('ERC-20 calldata recipient has non-zero ABI padding bytes.');
+    if (declaredTokenContract.toLowerCase() !== toCheck.normalizedAddress.toLowerCase()) {
+      throw new Error('Action tokenContract does not match transaction target contract.');
     }
     const calldataRecipient = '0x' + dataLower.slice(34, 74);
     if (calldataRecipient !== recipCheck.normalizedAddress.toLowerCase()) {

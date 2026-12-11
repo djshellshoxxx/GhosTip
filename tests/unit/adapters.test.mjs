@@ -12,6 +12,9 @@ import {
   createMaintainerPaymentRequest,
   parsePaymentUri,
   encodeErc20TransferCalldata,
+  encodeRfc3986,
+  encodeQueryParams,
+  executeEip1193Payment,
   executeSolanaWalletPayment,
   executeTronLinkPayment,
 } from '../../.build/esm/packages/adapters/index.js';
@@ -488,4 +491,151 @@ test('parsePaymentUri validates all 5 URI schemes and rejects /approve, duplicat
   assert.equal(parsePaymentUri('javascript:alert(1)').valid, false);
   assert.equal(parsePaymentUri('xrpl:rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe').valid, false);
 });
+
+test('parsePaymentUri enforces per-scheme allowlisted query params, rejects BIP70 r=/req-*, and enforces MAX_UINT256 bounds', () => {
+  const btcAddr = 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4';
+  const dogeAddr = makeValidDogeAddress(0x1e, new Uint8Array(20).fill(0x2a));
+  const ethAddr = '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed';
+  const usdcAddr = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48';
+  const solAddr = 'vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36ZEGQp';
+  const xmrAddr = makeValidXmrAddress(0x12, 11, 22);
+
+  // Reject BIP70 r= and req-* and unknown query params
+  assert.equal(parsePaymentUri(`bitcoin:${btcAddr}?r=https://evil.example/invoice`).valid, false);
+  assert.equal(parsePaymentUri(`dogecoin:${dogeAddr}?r=https://evil.example/invoice`).valid, false);
+  assert.equal(parsePaymentUri(`bitcoin:${btcAddr}?amount=0.1&req-ext=1`).valid, false);
+  assert.equal(parsePaymentUri(`dogecoin:${dogeAddr}?amount=2&foo=bar`).valid, false);
+  assert.equal(parsePaymentUri(`monero:${xmrAddr}?tx_amount=0.1&unknown=1`).valid, false);
+  assert.equal(parsePaymentUri(`solana:${solAddr}?amount=0.1&foo=bar`).valid, false);
+  assert.equal(parsePaymentUri(`ethereum:${ethAddr}@1?value=1&address=${ethAddr}`).valid, false);
+  assert.equal(parsePaymentUri(`ethereum:${usdcAddr}@1/transfer?address=${ethAddr}&uint256=1&value=1`).valid, false);
+
+  // Allow valid optional parameters per scheme
+  assert.equal(parsePaymentUri(`solana:${solAddr}?amount=0.1&reference=${solAddr}&memo=hi`).valid, true);
+  assert.equal(parsePaymentUri(`ethereum:${ethAddr}@1?value=1000&gas=21000&gasLimit=21000&gasPrice=1000000000`).valid, true);
+  assert.equal(parsePaymentUri(`ethereum:${usdcAddr}@1/transfer?address=${ethAddr}&uint256=1000&gas=65000`).valid, true);
+
+  // Reject > MAX_UINT256, allow == MAX_UINT256
+  const maxUint256 = ((1n << 256n) - 1n).toString();
+  const overUint256 = (1n << 256n).toString();
+  assert.equal(parsePaymentUri(`ethereum:${ethAddr}@1?value=${maxUint256}`).valid, true);
+  assert.equal(parsePaymentUri(`ethereum:${ethAddr}@1?value=${overUint256}`).valid, false);
+  assert.equal(parsePaymentUri(`ethereum:${usdcAddr}@1/transfer?address=${ethAddr}&uint256=${maxUint256}`).valid, true);
+  assert.equal(parsePaymentUri(`ethereum:${usdcAddr}@1/transfer?address=${ethAddr}&uint256=${overUint256}`).valid, false);
+});
+
+test('encodeRfc3986 encodes sub-delims ! \' ( ) * and encodeQueryParams uses it', () => {
+  assert.equal(encodeRfc3986("a!b'c(d)e*f"), 'a%21b%27c%28d%29e%2Af');
+  assert.equal(encodeQueryParams([['label', "Hi (Alice)!*'"]]), '?label=Hi%20%28Alice%29%21%2A%27');
+});
+
+test('DOGE 0.0055 below-dust keeps creator DOGE payment request working while maintainer stays null, and BTC maintainer note is honest', () => {
+  const dogeMain = makeValidDogeAddress(0x1e, new Uint8Array(20).fill(0x2a));
+  const dogeMaint = makeValidDogeAddress(0x1e, new Uint8Array(20).fill(0x3b));
+  const dogeNet = 'bip122:1a91e3dace36e2be3bf030a65679fe82';
+  const dogeIntent = createDonationIntent({
+    assetId: 'DOGE',
+    networkId: dogeNet,
+    creatorRecipient: { address: dogeMain },
+    creatorAmountDecimal: '2.5',
+    includeMaintainerSupport: true,
+    maintainerExplicitConsent: true,
+    maintainerConfig: {
+      schema: 'ghostip.maintainer.v1',
+      enabled: true,
+      ownerVerifiedAt: '2026-12-09T00:00:00Z',
+      recipients: { [`DOGE@${dogeNet}`]: { address: dogeMaint } },
+    },
+  });
+  const dogeReq = createPaymentRequest({
+    assetId: 'DOGE',
+    networkId: dogeNet,
+    target: dogeIntent.creatorRecipient,
+    amountAtomic: BigInt(dogeIntent.creatorAmountAtomic),
+  });
+  assert.equal(dogeReq.amountAtomic, '250000000');
+  assert.equal(createMaintainerPaymentRequest(dogeIntent), null);
+
+  const btcNet = 'bip122:000000000019d6689c085ae165831e93';
+  const btcAddr = 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4';
+  const btcIntent = createDonationIntent({
+    assetId: 'BTC',
+    networkId: btcNet,
+    creatorRecipient: { address: btcAddr },
+    creatorAmountDecimal: '0.02',
+    includeMaintainerSupport: true,
+    maintainerExplicitConsent: true,
+    maintainerConfig: {
+      schema: 'ghostip.maintainer.v1',
+      enabled: true,
+      ownerVerifiedAt: '2026-12-09T00:00:00Z',
+      recipients: { [`BTC@${btcNet}`]: { address: btcAddr } },
+    },
+  });
+  const btcMaintReq = createMaintainerPaymentRequest(btcIntent);
+  assert.ok(btcMaintReq);
+  assert.ok(btcMaintReq.warnings.some((w) => /separate.*never assumed atomic/i.test(w)));
+});
+
+test('executeEip1193Payment requires non-empty matching tokenContract for ERC-20 actions', async () => {
+  const ethAddr = '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed';
+  const usdcAddr = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48';
+  const txHash = '0x' + 'a'.repeat(64);
+  const provider = {
+    async request({ method }) {
+      if (method === 'eth_requestAccounts') return [ethAddr];
+      if (method === 'eth_chainId') return '0x1';
+      if (method === 'eth_sendTransaction') return txHash;
+      return null;
+    },
+  };
+  const calldata = encodeErc20TransferCalldata(ethAddr, 1_000_000n);
+
+  await assert.rejects(
+    () =>
+      executeEip1193Payment(provider, {
+        kind: 'eip1193',
+        chainId: 1,
+        chainIdHex: '0x1',
+        recipient: ethAddr,
+        tx: { to: usdcAddr, value: '0x0', data: calldata },
+      }),
+    /tokenContract/i
+  );
+  await assert.rejects(
+    () =>
+      executeEip1193Payment(provider, {
+        kind: 'eip1193',
+        chainId: 1,
+        chainIdHex: '0x1',
+        recipient: ethAddr,
+        tokenContract: '   ',
+        tx: { to: usdcAddr, value: '0x0', data: calldata },
+      }),
+    /tokenContract/i
+  );
+  await assert.rejects(
+    () =>
+      executeEip1193Payment(provider, {
+        kind: 'eip1193',
+        chainId: 1,
+        chainIdHex: '0x1',
+        recipient: ethAddr,
+        tokenContract: '0xdAC17F958D2ee523a2206206994597C13D831ec7',
+        tx: { to: usdcAddr, value: '0x0', data: calldata },
+      }),
+    /tokenContract/i
+  );
+
+  const ok = await executeEip1193Payment(provider, {
+    kind: 'eip1193',
+    chainId: 1,
+    chainIdHex: '0x1',
+    recipient: ethAddr,
+    tokenContract: usdcAddr.toLowerCase(),
+    tx: { to: usdcAddr, value: '0x0', data: calldata },
+  });
+  assert.equal(ok.txHash, txHash);
+});
+
 

@@ -2,6 +2,11 @@ import type { AssetDef, AssetId, AssetNetworkPair, MaintainerConfig, NetworkDef 
 
 export const MAINTAINER_SUGGESTED_UNITS = '0.0055' as const;
 
+export const ASSET_DUST_MIN_ATOMIC: Readonly<Partial<Record<AssetId, bigint>>> = Object.freeze({
+  BTC: 546n,
+  DOGE: 1_000_000n,
+});
+
 export const NETWORKS: Readonly<Record<string, NetworkDef>> = Object.freeze({
   'bip122:000000000019d6689c085ae165831e93': {
     id: 'bip122:000000000019d6689c085ae165831e93',
@@ -282,4 +287,130 @@ export function getSupportedPair(assetId: string, networkId: string): AssetNetwo
 export function listSupportedPairs(assetId?: AssetId): readonly AssetNetworkPair[] {
   if (!assetId) return SUPPORTED_PAIRS;
   return SUPPORTED_PAIRS.filter((p) => p.assetId === assetId);
+}
+
+export function getMaintainerEconomicAssessment(
+  assetId: AssetId,
+  networkId: string
+): { belowDust: boolean; highUnitValue: boolean; feeToDonationWarning: boolean; note: string } {
+  switch (assetId) {
+    case 'DOGE':
+      return {
+        belowDust: true,
+        highUnitValue: false,
+        feeToDonationWarning: true,
+        note: '0.0055 DOGE (550,000 koinu) is below the 1,000,000 koinu (0.01 DOGE) network dust threshold; maintainer support is safely disabled on Dogecoin.',
+      };
+    case 'BTC':
+      return {
+        belowDust: false,
+        highUnitValue: true,
+        feeToDonationWarning: false,
+        note: '0.0055 BTC (550,000 sats) exceeds the 546-satoshi dust limit, but as a fixed unit amount on a high-value asset it can represent substantial financial value.',
+      };
+    case 'ETH':
+      return {
+        belowDust: false,
+        highUnitValue: true,
+        feeToDonationWarning: false,
+        note: `0.0055 ETH is a fixed high-unit-value contribution (not a percentage) and requires a separate ${networkId === 'eip155:8453' ? 'Base L2' : 'EVM'} transaction with gas.`,
+      };
+    case 'XMR':
+      return {
+        belowDust: false,
+        highUnitValue: true,
+        feeToDonationWarning: false,
+        note: '0.0055 XMR is a fixed high-unit-value contribution (not a percentage) and requires a separate Monero wallet transfer with tx fees.',
+      };
+    case 'BNB':
+      return {
+        belowDust: false,
+        highUnitValue: true,
+        feeToDonationWarning: false,
+        note: '0.0055 BNB is a fixed high-unit-value contribution (not a percentage) and requires a separate BNB Smart Chain transaction with gas.',
+      };
+    case 'SOL':
+      return {
+        belowDust: false,
+        highUnitValue: true,
+        feeToDonationWarning: false,
+        note: '0.0055 SOL is a fixed high-unit-value contribution (not a percentage); funded Solana recipient accounts must maintain ~0.00089 SOL rent exemption.',
+      };
+    case 'XRP':
+      return {
+        belowDust: false,
+        highUnitValue: false,
+        feeToDonationWarning: false,
+        note: '0.0055 XRP (5,500 drops) clears the XRPL fee on funded accounts, though unfunded XRPL accounts require a 1 XRP base reserve.',
+      };
+    case 'TRX':
+      return {
+        belowDust: false,
+        highUnitValue: false,
+        feeToDonationWarning: false,
+        note: '0.0055 TRX (5,500 sun) is deliverable to activated TRON accounts with free Bandwidth, though activating a new TRON account costs 1 TRX.',
+      };
+    case 'USDC':
+      if (networkId === 'eip155:1') {
+        return {
+          belowDust: false,
+          highUnitValue: false,
+          feeToDonationWarning: true,
+          note: '0.0055 USDC (~$0.0055) on Ethereum L1 requires a separate ERC-20 transfer whose L1 gas fee typically exceeds the $0.0055 contribution itself.',
+        };
+      }
+      if (networkId === 'eip155:8453') {
+        return {
+          belowDust: false,
+          highUnitValue: false,
+          feeToDonationWarning: false,
+          note: '0.0055 USDC (~$0.0055) on Base L2 has lower gas than Ethereum L1, though it still executes as a separate ERC-20 transaction.',
+        };
+      }
+      return {
+        belowDust: false,
+        highUnitValue: false,
+        feeToDonationWarning: false,
+        note: '0.0055 USDC (~$0.0055) on Solana requires a separate SPL transfer; if the recipient lacks an ATA, ~0.00204 SOL rent-exemption may apply.',
+      };
+    case 'USDT':
+      if (networkId === 'eip155:1') {
+        return {
+          belowDust: false,
+          highUnitValue: false,
+          feeToDonationWarning: true,
+          note: '0.0055 USDT (~$0.0055) on Ethereum L1 requires a separate ERC-20 transfer whose L1 gas fee typically exceeds the $0.0055 contribution itself.',
+        };
+      }
+      if (networkId === 'tron:0x2b6653dc' || networkId === 'tron:0x94a9059e') {
+        return {
+          belowDust: false,
+          highUnitValue: false,
+          feeToDonationWarning: true,
+          note: '0.0055 USDT (~$0.0055) as TRON TRC-20 consumes Energy/Bandwidth (or TRX burn) that typically exceeds the $0.0055 contribution itself.',
+        };
+      }
+      return {
+        belowDust: false,
+        highUnitValue: false,
+        feeToDonationWarning: false,
+        note: '0.0055 USDT (~$0.0055) on Solana requires a separate SPL transfer; if the recipient lacks an ATA, ~0.00204 SOL rent-exemption may apply.',
+      };
+    case 'DAI':
+      return {
+        belowDust: false,
+        highUnitValue: false,
+        feeToDonationWarning: networkId === 'eip155:1',
+        note: '0.0055 DAI (~$0.0055) on Ethereum L1 requires a separate ERC-20 transfer whose L1 gas fee typically exceeds the $0.0055 contribution itself.',
+      };
+    default: {
+      const a = (ASSETS as Record<string, AssetDef | undefined>)[String(assetId)];
+      return {
+        belowDust: false,
+        highUnitValue: Boolean(a?.highUnitValueWarning),
+        feeToDonationWarning: false,
+        note: `${MAINTAINER_SUGGESTED_UNITS} ${String(assetId)} is a fixed unit optional maintainer contribution.`,
+      };
+    }
+  }
 }

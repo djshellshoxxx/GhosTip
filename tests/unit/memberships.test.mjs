@@ -192,3 +192,48 @@ test('buildManualRecurringReminder includes RFC 5545 UID/DTSTAMP and credential 
   assert.equal(verifySupporterCredential({ ...cred, receiptTxHash: '' }, kp.publicKeyHex).valid, false);
 });
 
+test('decryptDigitalDownload rejects filename/mimeType mismatch and strips prototype keys', async () => {
+  const supporter = generateMessagingKeypair();
+  const payloadB64 = Buffer.from('clean-content').toString('base64');
+  const dl = await encryptDigitalDownload({
+    filename: 'notes.txt',
+    mimeType: 'text/plain',
+    contentBase64: payloadB64,
+    recipientPublicKeyHex: supporter.publicKeyHex,
+  });
+
+  await assert.rejects(
+    () => decryptDigitalDownload({ ...dl, filename: 'evil.exe' }, supporter.privateKeyHex),
+    /metadata/i
+  );
+  await assert.rejects(
+    () => decryptDigitalDownload({ ...dl, mimeType: 'application/x-msdownload' }, supporter.privateKeyHex),
+    /metadata/i
+  );
+
+  // Crafted encrypted JSON with __proto__ must not pollute Object.prototype
+  const shaHex = dl.sha256Hex;
+  const poisonedJson = `{"filename":"notes.txt","mimeType":"text/plain","sha256Hex":"${shaHex}","contentBase64":"${payloadB64}","__proto__":{"pollutedByDl":true}}`;
+  const env = await encryptForSupporter(poisonedJson, supporter.publicKeyHex, 'ghostip-digital-download-v1');
+  const out = await decryptDigitalDownload({ ...dl, envelope: env }, supporter.privateKeyHex);
+  assert.equal(out.filename, 'notes.txt');
+  assert.equal(({}).pollutedByDl, undefined);
+});
+
+test('buildManualRecurringReminder strips backslashes and Unicode control/BiDi chars from creatorName and ICS', () => {
+  const rem = buildManualRecurringReminder({
+    creatorName: 'Alice\\nEvil\u202EBob\u200B\u2066\ufeff\x07Test',
+    assetId: 'XMR',
+    networkId: 'monero:mainnet',
+    amountDecimal: '0.1',
+    cadenceDays: 30,
+    startIso: '2026-12-09T00:00:00Z',
+  });
+  assert.ok(!rem.creatorName.includes('\\'));
+  assert.ok(!/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(rem.creatorName));
+  const summaryLine = rem.icsCalendar.split('\r\n').find((l) => l.startsWith('SUMMARY:'));
+  assert.ok(summaryLine);
+  assert.ok(!summaryLine.includes('\\'));
+  assert.ok(!/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(summaryLine));
+});
+

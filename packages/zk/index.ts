@@ -30,10 +30,14 @@ function hexToScalarStrict(h: string): bigint | null {
 
 function randomScalarNonZero(): bigint {
   const buf = new Uint8Array(32);
-  while (true) {
-    globalThis.crypto.getRandomValues(buf);
-    const v = modN(bytesToBigInt(buf));
-    if (v > 0n && v < N) return v;
+  try {
+    while (true) {
+      globalThis.crypto.getRandomValues(buf);
+      const v = bytesToBigInt(buf);
+      if (v > 0n && v < N) return v;
+    }
+  } finally {
+    buf.fill(0);
   }
 }
 
@@ -192,6 +196,9 @@ export function proveCommitmentOpening(secret: PedersenCommitmentSecret, context
   if (secret.valueAtomic < 0n || secret.valueAtomic >= N) {
     throw new Error('Commitment value out of scalar field range.');
   }
+  if (secret.commitmentHex !== pointToHex(mulPoint(G, secret.valueAtomic).add(mulPoint(H, r)))) {
+    throw new Error('Commitment point does not match committed value and blinding scalar.');
+  }
   const kv = randomScalarNonZero();
   const kr = randomScalarNonZero();
   const A = mulPoint(G, kv).add(mulPoint(H, kr));
@@ -241,6 +248,9 @@ export function proveConservation(
     const rx = hexToScalarStrict(x.blindingHex);
     if (rx === null) throw new Error('Invalid input blinding scalar.');
     if (x.valueAtomic < 0n || x.valueAtomic >= N) throw new Error('Input value out of scalar range.');
+    if (x.commitmentHex !== pointToHex(mulPoint(G, x.valueAtomic).add(mulPoint(H, rx)))) {
+      throw new Error('Input commitment point does not match committed value and blinding scalar.');
+    }
     sumInV += x.valueAtomic;
     sumInR = modN(sumInR + rx);
   }
@@ -248,6 +258,9 @@ export function proveConservation(
     const ry = hexToScalarStrict(y.blindingHex);
     if (ry === null) throw new Error('Invalid output blinding scalar.');
     if (y.valueAtomic < 0n || y.valueAtomic >= N) throw new Error('Output value out of scalar range.');
+    if (y.commitmentHex !== pointToHex(mulPoint(G, y.valueAtomic).add(mulPoint(H, ry)))) {
+      throw new Error('Output commitment point does not match committed value and blinding scalar.');
+    }
     sumOutV += y.valueAtomic;
     sumOutR = modN(sumOutR + ry);
   }
@@ -338,6 +351,9 @@ export function proveTierThreshold(
   if (tierMinAtomic < 0n || tierMinAtomic >= N) {
     throw new Error('tierMinAtomic out of valid scalar range.');
   }
+  if (secret.valueAtomic < 0n || secret.valueAtomic >= N) {
+    throw new Error('Commitment value out of scalar field range.');
+  }
   const diff = secret.valueAtomic - tierMinAtomic;
   const maxDiff = (1n << BigInt(bits)) - 1n;
   if (diff < 0n || diff > maxDiff) {
@@ -350,6 +366,9 @@ export function proveTierThreshold(
   const commitPt = hexToPointStrict(secret.commitmentHex);
   if (!commitPt || commitPt.equals(Point.ZERO)) {
     throw new Error('Invalid commitment point.');
+  }
+  if (secret.commitmentHex !== pointToHex(mulPoint(G, secret.valueAtomic).add(mulPoint(H, totalR)))) {
+    throw new Error('Commitment point does not match committed value and blinding scalar.');
   }
 
   // Choose non-zero random blindings for bits 1..bits-1, then bind r_0 so sum(2^i * r_i) == totalR (mod N)
@@ -487,6 +506,13 @@ export function verifyTierThreshold(
   return reconstructed.equals(expectedDiffPoint);
 }
 
+/**
+ * Zero-knowledge Balance Threshold Proof over a set of Pedersen commitments.
+ *
+ * Security caveat: summed commitments must individually be range-constrained
+ * before aggregation to prevent scalar-order wraparound attacks if commitments
+ * originate from untrusted signers.
+ */
 export function proveBalanceThreshold(
   commitments: readonly PedersenCommitmentSecret[],
   minTotalAtomic: bigint,
@@ -512,6 +538,9 @@ export function proveBalanceThreshold(
     const r = hexToScalarStrict(c.blindingHex);
     if (r === null || r === 0n) throw new Error('Invalid blinding scalar in commitment.');
     if (c.valueAtomic < 0n || c.valueAtomic >= N) throw new Error('Commitment value out of scalar range.');
+    if (c.commitmentHex !== pointToHex(mulPoint(G, c.valueAtomic).add(mulPoint(H, r)))) {
+      throw new Error('Commitment point does not match committed value and blinding scalar.');
+    }
     totalV += c.valueAtomic;
     totalR = modN(totalR + r);
   }

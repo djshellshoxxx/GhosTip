@@ -2,18 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { sha256 } from '@noble/hashes/sha2.js';
-import { bech32m, base58xrp, createBase58check } from '@scure/base';
+import { secp256k1 } from '@noble/curves/secp256k1.js';
+import { bech32m, base58xrp, createBase58check, hex } from '@scure/base';
 import {
   ASSETS,
+  ASSET_DUST_MIN_ATOMIC,
   NETWORKS,
   MAINTAINER_SUGGESTED_UNITS,
   DEFAULT_MAINTAINER_CONFIG,
   getAsset,
   getNetwork,
   listSupportedPairs,
+  getMaintainerEconomicAssessment,
   validateMaintainerConfig,
   validateWatchOnlyExtendedPubKey,
   validateAddressForPair,
+  decodeXrpCanonicalAccount,
 } from '../../.build/esm/packages/registry/index.js';
 
 import {
@@ -226,14 +230,21 @@ test('maintainer support adds 0.0055 units ON TOP of creator donation when owner
   assert.equal(declined.totalAtomic, '100000000000000000');
 });
 
-test('watch-only extended public key validator accepts xpub/ypub/zpub/tpub and rejects xprv, bad checksums, and network mismatches', () => {
+test('watch-only extended public key validator accepts xpub/ypub/zpub/tpub and rejects xprv, bad checksums, off-curve points, and network mismatches', () => {
   const b58chk = createBase58check(sha256);
-  const makeExtKey = (versionBytes, zeroChain = false, badPubPrefix = false) => {
+  const validPub = secp256k1.getPublicKey(new Uint8Array(32).fill(9), true);
+  const makeExtKey = (versionBytes, zeroChain = false, badPubPrefix = false, offCurve = false) => {
     const raw = new Uint8Array(78);
     raw.set(versionBytes, 0);
     if (!zeroChain) raw.fill(7, 13, 45);
-    raw[45] = badPubPrefix ? 0x04 : 0x02;
-    raw.fill(9, 46, 78);
+    if (offCurve) {
+      raw[45] = 0x02;
+      const pHex = secp256k1.Point.Fp.ORDER.toString(16).padStart(64, '0');
+      raw.set(hex.decode(pHex), 46);
+    } else {
+      raw.set(validPub, 45);
+      if (badPubPrefix) raw[45] = 0x04;
+    }
     return b58chk.encode(raw);
   };
 
@@ -243,6 +254,7 @@ test('watch-only extended public key validator accepts xpub/ypub/zpub/tpub and r
   const secretXprv = makeExtKey([0x04, 0x88, 0xad, 0xe4]);
   const zeroChainXpub = makeExtKey([0x04, 0x88, 0xb2, 0x1e], true, false);
   const badPubXpub = makeExtKey([0x04, 0x88, 0xb2, 0x1e], false, true);
+  const offCurveXpub = makeExtKey([0x04, 0x88, 0xb2, 0x1e], false, false, true);
 
   assert.equal(validateWatchOnlyExtendedPubKey(validXpub, false).valid, true);
   assert.equal(validateWatchOnlyExtendedPubKey(validXpub, false).addressType, 'watch-only-xpub');
@@ -253,6 +265,9 @@ test('watch-only extended public key validator accepts xpub/ypub/zpub/tpub and r
   assert.equal(validateWatchOnlyExtendedPubKey(secretXprv, false).valid, false);
   assert.equal(validateWatchOnlyExtendedPubKey(zeroChainXpub, false).valid, false);
   assert.equal(validateWatchOnlyExtendedPubKey(badPubXpub, false).valid, false);
+  const offCurveRes = validateWatchOnlyExtendedPubKey(offCurveXpub, false);
+  assert.equal(offCurveRes.valid, false);
+  assert.match(offCurveRes.error, /curve point/i);
   assert.equal(validateWatchOnlyExtendedPubKey(validXpub.slice(0, -1) + '1', false).valid, false);
 });
 
@@ -304,4 +319,267 @@ test('address validator rejects BTC witness > 1 and BiDi/zero-width spoofing, an
   });
   assert.equal(intent.creatorRecipient.destinationTag, String(tag));
 });
+
+test('formatAtomicToDecimal rejects invalid decimals bounds', () => {
+  assert.throws(() => formatAtomicToDecimal(100n, -1));
+  assert.throws(() => formatAtomicToDecimal(100n, 19));
+  assert.throws(() => formatAtomicToDecimal(100n, 1.5));
+  assert.throws(() => formatAtomicToDecimal(100n, Number.NaN));
+});
+
+test('validateMaintainerConfig rejects non-boolean enabled, array recipients, and prototype-pollution keys', () => {
+  assert.equal(
+    validateMaintainerConfig({
+      schema: 'ghostip.maintainer.v1',
+      enabled: 'true',
+      ownerVerifiedAt: '2026-12-09T00:00:00Z',
+      recipients: {},
+    }).valid,
+    false
+  );
+  assert.equal(
+    validateMaintainerConfig({
+      schema: 'ghostip.maintainer.v1',
+      enabled: false,
+      recipients: [],
+    }).valid,
+    false
+  );
+  assert.equal(
+    validateMaintainerConfig({
+      schema: 'ghostip.maintainer.v1',
+      enabled: false,
+      recipients: { constructor: { address: 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4' } },
+    }).valid,
+    false
+  );
+  assert.equal(
+    validateMaintainerConfig({
+      schema: 'ghostip.maintainer.v1',
+      enabled: false,
+      recipients: { prototype: { address: 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4' } },
+    }).valid,
+    false
+  );
+  const protoDefined = {};
+  Object.defineProperty(protoDefined, '__proto__', {
+    value: { address: 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4' },
+    enumerable: true,
+  });
+  assert.equal(
+    validateMaintainerConfig({
+      schema: 'ghostip.maintainer.v1',
+      enabled: false,
+      recipients: protoDefined,
+    }).valid,
+    false
+  );
+  const jsonProto = JSON.parse('{"schema":"ghostip.maintainer.v1","enabled":false,"recipients":{"__proto__":{"address":"bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"}}}');
+  assert.equal(validateMaintainerConfig(jsonProto).valid, false);
+});
+
+test('getMaintainerEconomicAssessment covers all 11 supported assets without changing 0.0055', () => {
+  assert.equal(MAINTAINER_SUGGESTED_UNITS, '0.0055');
+  assert.equal(ASSET_DUST_MIN_ATOMIC.BTC, 546n);
+  assert.equal(ASSET_DUST_MIN_ATOMIC.DOGE, 1_000_000n);
+
+  const pairs = [
+    ['BTC', 'bip122:000000000019d6689c085ae165831e93'],
+    ['ETH', 'eip155:1'],
+    ['XMR', 'monero:mainnet'],
+    ['BNB', 'eip155:56'],
+    ['SOL', 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp'],
+    ['XRP', 'xrpl:mainnet'],
+    ['TRX', 'tron:0x2b6653dc'],
+    ['DOGE', 'bip122:1a91e3dace36e2be3bf030a65679fe82'],
+    ['USDC', 'eip155:1'],
+    ['USDT', 'eip155:1'],
+    ['DAI', 'eip155:1'],
+  ];
+  for (const [assetId, networkId] of pairs) {
+    const res = getMaintainerEconomicAssessment(assetId, networkId);
+    assert.equal(typeof res.belowDust, 'boolean', assetId);
+    assert.equal(typeof res.highUnitValue, 'boolean', assetId);
+    assert.equal(typeof res.feeToDonationWarning, 'boolean', assetId);
+    assert.ok(typeof res.note === 'string' && res.note.length > 0, `empty note for ${assetId}`);
+  }
+
+  const doge = getMaintainerEconomicAssessment('DOGE', 'bip122:1a91e3dace36e2be3bf030a65679fe82');
+  assert.equal(doge.belowDust, true);
+  assert.match(doge.note, /dust|0\.01 DOGE|1,000,000/i);
+
+  for (const hv of ['BTC', 'ETH', 'XMR', 'BNB', 'SOL']) {
+    const netId = pairs.find(([a]) => a === hv)[1];
+    assert.equal(getMaintainerEconomicAssessment(hv, netId).highUnitValue, true);
+  }
+  for (const sc of ['USDC', 'USDT', 'DAI']) {
+    assert.equal(getMaintainerEconomicAssessment(sc, 'eip155:1').feeToDonationWarning, true);
+  }
+  assert.match(getMaintainerEconomicAssessment('XRP', 'xrpl:mainnet').note, /1 XRP/i);
+});
+
+test('DOGE 0.0055 below-dust safely disables maintainer support without blocking creator donations', () => {
+  const b58chk = createBase58check(sha256);
+  const dogeCreator = b58chk.encode(new Uint8Array([0x1e, ...new Uint8Array(20).fill(0x11)]));
+  const dogeMaint = b58chk.encode(new Uint8Array([0x1e, ...new Uint8Array(20).fill(0x22)]));
+  const ownerCfg = {
+    schema: 'ghostip.maintainer.v1',
+    enabled: true,
+    ownerVerifiedAt: '2026-12-09T00:00:00Z',
+    recipients: {
+      'DOGE@bip122:1a91e3dace36e2be3bf030a65679fe82': { address: dogeMaint },
+    },
+  };
+  const intent = createDonationIntent({
+    assetId: 'DOGE',
+    networkId: 'bip122:1a91e3dace36e2be3bf030a65679fe82',
+    creatorRecipient: { address: dogeCreator },
+    creatorAmountDecimal: '5',
+    includeMaintainerSupport: true,
+    maintainerExplicitConsent: true,
+    maintainerConfig: ownerCfg,
+  });
+  assert.equal(intent.creatorAmountAtomic, '500000000');
+  assert.equal(intent.maintainerSupport.available, false);
+  assert.equal(intent.maintainerSupport.authorized, false);
+  assert.equal(intent.maintainerSupport.amountAtomic, '0');
+  assert.equal(intent.totalAtomic, '500000000');
+  assert.match(intent.maintainerSupport.reason, /dust/i);
+  assert.ok(intent.warnings.some((w) => /dust/i.test(w)));
+});
+
+test('createDonationIntent normalizes/clones maintainer recipient and rejects secret or BiDi creatorRecipient.memo', () => {
+  const lowerMaint = '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48';
+  const maintEntry = { address: lowerMaint, memo: '  support  ' };
+  const ownerCfg = {
+    schema: 'ghostip.maintainer.v1',
+    enabled: true,
+    ownerVerifiedAt: '2026-12-09T00:00:00Z',
+    recipients: { 'ETH@eip155:1': maintEntry },
+  };
+  const intent = createDonationIntent({
+    assetId: 'ETH',
+    networkId: 'eip155:1',
+    creatorRecipient: {
+      address: '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed',
+      memo: '  ' + 'a'.repeat(150) + '  ',
+    },
+    creatorAmountDecimal: '0.1',
+    includeMaintainerSupport: true,
+    maintainerExplicitConsent: true,
+    maintainerConfig: ownerCfg,
+  });
+  assert.equal(intent.maintainerSupport.recipient.address, '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48');
+  assert.equal(intent.maintainerSupport.recipient.memo, 'support');
+  assert.equal(intent.creatorRecipient.memo.length, 120);
+
+  // Caller mutation must not affect intent
+  maintEntry.address = '0x000000000000000000000000000000000000dead';
+  maintEntry.memo = 'mutated';
+  assert.equal(intent.maintainerSupport.recipient.address, '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48');
+  assert.equal(intent.maintainerSupport.recipient.memo, 'support');
+
+  // BTC intent also discloses non-atomic static URI handoff
+  const btcCfg = {
+    schema: 'ghostip.maintainer.v1',
+    enabled: true,
+    ownerVerifiedAt: '2026-12-09T00:00:00Z',
+    recipients: { 'BTC@bip122:000000000019d6689c085ae165831e93': { address: 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4' } },
+  };
+  const btcIntent = createDonationIntent({
+    assetId: 'BTC',
+    networkId: 'bip122:000000000019d6689c085ae165831e93',
+    creatorRecipient: { address: 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4' },
+    creatorAmountDecimal: '0.01',
+    includeMaintainerSupport: true,
+    maintainerExplicitConsent: true,
+    maintainerConfig: btcCfg,
+  });
+  assert.equal(btcIntent.maintainerSupport.atomicWithCreator, false);
+  assert.ok(btcIntent.warnings.some((w) => /not atomic/i.test(w)));
+
+  // Reject secret and BiDi/control characters in creatorRecipient.memo
+  assert.throws(() =>
+    createDonationIntent({
+      assetId: 'SOL',
+      networkId: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
+      creatorRecipient: {
+        address: 'vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36ZEGQp',
+        memo: 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about',
+      },
+      creatorAmountDecimal: '0.5',
+    })
+  );
+  assert.throws(() =>
+    createDonationIntent({
+      assetId: 'SOL',
+      networkId: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
+      creatorRecipient: {
+        address: 'vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36ZEGQp',
+        memo: 'hello\u202eworld',
+      },
+      creatorAmountDecimal: '0.5',
+    })
+  );
+  assert.throws(() =>
+    createDonationIntent({
+      assetId: 'SOL',
+      networkId: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
+      creatorRecipient: {
+        address: 'vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36ZEGQp',
+        memo: 'hello\nworld',
+      },
+      creatorAmountDecimal: '0.5',
+    })
+  );
+});
+
+test('decodeXrpCanonicalAccount decodes Classic r-address and X-Address to identical 20-byte AccountID hex', () => {
+  const h20 = new Uint8Array(20);
+  for (let i = 0; i < 20; i++) h20[i] = i + 1;
+  const expectedHex = hex.encode(h20).toLowerCase();
+
+  const classicPayload = new Uint8Array(21);
+  classicPayload[0] = 0x00;
+  classicPayload.set(h20, 1);
+  const classicCsum = sha256(sha256(classicPayload)).slice(0, 4);
+  const classicFull = new Uint8Array(25);
+  classicFull.set(classicPayload);
+  classicFull.set(classicCsum, 21);
+  const classicAddr = base58xrp.encode(classicFull);
+
+  const xPayload = new Uint8Array(31);
+  xPayload[0] = 0x05;
+  xPayload[1] = 0x44;
+  xPayload.set(h20, 2);
+  xPayload[22] = 0x01;
+  const tag = 987654;
+  xPayload[23] = tag & 0xff;
+  xPayload[24] = (tag >>> 8) & 0xff;
+  xPayload[25] = (tag >>> 16) & 0xff;
+  xPayload[26] = (tag >>> 24) & 0xff;
+  const xCsum = sha256(sha256(xPayload)).slice(0, 4);
+  const xFull = new Uint8Array(35);
+  xFull.set(xPayload);
+  xFull.set(xCsum, 31);
+  const xAddr = base58xrp.encode(xFull);
+
+  const decClassic = decodeXrpCanonicalAccount(classicAddr, false);
+  assert.equal(decClassic.valid, true);
+  assert.equal(decClassic.addressType, 'classic');
+  assert.equal(decClassic.accountIdHex, expectedHex);
+  assert.equal(decClassic.embeddedDestinationTag, undefined);
+
+  const decX = decodeXrpCanonicalAccount(xAddr, false);
+  assert.equal(decX.valid, true);
+  assert.equal(decX.addressType, 'x-address');
+  assert.equal(decX.accountIdHex, expectedHex);
+  assert.equal(decX.embeddedDestinationTag, tag);
+
+  // Equivalence & negative checks
+  assert.equal(decClassic.accountIdHex, decX.accountIdHex);
+  assert.equal(decodeXrpCanonicalAccount(xAddr, true).valid, false);
+  assert.equal(decodeXrpCanonicalAccount(classicAddr.slice(0, -1) + 'X', false).valid, false);
+});
+
 

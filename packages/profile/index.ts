@@ -195,18 +195,22 @@ export function signCreatorProfile(
 ): SignedCreatorProfile {
   const profile = sanitizePublicProfile(profileInput as unknown as Record<string, unknown>);
   const privBytes = hex.decode(privateKeyHex);
-  if (privBytes.length !== 32) throw new Error('Ed25519 private key must be 32 bytes (64 hex chars).');
-  const pubBytes = ed25519.getPublicKey(privBytes);
-  const digestHex = computeProfileDigest(profile);
-  const sigBytes = ed25519.sign(hex.decode(digestHex), privBytes);
-  return {
-    schema: 'ghostip.signed-profile.v1',
-    profile,
-    profileDigestHex: digestHex,
-    publicKeyHex: hex.encode(pubBytes),
-    signatureHex: hex.encode(sigBytes),
-    rotations: [...rotations],
-  };
+  try {
+    if (privBytes.length !== 32) throw new Error('Ed25519 private key must be 32 bytes (64 hex chars).');
+    const pubBytes = ed25519.getPublicKey(privBytes);
+    const digestHex = computeProfileDigest(profile);
+    const sigBytes = ed25519.sign(hex.decode(digestHex), privBytes);
+    return {
+      schema: 'ghostip.signed-profile.v1',
+      profile,
+      profileDigestHex: digestHex,
+      publicKeyHex: hex.encode(pubBytes),
+      signatureHex: hex.encode(sigBytes),
+      rotations: [...rotations],
+    };
+  } finally {
+    privBytes.fill(0);
+  }
 }
 
 export function rotateCreatorKey(
@@ -221,53 +225,81 @@ export function rotateCreatorKey(
     throw new Error(`Cannot rotate invalid signed profile: ${currentCheck.error}`);
   }
   const oldPriv = hex.decode(oldPrivateKeyHex);
-  const derivedOldPubHex = hex.encode(ed25519.getPublicKey(oldPriv));
-  if (derivedOldPubHex !== currentSigned.publicKeyHex) {
-    throw new Error('Old private key does not match the current active profile public key.');
-  }
-  const newPriv = hex.decode(newPrivateKeyHex);
-  const derivedNewPubHex = hex.encode(ed25519.getPublicKey(newPriv));
-  if (derivedNewPubHex !== newPublicKeyHex.toLowerCase()) {
-    throw new Error('New private key does not match newPublicKeyHex.');
-  }
-  if (derivedOldPubHex === derivedNewPubHex) {
-    throw new Error('Rotation target key must differ from current active key.');
-  }
+  let newPriv: Uint8Array | undefined;
+  try {
+    const derivedOldPubHex = hex.encode(ed25519.getPublicKey(oldPriv));
+    if (derivedOldPubHex !== currentSigned.publicKeyHex) {
+      throw new Error('Old private key does not match the current active profile public key.');
+    }
+    newPriv = hex.decode(newPrivateKeyHex);
+    const derivedNewPubHex = hex.encode(ed25519.getPublicKey(newPriv));
+    if (derivedNewPubHex !== newPublicKeyHex.toLowerCase()) {
+      throw new Error('New private key does not match newPublicKeyHex.');
+    }
+    if (derivedOldPubHex === derivedNewPubHex) {
+      throw new Error('Rotation target key must differ from current active key.');
+    }
 
-  const prevMs = currentSigned.rotations.length > 0
-    ? Date.parse(currentSigned.rotations[currentSigned.rotations.length - 1]!.rotatedAtIso)
-    : 0;
-  const nowMs = Math.max(Date.now(), prevMs);
-  const rotatedAtIso = new Date(nowMs).toISOString();
+    const prevMs = currentSigned.rotations.length > 0
+      ? Date.parse(currentSigned.rotations[currentSigned.rotations.length - 1]!.rotatedAtIso)
+      : 0;
+    const nowMs = Math.max(Date.now(), prevMs);
+    const rotatedAtIso = new Date(nowMs).toISOString();
 
-  const unsignedCert = {
-    schema: 'ghostip.key-rotation.v1' as const,
-    oldPublicKeyHex: derivedOldPubHex,
-    newPublicKeyHex: derivedNewPubHex,
-    rotatedAtIso,
-    reason: cleanText(reason || 'Key rotation', 140) || 'Key rotation',
-  };
-  const sigByOld = ed25519.sign(rotationSigningBytes(unsignedCert), oldPriv);
-  const cert: KeyRotationCertificate = {
-    ...unsignedCert,
-    signatureByOldKeyHex: hex.encode(sigByOld),
-  };
+    const unsignedCert = {
+      schema: 'ghostip.key-rotation.v1' as const,
+      oldPublicKeyHex: derivedOldPubHex,
+      newPublicKeyHex: derivedNewPubHex,
+      rotatedAtIso,
+      reason: cleanText(reason || 'Key rotation', 140) || 'Key rotation',
+    };
+    const sigByOld = ed25519.sign(rotationSigningBytes(unsignedCert), oldPriv);
+    const cert: KeyRotationCertificate = {
+      ...unsignedCert,
+      signatureByOldKeyHex: hex.encode(sigByOld),
+    };
 
-  return signCreatorProfile(
-    { ...currentSigned.profile, updatedAtIso: rotatedAtIso },
-    newPrivateKeyHex,
-    [...currentSigned.rotations, cert]
-  );
+    return signCreatorProfile(
+      { ...currentSigned.profile, updatedAtIso: rotatedAtIso },
+      newPrivateKeyHex,
+      [...currentSigned.rotations, cert]
+    );
+  } finally {
+    oldPriv.fill(0);
+    if (newPriv) newPriv.fill(0);
+  }
 }
 
 const LOWER_HEX64_RE = /^[0-9a-f]{64}$/;
 const LOWER_HEX128_RE = /^[0-9a-f]{128}$/;
+const ALLOWED_SIGNED_KEYS = new Set([
+  'schema',
+  'profile',
+  'profileDigestHex',
+  'publicKeyHex',
+  'signatureHex',
+  'rotations',
+]);
+const ALLOWED_ROTATION_KEYS = new Set([
+  'schema',
+  'oldPublicKeyHex',
+  'newPublicKeyHex',
+  'rotatedAtIso',
+  'reason',
+  'signatureByOldKeyHex',
+]);
 
 export function verifySignedProfile(signed: SignedCreatorProfile): ProfileVerificationResult {
-  if (!signed || typeof signed !== 'object' || signed.schema !== 'ghostip.signed-profile.v1') {
+  if (!signed || typeof signed !== 'object' || Array.isArray(signed) || signed.schema !== 'ghostip.signed-profile.v1') {
     return { valid: false, error: 'Unsupported signed profile schema.', rotationCount: 0 };
   }
   try {
+    assertNoPrototypePollution(signed);
+    for (const k of Object.keys(signed as unknown as Record<string, unknown>)) {
+      if (!ALLOWED_SIGNED_KEYS.has(k)) {
+        return { valid: false, error: `Unauthenticated extra field "${k}" in signed profile envelope.`, rotationCount: 0 };
+      }
+    }
     if (
       !LOWER_HEX64_RE.test(signed.publicKeyHex) ||
       !LOWER_HEX64_RE.test(signed.profileDigestHex) ||
@@ -276,6 +308,13 @@ export function verifySignedProfile(signed: SignedCreatorProfile): ProfileVerifi
       return { valid: false, error: 'Malformed lowercase Ed25519 key, digest, or signature hex.', rotationCount: 0 };
     }
     const clean = sanitizePublicProfile(signed.profile as unknown as Record<string, unknown>);
+    if (canonicalJson(signed.profile) !== canonicalJson(clean)) {
+      return {
+        valid: false,
+        error: 'Profile contains unnormalized addresses, disallowed BiDi/control characters, or unauthenticated extra fields.',
+        rotationCount: 0,
+      };
+    }
     const expectedDigest = computeProfileDigest(clean);
     if (expectedDigest !== signed.profileDigestHex) {
       return { valid: false, error: 'Profile digest mismatch (profile content was modified).', rotationCount: 0 };
@@ -306,8 +345,13 @@ export function verifySignedProfile(signed: SignedCreatorProfile): ProfileVerifi
       let prevTime = -Infinity;
 
       for (const cert of rotations) {
-        if (!cert || cert.schema !== 'ghostip.key-rotation.v1') {
+        if (!cert || typeof cert !== 'object' || Array.isArray(cert) || cert.schema !== 'ghostip.key-rotation.v1') {
           return { valid: false, error: 'Invalid key rotation certificate schema.', rotationCount: rotations.length };
+        }
+        for (const k of Object.keys(cert as unknown as Record<string, unknown>)) {
+          if (!ALLOWED_ROTATION_KEYS.has(k)) {
+            return { valid: false, error: `Unauthenticated extra field "${k}" in key rotation certificate.`, rotationCount: rotations.length };
+          }
         }
         if (
           !LOWER_HEX64_RE.test(cert.oldPublicKeyHex) ||
@@ -322,9 +366,12 @@ export function verifySignedProfile(signed: SignedCreatorProfile): ProfileVerifi
         if (cert.oldPublicKeyHex === cert.newPublicKeyHex || seenKeys.has(cert.newPublicKeyHex)) {
           return { valid: false, error: 'Cyclic or self-referential key rotation detected.', rotationCount: rotations.length };
         }
-        const currTime = Date.parse(cert.rotatedAtIso);
+        const currTime = typeof cert.rotatedAtIso === 'string' ? Date.parse(cert.rotatedAtIso) : NaN;
         if (Number.isNaN(currTime) || currTime < prevTime) {
           return { valid: false, error: 'Invalid or non-monotonic rotation timestamp.', rotationCount: rotations.length };
+        }
+        if (typeof cert.reason !== 'string' || cert.reason !== cleanText(cert.reason, 140)) {
+          return { valid: false, error: 'Invalid or unsafe rotation reason in key rotation certificate.', rotationCount: rotations.length };
         }
         const unsignedCert = {
           schema: cert.schema,
@@ -400,7 +447,12 @@ export function decodeProfileFromHash(rawHash: string): CreatorProfile | SignedC
   if (!cleaned || cleaned.length > MAX_HASH_PAYLOAD_LEN) {
     throw new Error('Invalid or oversized profile URL fragment.');
   }
-  const parsed = JSON.parse(utf8.encode(base64urlnopad.decode(cleaned))) as unknown;
+  const parsed = JSON.parse(utf8.encode(base64urlnopad.decode(cleaned)), (k, v) => {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') {
+      throw new Error(`Prohibited prototype-pollution key "${k}" in profile payload.`);
+    }
+    return v;
+  }) as unknown;
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('Profile URL fragment must decode to a JSON object.');
   }
@@ -410,7 +462,22 @@ export function decodeProfileFromHash(rawHash: string): CreatorProfile | SignedC
     const signed = rec as unknown as SignedCreatorProfile;
     const check = verifySignedProfile(signed);
     if (!check.valid) throw new Error(`Tampered signed profile in URL hash: ${check.error}`);
-    return signed;
+    const cleanRotations: KeyRotationCertificate[] = (signed.rotations ?? []).map((cert) => ({
+      schema: cert.schema,
+      oldPublicKeyHex: cert.oldPublicKeyHex,
+      newPublicKeyHex: cert.newPublicKeyHex,
+      rotatedAtIso: cert.rotatedAtIso,
+      reason: cert.reason,
+      signatureByOldKeyHex: cert.signatureByOldKeyHex,
+    }));
+    return {
+      schema: signed.schema,
+      profile: sanitizePublicProfile(signed.profile as unknown as Record<string, unknown>),
+      profileDigestHex: signed.profileDigestHex,
+      publicKeyHex: signed.publicKeyHex,
+      signatureHex: signed.signatureHex,
+      rotations: cleanRotations,
+    };
   }
   return sanitizePublicProfile(rec);
 }

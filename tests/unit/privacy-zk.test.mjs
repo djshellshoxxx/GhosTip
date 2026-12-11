@@ -9,6 +9,7 @@ import {
   isValidTorV3OnionHost,
   isValidI2pHost,
   validateIpfsCid,
+  sanitizeSafePublicUrl,
   createGhostPayAdapterV1,
   createSignedNostrProfileEvent,
   createSignedNostrAnnouncementEvent,
@@ -236,5 +237,85 @@ test('ZK balance threshold, reputation threshold, duplicate commitment rejection
   const l2 = c2.commitmentHex;
   const l3 = createPedersenCommitment(100n).commitmentHex;
   assert.notEqual(buildMerkleRoot([l1, l2, l3]), buildMerkleRoot([l1, l2, l3, l3]));
+});
+
+test('Nostr rejects javascript:/unsafe URLs and accepts valid Tor v3 .onion URLs via sanitizeSafePublicUrl', () => {
+  const kp = generateCreatorKeypair();
+  const onionHost = deriveTorV3OnionFromPubkey(hex.decode(kp.publicKeyHex));
+  const onionUrl = `http://${onionHost}/GhosTip/`;
+
+  assert.equal(sanitizeSafePublicUrl('https://djshellshoxxx.github.io/GhosTip/'), 'https://djshellshoxxx.github.io/GhosTip/');
+  assert.equal(sanitizeSafePublicUrl(onionUrl), onionUrl);
+  assert.equal(sanitizeSafePublicUrl('http://ghostip.i2p/'), 'http://ghostip.i2p/');
+  assert.equal(sanitizeSafePublicUrl('http://localhost:8080/'), 'http://localhost:8080/');
+  assert.equal(sanitizeSafePublicUrl('https://example.com/' + 'a'.repeat(220)).length, 200);
+
+  for (const bad of [
+    'javascript:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    'vbscript:msgbox(1)',
+    'http://clearnet.example.com/',
+    'https://user:pass@example.com/',
+    'http://' + 'a'.repeat(56) + '.onion/',
+    'not-a-url',
+  ]) {
+    assert.throws(() => sanitizeSafePublicUrl(bad));
+  }
+
+  assert.throws(() =>
+    createSignedNostrProfileEvent({
+      name: 'Mallory',
+      about: 'XSS',
+      ghostipUrl: 'javascript:alert(1)',
+    })
+  );
+  assert.throws(() =>
+    createSignedNostrAnnouncementEvent({
+      content: 'XSS',
+      ghostipUrl: 'javascript:alert(1)',
+    })
+  );
+  assert.throws(() =>
+    createSignedNostrProfileEvent({
+      name: 'Bob',
+      about: 'Short key',
+      ghostipUrl: onionUrl,
+      privateKeyHex: 'abcd',
+    })
+  );
+  assert.throws(() =>
+    createSignedNostrAnnouncementEvent({
+      content: 'Short key',
+      ghostipUrl: onionUrl,
+      privateKeyHex: 'abcd',
+    })
+  );
+
+  const prof = createSignedNostrProfileEvent({
+    name: 'TorCreator',
+    about: 'Private',
+    ghostipUrl: onionUrl,
+  });
+  assert.equal(verifyNostrEvent(prof.event), true);
+  assert.equal(JSON.parse(prof.event.content).website, onionUrl);
+});
+
+test('ZK provers reject mismatched commitment/blinding pairs across opening, tier threshold, conservation, and balance proofs', () => {
+  const c1 = createPedersenCommitment(200n);
+  const c2 = createPedersenCommitment(300n);
+  const wrongBlind = '00'.repeat(31) + '07';
+
+  assert.throws(() => proveCommitmentOpening({ ...c1, commitmentHex: c2.commitmentHex }, 'ctx'));
+  assert.throws(() => proveCommitmentOpening({ ...c1, blindingHex: wrongBlind }, 'ctx'));
+
+  assert.throws(() => proveTierThreshold({ ...c1, commitmentHex: c2.commitmentHex }, 100n, 8, 'ctx'));
+  assert.throws(() => proveTierThreshold({ ...c1, blindingHex: wrongBlind }, 100n, 8, 'ctx'));
+
+  const out = createPedersenCommitment(200n);
+  assert.throws(() => proveConservation([{ ...c1, commitmentHex: c2.commitmentHex }], [out], 'ctx'));
+  assert.throws(() => proveConservation([c1], [{ ...out, commitmentHex: c2.commitmentHex }], 'ctx'));
+
+  assert.throws(() => proveBalanceThreshold([{ ...c1, commitmentHex: c2.commitmentHex }, c2], 100n, 16, 'ctx'));
+  assert.throws(() => proveBalanceThreshold([{ ...c1, blindingHex: wrongBlind }, c2], 100n, 16, 'ctx'));
 });
 

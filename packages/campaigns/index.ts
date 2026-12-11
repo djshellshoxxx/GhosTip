@@ -149,24 +149,40 @@ export function createCampaign(input: {
   }
 
   let totalBps = 0;
-  for (const r of input.recipients) {
+  const recipients: SplitRecipient[] = input.recipients.map((r) => {
     if (!Number.isInteger(r.shareBps) || r.shareBps <= 0) {
       throw new Error(`Invalid split shareBps for ${r.label}`);
     }
     const valid = validateAddressForPair(input.assetId, input.networkId, { address: r.address });
     if (!valid.valid) throw new Error(`Invalid campaign recipient address for ${r.label}: ${valid.error}`);
     totalBps += r.shareBps;
-  }
+    return {
+      ...r,
+      address: valid.normalizedAddress ?? r.address.trim(),
+    };
+  });
   if (totalBps !== 10_000) {
     throw new Error(`Campaign split shares must sum to exactly 10000 bps (got ${totalBps}).`);
   }
 
-  const milestones: CampaignMilestone[] = (input.milestones ?? []).map((m) => ({
-    id: m.id.trim().slice(0, 64),
-    title: m.title.trim().slice(0, 100),
-    targetDecimal: m.targetDecimal.trim(),
-    targetAtomic: parseDecimalToAtomic(m.targetDecimal, pair.decimals).toString(),
-  }));
+  const seenMilestoneIds = new Set<string>();
+  const milestones: CampaignMilestone[] = (input.milestones ?? []).map((m) => {
+    const mid = String(m.id ?? '').trim().slice(0, 64);
+    const mtitle = String(m.title ?? '').trim().slice(0, 100);
+    if (!mid || !mtitle) {
+      throw new Error('Campaign milestone id and title must be non-empty.');
+    }
+    if (seenMilestoneIds.has(mid)) {
+      throw new Error(`Duplicate campaign milestone id "${mid}".`);
+    }
+    seenMilestoneIds.add(mid);
+    return {
+      id: mid,
+      title: mtitle,
+      targetDecimal: m.targetDecimal.trim(),
+      targetAtomic: parseDecimalToAtomic(m.targetDecimal, pair.decimals).toString(),
+    };
+  });
 
   return {
     schema: 'ghostip.campaign.v1',
@@ -177,7 +193,7 @@ export function createCampaign(input: {
     decimals: pair.decimals,
     goalAtomic: goalAtomic.toString(),
     deadlineIso: input.deadlineIso,
-    recipients: input.recipients,
+    recipients,
     milestones,
   };
 }
@@ -469,7 +485,8 @@ export function createPaymentStreamSchedule(input: {
   const tranches: PaymentStreamTranche[] = [];
 
   for (let i = 0; i < input.intervals; i++) {
-    const unlockMs = cliffEndMs + Math.floor(((i + 1) * totalDurMs) / input.intervals);
+    const offsetMs = Number((BigInt(i + 1) * BigInt(totalDurMs)) / BigInt(input.intervals));
+    const unlockMs = cliffEndMs + offsetMs;
     const amt = i === input.intervals - 1 ? base + rem : base;
     tranches.push({
       index: i + 1,
@@ -508,19 +525,23 @@ export function castSignedVote(input: {
     throw new Error('Invalid or prohibited ballot choice.');
   }
   const priv = hex.decode(input.voterPrivateKeyHex);
-  const pubHex = hex.encode(ed25519.getPublicKey(priv));
-  const nullifierHex = hex.encode(sha256(utf8.decode(`GhosTip-VoteNullifier-v1:${input.campaignId}:${pubHex}`)));
+  try {
+    const pubHex = hex.encode(ed25519.getPublicKey(priv));
+    const nullifierHex = hex.encode(sha256(utf8.decode(`GhosTip-VoteNullifier-v1:${input.campaignId}:${pubHex}`)));
 
-  const unsigned: Omit<SignedVoteBallot, 'signatureHex'> = {
-    schema: 'ghostip.vote.v1',
-    campaignId: input.campaignId,
-    choice: cleanChoice,
-    voterPublicKeyHex: pubHex,
-    nullifierHex,
-    castAtIso: new Date().toISOString(),
-  };
-  const sig = ed25519.sign(voteSigningBytes(unsigned), priv);
-  return { ...unsigned, signatureHex: hex.encode(sig) };
+    const unsigned: Omit<SignedVoteBallot, 'signatureHex'> = {
+      schema: 'ghostip.vote.v1',
+      campaignId: input.campaignId,
+      choice: cleanChoice,
+      voterPublicKeyHex: pubHex,
+      nullifierHex,
+      castAtIso: new Date().toISOString(),
+    };
+    const sig = ed25519.sign(voteSigningBytes(unsigned), priv);
+    return { ...unsigned, signatureHex: hex.encode(sig) };
+  } finally {
+    priv.fill(0);
+  }
 }
 
 export function tallySignedVotes(
@@ -552,19 +573,29 @@ export function tallySignedVotes(
       rejectedInvalidCount += 1;
       continue;
     }
-    const pubLower = String(b.voterPublicKeyHex ?? '').toLowerCase();
-    if (!eligible.has(pubLower)) {
+    if (
+      typeof b.voterPublicKeyHex !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(b.voterPublicKeyHex) ||
+      typeof b.nullifierHex !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(b.nullifierHex) ||
+      typeof b.signatureHex !== 'string' ||
+      !/^[0-9a-f]{128}$/.test(b.signatureHex)
+    ) {
       rejectedInvalidCount += 1;
       continue;
     }
-    const expectedNullifier = hex.encode(sha256(utf8.decode(`GhosTip-VoteNullifier-v1:${campaignId}:${pubLower}`)));
+    if (!eligible.has(b.voterPublicKeyHex)) {
+      rejectedInvalidCount += 1;
+      continue;
+    }
+    const expectedNullifier = hex.encode(sha256(utf8.decode(`GhosTip-VoteNullifier-v1:${campaignId}:${b.voterPublicKeyHex}`)));
     if (b.nullifierHex !== expectedNullifier) {
       rejectedInvalidCount += 1;
       continue;
     }
     try {
       const { signatureHex, ...unsigned } = b;
-      const ok = ed25519.verify(hex.decode(signatureHex), voteSigningBytes(unsigned), hex.decode(pubLower));
+      const ok = ed25519.verify(hex.decode(signatureHex), voteSigningBytes(unsigned), hex.decode(b.voterPublicKeyHex));
       if (!ok) {
         rejectedInvalidCount += 1;
         continue;

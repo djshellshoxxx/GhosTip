@@ -196,3 +196,82 @@ test('calculateQuadraticFunding and tallySignedVotes neutralize __proto__/constr
   assert.equal(({}).polluted, undefined);
 });
 
+test('createCampaign normalizes EIP-55 addresses, clones recipients, validates milestones, and tallySignedVotes rejects uppercase hex', () => {
+  const rawRecipients = [
+    { label: 'Core', address: ETH_A.toLowerCase(), shareBps: 7000 },
+    { label: 'Audit', address: ETH_B.toLowerCase(), shareBps: 3000 },
+  ];
+  const camp = createCampaign({
+    id: 'camp-norm',
+    title: 'Normalized Campaign',
+    assetId: 'USDC',
+    networkId: 'eip155:1',
+    goalDecimal: '500',
+    deadlineIso: '2026-12-31T23:59:59Z',
+    recipients: rawRecipients,
+    milestones: [{ id: 'm1', title: 'Phase 1', targetDecimal: '250' }],
+  });
+  assert.equal(camp.recipients[0].address, ETH_A);
+  assert.equal(camp.recipients[1].address, ETH_B);
+  // Caller mutation does not affect campaign
+  rawRecipients[0].address = 'mutated';
+  rawRecipients.push({ label: 'Extra', address: ETH_A, shareBps: 0 });
+  assert.equal(camp.recipients.length, 2);
+  assert.equal(camp.recipients[0].address, ETH_A);
+
+  // Duplicate milestone IDs and empty milestone ID/title rejected
+  assert.throws(() =>
+    createCampaign({
+      id: 'camp-dup-ms',
+      title: 'Dup Milestones',
+      assetId: 'USDC',
+      networkId: 'eip155:1',
+      goalDecimal: '500',
+      deadlineIso: '2026-12-31T23:59:59Z',
+      recipients: [{ label: 'Core', address: ETH_A, shareBps: 10000 }],
+      milestones: [
+        { id: 'm1', title: 'One', targetDecimal: '100' },
+        { id: 'm1', title: 'Two', targetDecimal: '200' },
+      ],
+    })
+  );
+  assert.throws(() =>
+    createCampaign({
+      id: 'camp-empty-ms',
+      title: 'Empty Milestone',
+      assetId: 'USDC',
+      networkId: 'eip155:1',
+      goalDecimal: '500',
+      deadlineIso: '2026-12-31T23:59:59Z',
+      recipients: [{ label: 'Core', address: ETH_A, shareBps: 10000 }],
+      milestones: [{ id: '   ', title: 'One', targetDecimal: '100' }],
+    })
+  );
+  assert.throws(() =>
+    createCampaign({
+      id: 'camp-empty-title',
+      title: 'Empty Title',
+      assetId: 'USDC',
+      networkId: 'eip155:1',
+      goalDecimal: '500',
+      deadlineIso: '2026-12-31T23:59:59Z',
+      recipients: [{ label: 'Core', address: ETH_A, shareBps: 10000 }],
+      milestones: [{ id: 'm1', title: '   ', targetDecimal: '100' }],
+    })
+  );
+
+  // Uppercase hex in ballot fields rejected by tallySignedVotes
+  const voter = generateCreatorKeypair();
+  const validBallot = castSignedVote({
+    campaignId: 'camp-norm',
+    choice: 'yes',
+    voterPrivateKeyHex: voter.privateKeyHex,
+  });
+  const upperPub = { ...validBallot, voterPublicKeyHex: validBallot.voterPublicKeyHex.toUpperCase() };
+  const upperNull = { ...validBallot, nullifierHex: validBallot.nullifierHex.toUpperCase() };
+  const upperSig = { ...validBallot, signatureHex: validBallot.signatureHex.toUpperCase() };
+  const res = tallySignedVotes('camp-norm', [upperPub, upperNull, upperSig], [voter.publicKeyHex]);
+  assert.equal(res.validVoteCount, 0);
+  assert.equal(res.rejectedInvalidCount, 3);
+});
+

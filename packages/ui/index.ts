@@ -228,7 +228,7 @@ export function summarizeAccounting(receipts: readonly ReceiptRecord[]): CoinAcc
       };
       map.set(key, bucket);
     }
-    const amt = BigInt(r.verifiedAmountAtomic || '0');
+    const amt = /^\d+$/.test(String(r.verifiedAmountAtomic ?? '')) ? BigInt(r.verifiedAmountAtomic) : 0n;
     if (r.status === 'finalized') {
       bucket.finalizedCount += 1;
       bucket.finalizedSum += amt;
@@ -290,7 +290,8 @@ export function exportReceiptsCsv(receipts: readonly ReceiptRecord[]): string {
 
   const rows = receipts.map((r) => {
     const decimals = getSupportedPair(r.assetId, r.networkId)?.decimals ?? getAsset(r.assetId)?.decimals ?? 8;
-    const dec = formatAtomicToDecimal(r.verifiedAmountAtomic || '0', decimals);
+    const safeAtomic = /^\d+$/.test(String(r.verifiedAmountAtomic ?? '')) ? BigInt(r.verifiedAmountAtomic) : 0n;
+    const dec = formatAtomicToDecimal(safeAtomic, decimals);
     return [
       r.receiptId,
       r.intentId,
@@ -299,7 +300,7 @@ export function exportReceiptsCsv(receipts: readonly ReceiptRecord[]): string {
       r.contractOrMint ?? '',
       r.recipient,
       dec,
-      r.verifiedAmountAtomic,
+      safeAtomic.toString(),
       r.status,
       r.confirmations,
       r.txHash,
@@ -320,13 +321,14 @@ export function exportTaxLedgerCsv(receipts: readonly ReceiptRecord[]): string {
   const header = 'dateUtc,type,asset,network,quantity,atomicUnits,txHash,recipient,notes';
   const rows = finalized.map((r) => {
     const decimals = getSupportedPair(r.assetId, r.networkId)?.decimals ?? getAsset(r.assetId)?.decimals ?? 8;
+    const safeAtomic = /^\d+$/.test(String(r.verifiedAmountAtomic ?? '')) ? BigInt(r.verifiedAmountAtomic) : 0n;
     return [
       r.issuedAtIso,
       'CREATOR_DONATION_IN',
       r.assetId,
       r.networkId,
-      formatAtomicToDecimal(r.verifiedAmountAtomic, decimals),
-      r.verifiedAmountAtomic,
+      formatAtomicToDecimal(safeAtomic, decimals),
+      safeAtomic.toString(),
       r.txHash,
       r.recipient,
       r.note ?? '',

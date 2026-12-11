@@ -1,5 +1,5 @@
 import { base64 } from '@scure/base';
-import { getNetwork } from '../registry/index.ts';
+import { decodeXrpCanonicalAccount, getNetwork } from '../registry/index.ts';
 import { parseDecimalToAtomic, type DonationIntent } from '../core/index.ts';
 import { validateTransportEndpoint, type TransportPolicyMode } from '../privacy/index.ts';
 
@@ -88,10 +88,16 @@ export function canonicalTxKey(networkId: string, txHash: string): string {
   return `${networkId}:${canonicalTxHash(fam, txHash)}`;
 }
 
-function addressesEqual(family: string, a: string, b: string): boolean {
+function addressesEqual(family: string, a: string, b: string, testnet = false): boolean {
   if (family === 'evm') return a.trim().toLowerCase() === b.trim().toLowerCase();
   if (family === 'utxo' && (a.toLowerCase().startsWith('bc1') || a.toLowerCase().startsWith('tb1'))) {
     return a.trim().toLowerCase() === b.trim().toLowerCase();
+  }
+  if (family === 'xrpl') {
+    if (a.trim() === b.trim()) return true;
+    const da = decodeXrpCanonicalAccount(a, testnet);
+    const db = decodeXrpCanonicalAccount(b, testnet);
+    return Boolean(da.valid && db.valid && da.accountIdHex && da.accountIdHex === db.accountIdHex);
   }
   return a.trim() === b.trim();
 }
@@ -182,7 +188,7 @@ export function verifyChainEvidence(intent: DonationIntent, evidence: ChainEvide
     };
   }
 
-  if (!addressesEqual(net.family, evidence.recipient, intent.creatorRecipient.address)) {
+  if (!addressesEqual(net.family, evidence.recipient, intent.creatorRecipient.address, net.testnet)) {
     return {
       verified: false,
       status: 'failed',
@@ -194,7 +200,7 @@ export function verifyChainEvidence(intent: DonationIntent, evidence: ChainEvide
   }
 
   if (intent.contractOrMint) {
-    if (!evidence.contractOrMint || !addressesEqual(net.family, evidence.contractOrMint, intent.contractOrMint)) {
+    if (!evidence.contractOrMint || !addressesEqual(net.family, evidence.contractOrMint, intent.contractOrMint, net.testnet)) {
       return {
         verified: false,
         status: 'failed',
@@ -467,7 +473,7 @@ export function parseEvmReceiptEvidence(input: {
     blockNumber?: string | number;
     logs?: Array<{ address?: string; topics?: string[]; data?: string }>;
   };
-  tx?: { to?: string; value?: string };
+  tx?: { hash?: string; to?: string; value?: string };
   currentBlockNumber: number;
   expectedRecipient: string;
   expectedContractOrMint?: string;
@@ -489,7 +495,12 @@ export function parseEvmReceiptEvidence(input: {
     input.currentBlockNumber >= blockNum
       ? input.currentBlockNumber - blockNum + 1
       : 0;
-  const txSucceeded = r.status === '0x1' || r.status === 1 || r.status === true;
+  const hashMismatch =
+    typeof input.tx?.hash === 'string' &&
+    typeof r.transactionHash === 'string' &&
+    r.transactionHash.length > 0 &&
+    input.tx.hash.toLowerCase() !== r.transactionHash.toLowerCase();
+  const txSucceeded = !hashMismatch && (r.status === '0x1' || r.status === 1 || r.status === true);
 
   if (input.expectedContractOrMint) {
     const targetContract = input.expectedContractOrMint.toLowerCase();
@@ -513,7 +524,7 @@ export function parseEvmReceiptEvidence(input: {
       networkId: input.networkId,
       recipient: matchedRecipient,
       contractOrMint: matchedRecipient ? input.expectedContractOrMint : undefined,
-      amountAtomic: total > 0n ? total.toString() : '0',
+      amountAtomic: !hashMismatch && total > 0n ? total.toString() : '0',
       confirmations,
       blockHeight: Number.isSafeInteger(blockNum) && blockNum >= 0 ? blockNum : undefined,
       txSucceeded,
@@ -521,7 +532,7 @@ export function parseEvmReceiptEvidence(input: {
   }
 
   let nativeAmount = '0';
-  if (typeof input.tx?.value === 'string' && /^0x[0-9a-f]{1,64}$/i.test(input.tx.value)) {
+  if (!hashMismatch && typeof input.tx?.value === 'string' && /^0x[0-9a-f]{1,64}$/i.test(input.tx.value)) {
     nativeAmount = BigInt(input.tx.value).toString();
   }
   return {
@@ -613,6 +624,7 @@ export function parseSolanaTxEvidence(input: {
       err: unknown;
       preBalances?: number[];
       postBalances?: number[];
+      loadedAddresses?: { writable?: string[]; readonly?: string[] };
       preTokenBalances?: Array<{ owner?: string; mint?: string; uiTokenAmount?: { amount?: string } }>;
       postTokenBalances?: Array<{ owner?: string; mint?: string; uiTokenAmount?: { amount?: string } }>;
     };
@@ -663,9 +675,16 @@ export function parseSolanaTxEvidence(input: {
     };
   }
 
-  const keys = (Array.isArray(resp.transaction?.message?.accountKeys) ? resp.transaction.message.accountKeys : []).map((k) =>
+  const staticKeys = (Array.isArray(resp.transaction?.message?.accountKeys) ? resp.transaction.message.accountKeys : []).map((k) =>
     typeof k === 'string' ? k : k?.pubkey ?? ''
   );
+  const writableKeys = Array.isArray(resp.meta?.loadedAddresses?.writable)
+    ? resp.meta.loadedAddresses.writable.filter((k): k is string => typeof k === 'string')
+    : [];
+  const readonlyKeys = Array.isArray(resp.meta?.loadedAddresses?.readonly)
+    ? resp.meta.loadedAddresses.readonly.filter((k): k is string => typeof k === 'string')
+    : [];
+  const keys = [...staticKeys, ...writableKeys, ...readonlyKeys];
   const idx = keys.indexOf(input.expectedRecipient);
   let delta = 0n;
   if (idx >= 0 && Array.isArray(resp.meta?.preBalances) && Array.isArray(resp.meta?.postBalances)) {
@@ -697,6 +716,7 @@ export function parseXrplTxEvidence(input: {
   networkId: string;
   tx: {
     hash?: string;
+    TransactionType?: string;
     Destination?: string;
     DestinationTag?: number;
     Amount?: string;
@@ -707,10 +727,11 @@ export function parseXrplTxEvidence(input: {
   currentValidatedLedger?: number;
 }): ChainEvidence {
   const tx = input.tx ?? {};
-  const txSucceeded = Boolean(tx.validated && tx.meta?.TransactionResult === 'tesSUCCESS');
+  const isPaymentType = tx.TransactionType === undefined || tx.TransactionType === 'Payment';
+  const txSucceeded = Boolean(isPaymentType && tx.validated && tx.meta?.TransactionResult === 'tesSUCCESS');
   // Never fall back to tx.Amount: XRPL Partial Payments can set large tx.Amount while meta.delivered_amount is tiny or "unavailable"
   const delivered = tx.meta?.delivered_amount;
-  const amountAtomic = typeof delivered === 'string' && /^\d+$/.test(delivered) ? delivered : '0';
+  const amountAtomic = isPaymentType && typeof delivered === 'string' && /^\d+$/.test(delivered) ? delivered : '0';
   const confirmations = tx.validated
     ? typeof input.currentValidatedLedger === 'number' &&
       Number.isSafeInteger(input.currentValidatedLedger) &&
@@ -737,6 +758,7 @@ export function parseTronTxEvidence(input: {
     id?: string;
     confirmations?: number;
     receipt?: { result?: string };
+    ret?: Array<{ contractRet?: string }>;
     log?: Array<{ address?: string; topics?: string[]; data?: string }>;
     trc20TransferInfo?: Array<{ contract_address?: string; to_address?: string; amount_str?: string }>;
     to_address?: string;
@@ -746,11 +768,11 @@ export function parseTronTxEvidence(input: {
   expectedContractOrMint?: string;
 }): ChainEvidence {
   const info = input.txInfo ?? {};
-  const txSucceeded = info.receipt?.result === 'SUCCESS';
   const confirmations =
     typeof info.confirmations === 'number' && Number.isSafeInteger(info.confirmations) ? Math.max(0, info.confirmations) : 0;
 
   if (input.expectedContractOrMint) {
+    const txSucceeded = info.receipt?.result === 'SUCCESS';
     let total = 0n;
     let matched = false;
     for (const tr of Array.isArray(info.trc20TransferInfo) ? info.trc20TransferInfo : []) {
@@ -776,6 +798,11 @@ export function parseTronTxEvidence(input: {
     };
   }
 
+  const txSucceeded =
+    info.receipt?.result === 'SUCCESS' ||
+    (info.receipt?.result === undefined &&
+      Array.isArray(info.ret) &&
+      info.ret[0]?.contractRet === 'SUCCESS');
   let nativeAmount = '0';
   if (typeof info.amount === 'string' && /^\d+$/.test(info.amount)) {
     nativeAmount = info.amount;

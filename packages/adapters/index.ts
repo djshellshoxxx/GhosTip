@@ -106,9 +106,10 @@ export function createMaintainerPaymentRequest(intent: DonationIntent): PaymentR
     message: `Optional 0.0055 ${intent.assetId} maintainer contribution (additional to creator intent ${intent.intentId})`,
   });
 
-  const note = intent.maintainerSupport.atomicWithCreator
-    ? 'UTXO wallets may batch creator and maintainer outputs in a single transaction, or execute separately.'
-    : 'Separate non-atomic wallet transaction on top of the creator donation; declining or failing never blocks the creator transfer.';
+  const isUtxo = intent.assetId === 'BTC' || intent.assetId === 'DOGE';
+  const note = isUtxo
+    ? 'Static URI handoff generates a separate non-atomic wallet request on top of the creator donation (UTXO wallets may batch outputs manually, never assumed atomic); declining or failing never blocks the creator transfer.'
+    : 'Static URI handoff generates a separate non-atomic wallet request on top of the creator donation; declining or failing never blocks the creator transfer.';
   return {
     ...req,
     warnings: [...req.warnings, note],
@@ -150,6 +151,33 @@ function parseStrictQueryParams(rawQuery: string): Map<string, string> {
   return map;
 }
 
+const MAX_UINT256 = (1n << 256n) - 1n;
+const ALLOWED_QUERY_PARAMS = {
+  utxo: new Set(['amount', 'label', 'message']),
+  monero: new Set(['tx_amount', 'recipient_name', 'tx_description']),
+  solana: new Set(['amount', 'spl-token', 'reference', 'label', 'message', 'memo']),
+  ethNative: new Set(['value', 'gas', 'gasLimit', 'gasPrice']),
+  ethTransfer: new Set(['address', 'uint256', 'gas', 'gasLimit', 'gasPrice']),
+};
+
+function assertAllowedQueryParams(
+  params: Map<string, string>,
+  allowed: ReadonlySet<string>,
+  schemeLabel: string
+): void {
+  for (const key of params.keys()) {
+    if ((schemeLabel === 'bitcoin' || schemeLabel === 'dogecoin') && key.toLowerCase() === 'r') {
+      throw new Error(`Prohibited BIP70 remote payment request parameter "${key}" in ${schemeLabel} URI.`);
+    }
+    if (key.toLowerCase().startsWith('req-')) {
+      throw new Error(`Prohibited required extension parameter "${key}" in ${schemeLabel} URI.`);
+    }
+    if (!allowed.has(key)) {
+      throw new Error(`Unsupported or prohibited query parameter "${key}" in ${schemeLabel} URI.`);
+    }
+  }
+}
+
 export function parsePaymentUri(rawUri: string): ParsedPaymentUri {
   const raw = String(rawUri ?? '').trim();
   if (!raw) return { valid: false, error: 'Payment URI is empty.' };
@@ -180,6 +208,7 @@ export function parsePaymentUri(rawUri: string): ParsedPaymentUri {
 
   try {
     if (scheme === 'bitcoin' || scheme === 'dogecoin') {
+      assertAllowedQueryParams(params, ALLOWED_QUERY_PARAMS.utxo, scheme);
       const assetId: AssetId = scheme === 'bitcoin' ? 'BTC' : 'DOGE';
       const mainNet = scheme === 'bitcoin' ? 'bip122:000000000019d6689c085ae165831e93' : 'bip122:1a91e3dace36e2be3bf030a65679fe82';
       const testNet = scheme === 'bitcoin' ? 'bip122:000000000933ea01ad0ee984209779ba' : 'bip122:bb0a78264637406b6360aad926284d54';
@@ -214,6 +243,7 @@ export function parsePaymentUri(rawUri: string): ParsedPaymentUri {
     }
 
     if (scheme === 'monero') {
+      assertAllowedQueryParams(params, ALLOWED_QUERY_PARAMS.monero, scheme);
       const mainNet = 'monero:mainnet';
       const stageNet = 'monero:stagenet';
       let networkId = mainNet;
@@ -244,6 +274,7 @@ export function parsePaymentUri(rawUri: string): ParsedPaymentUri {
     }
 
     if (scheme === 'solana') {
+      assertAllowedQueryParams(params, ALLOWED_QUERY_PARAMS.solana, scheme);
       const splMint = params.get('spl-token');
       const mainnetId = 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp';
       let assetId: AssetId = 'SOL';
@@ -294,6 +325,11 @@ export function parsePaymentUri(rawUri: string): ParsedPaymentUri {
     if (params.has('data')) {
       return { valid: false, scheme, error: 'Arbitrary EVM calldata query parameter is prohibited in EIP-681 URI.' };
     }
+    assertAllowedQueryParams(
+      params,
+      fnName === 'transfer' ? ALLOWED_QUERY_PARAMS.ethTransfer : ALLOWED_QUERY_PARAMS.ethNative,
+      fnName === 'transfer' ? 'ethereum /transfer' : 'ethereum'
+    );
     const atIdx = targetAndChain.indexOf('@');
     const targetAddr = atIdx >= 0 ? targetAndChain.slice(0, atIdx) : targetAndChain;
     const chainStr = atIdx >= 0 ? targetAndChain.slice(atIdx + 1) : '1';
@@ -328,8 +364,12 @@ export function parsePaymentUri(rawUri: string): ParsedPaymentUri {
         if (!/^[1-9]\d*$/.test(uintStr)) {
           return { valid: false, scheme, error: 'Invalid positive uint256 amount in EIP-681 URI.' };
         }
+        const uintVal = BigInt(uintStr);
+        if (uintVal > MAX_UINT256) {
+          return { valid: false, scheme, error: 'ERC-20 uint256 amount exceeds uint256 maximum in EIP-681 URI.' };
+        }
         amountAtomic = uintStr;
-        amountDecimal = formatAtomicToDecimal(BigInt(uintStr), pair.decimals);
+        amountDecimal = formatAtomicToDecimal(uintVal, pair.decimals);
       }
       return {
         valid: true,
@@ -356,8 +396,12 @@ export function parsePaymentUri(rawUri: string): ParsedPaymentUri {
       if (!/^[1-9]\d*$/.test(valStr)) {
         return { valid: false, scheme, error: 'Invalid positive wei value in EIP-681 URI.' };
       }
+      const valWei = BigInt(valStr);
+      if (valWei > MAX_UINT256) {
+        return { valid: false, scheme, error: 'EVM wei value exceeds uint256 maximum in EIP-681 URI.' };
+      }
       amountAtomic = valStr;
-      amountDecimal = formatAtomicToDecimal(BigInt(valStr), pair.decimals);
+      amountDecimal = formatAtomicToDecimal(valWei, pair.decimals);
     }
     return {
       valid: true,

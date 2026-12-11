@@ -1,4 +1,4 @@
-import { validateAddressForPair } from '../../registry/index.ts';
+import { ASSET_DUST_MIN_ATOMIC, validateAddressForPair } from '../../registry/index.ts';
 import type { AssetId, ReceivingTarget, ValidationResult } from '../../registry/index.ts';
 import {
   encodeQueryParams,
@@ -8,9 +8,6 @@ import {
   type PaymentRequest,
   type WalletCapabilities,
 } from '../shared.ts';
-
-const BTC_DUST_SATS = 546n;
-const DOGE_DUST_KOINU = 1_000_000n; // 0.01 DOGE dust threshold
 
 export const utxoAdapter: ChainAdapter = {
   family: 'utxo',
@@ -22,7 +19,7 @@ export const utxoAdapter: ChainAdapter = {
   createPaymentRequest(params: CreateRequestParams): PaymentRequest {
     const { net, validation, recipient, amountDecimal } = requireValidPairAndTarget(params);
     const isDoge = params.assetId === 'DOGE';
-    const dustLimit = isDoge ? DOGE_DUST_KOINU : BTC_DUST_SATS;
+    const dustLimit = ASSET_DUST_MIN_ATOMIC[params.assetId] ?? 546n;
     if (params.amountAtomic < dustLimit) {
       throw new Error(
         `Amount ${amountDecimal} ${params.assetId} is below dust threshold (${isDoge ? '0.01 DOGE' : '546 sats'}).`
