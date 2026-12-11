@@ -1,9 +1,11 @@
 import { hex } from '@scure/base';
 import {
   ASSETS,
+  ASSET_DUST_MIN_ATOMIC,
   DEFAULT_MAINTAINER_CONFIG,
   MAINTAINER_SUGGESTED_UNITS,
   getAsset,
+  getMaintainerEconomicAssessment,
   getNetwork,
   getSupportedPair,
   listSupportedPairs,
@@ -16,6 +18,7 @@ import {
   createDonationIntent,
   formatAtomicToDecimal,
   parseDecimalToAtomic,
+  transitionIntent,
   type DonationIntent,
 } from '../../packages/core/index.ts';
 import {
@@ -26,6 +29,7 @@ import {
   executeSolanaWalletPayment,
   executeTronLinkPayment,
   getAdapter,
+  parsePaymentUri,
   validateDestination,
   type Eip1193Provider,
   type EvmWalletTxAction,
@@ -47,6 +51,7 @@ import {
   encodeProfileToHash,
   generateCreatorKeypair,
   rotateCreatorKey,
+  sanitizePublicProfile,
   signCreatorProfile,
   verifySignedProfile,
   type CreatorKeypair,
@@ -169,6 +174,41 @@ function fillSelect(sel: HTMLSelectElement, items: Array<{ value: string; label:
   }
 }
 
+async function copyTextWithRangeFallback(
+  text: string,
+  selectEl: HTMLElement,
+  statusEl: HTMLElement,
+  okMsg: string,
+  fallbackMsg: string
+): Promise<void> {
+  const selectFallback = () => {
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(selectEl);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+    } catch {
+      // Ignore selection errors in restricted environments
+    }
+    statusEl.className = 'notice small-text';
+    statusEl.textContent = fallbackMsg;
+  };
+
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      statusEl.className = 'banner-ok small-text';
+      statusEl.textContent = okMsg;
+      return;
+    } catch {
+      selectFallback();
+      return;
+    }
+  }
+  selectFallback();
+}
+
 function randomSecpScalarHex(): string {
   const buf = new Uint8Array(32);
   globalThis.crypto.getRandomValues(buf);
@@ -228,6 +268,9 @@ interface AppState {
   };
   lastIntent: DonationIntent | null;
   lastPaymentReq: PaymentRequest | null;
+  sendingWalletTx: boolean;
+  sendingMaintainerTx: boolean;
+  validatedPreviewMaintainerConfig: MaintainerConfig | null;
   maintainerConfig: MaintainerConfig;
   receipts: ReceiptRecord[];
   replayGuard: ReplayGuard;
@@ -253,6 +296,9 @@ const state: AppState = {
   },
   lastIntent: null,
   lastPaymentReq: null,
+  sendingWalletTx: false,
+  sendingMaintainerTx: false,
+  validatedPreviewMaintainerConfig: null,
   maintainerConfig: DEFAULT_MAINTAINER_CONFIG,
   receipts: [],
   replayGuard: new ReplayGuard(),
@@ -267,13 +313,27 @@ function isTargetSignedVerified(
   if (!verifySignedProfile(state.signedProfile).valid) return false;
   if (name !== undefined && state.signedProfile.profile.name !== name.trim().slice(0, 80)) return false;
   if (bio !== undefined && state.signedProfile.profile.bio !== bio.trim().slice(0, 280)) return false;
-  return state.signedProfile.profile.targets.some(
-    (t) =>
+  const targetVal = validateDestination(target.assetId, target.networkId, {
+    address: target.address,
+    destinationTag: target.destinationTag,
+  });
+  const targetRawTag = targetVal.embeddedDestinationTag ?? target.destinationTag?.trim();
+  const targetTag = targetRawTag !== undefined && targetRawTag !== '' ? String(targetRawTag) : undefined;
+  return state.signedProfile.profile.targets.some((t) => {
+    const tVal = validateDestination(t.assetId, t.networkId, {
+      address: t.address,
+      destinationTag: t.destinationTag,
+      memo: t.memo,
+    });
+    const tRawTag = tVal.embeddedDestinationTag ?? t.destinationTag;
+    const tEffectiveTag = tRawTag !== undefined && tRawTag !== '' ? String(tRawTag) : undefined;
+    return (
       t.assetId === target.assetId &&
       t.networkId === target.networkId &&
       t.address === target.address &&
-      (target.destinationTag === undefined || t.destinationTag === target.destinationTag)
-  );
+      tEffectiveTag === targetTag
+    );
+  });
 }
 
 function renderStudioTargetsList(): void {
@@ -374,7 +434,9 @@ function validateStudioAddressLive(): { valid: boolean; normalizedAddress?: stri
 function renderActiveEmbedTab(): void {
   const out = $<HTMLTextAreaElement>('embed-code-output');
   for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>('[data-embed-tab]'))) {
-    btn.setAttribute('aria-selected', btn.dataset.embedTab === state.activeEmbedTab ? 'true' : 'false');
+    const isSelected = btn.dataset.embedTab === state.activeEmbedTab;
+    btn.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+    btn.tabIndex = isSelected ? 0 : -1;
   }
   if (!state.lastEmbeds) {
     out.value = '';
@@ -468,12 +530,23 @@ function updateCheckoutSummary(): void {
   const maintReady = Boolean(
     cfgCheck.valid && state.maintainerConfig.enabled && state.maintainerConfig.recipients[pair.key]
   );
-  maintCheckbox.disabled = !maintReady;
-  if (!maintReady) maintCheckbox.checked = false;
+  const econ = getMaintainerEconomicAssessment(assetId, networkId);
+  const dustFloor = ASSET_DUST_MIN_ATOMIC[assetId] ?? 0n;
+  const belowDust = computeMaintainerAtomicUnits(pair.decimals) < dustFloor;
 
-  maintStatus.textContent = maintReady
-    ? `Owner-verified maintainer address configured for ${assetId} on ${net.name}. Optional +${MAINTAINER_SUGGESTED_UNITS} ${assetId} requires your explicit authorization.`
-    : `Maintainer address is not configured for ${assetId} on ${net.name}. Maintainer contribution is disabled; creator donation remains 100% functional.`;
+  const maintAllowed = maintReady && !belowDust;
+  maintCheckbox.disabled = !maintAllowed;
+  if (!maintAllowed) maintCheckbox.checked = false;
+
+  if (belowDust) {
+    maintStatus.textContent = econ.note;
+  } else if (maintReady) {
+    maintStatus.textContent =
+      `Owner-verified maintainer address configured for ${assetId} on ${net.name}. Optional +${MAINTAINER_SUGGESTED_UNITS} ${assetId} requires your explicit authorization.` +
+      (econ.highUnitValue || econ.feeToDonationWarning ? ` ${econ.note}` : '');
+  } else {
+    maintStatus.textContent = `Maintainer address is not configured for ${assetId} on ${net.name}. Maintainer contribution is disabled; creator donation remains 100% functional.`;
+  }
 
   const privacyList = $('checkout-privacy-list');
   privacyList.replaceChildren();
@@ -490,14 +563,18 @@ function updateCheckoutSummary(): void {
     creatorAtomic = null;
   }
 
-  const maintAtomic = maintCheckbox.checked && maintReady ? computeMaintainerAtomicUnits(pair.decimals) : 0n;
+  const maintAtomic = maintCheckbox.checked && maintAllowed ? computeMaintainerAtomicUnits(pair.decimals) : 0n;
   $('sum-creator').textContent = creatorAtomic !== null ? `${formatAtomicToDecimal(creatorAtomic, pair.decimals)} ${assetId}` : 'Invalid amount';
   $('sum-maintainer').textContent = `${formatAtomicToDecimal(maintAtomic, pair.decimals)} ${assetId}`;
   $('sum-total').textContent = creatorAtomic !== null ? `${formatAtomicToDecimal(creatorAtomic + maintAtomic, pair.decimals)} ${assetId}` : '—';
 
   const presetsEl = $('donate-presets');
   presetsEl.replaceChildren();
-  const presets = asset.isStablecoin ? ['5', '15', '50', '100'] : ['0.005', '0.01', '0.05', '0.1'];
+  const presets = asset.isStablecoin
+    ? ['5', '15', '50', '100']
+    : (assetId === 'DOGE' || assetId === 'XRP' || assetId === 'TRX')
+      ? ['1', '5', '25', '100']
+      : ['0.005', '0.01', '0.05', '0.1'];
   for (const val of presets) {
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -517,6 +594,12 @@ function clearCheckoutPaymentState(): void {
   const uriBox = $('checkout-uri-box');
   uriBox.textContent = '';
   uriBox.classList.add('hidden');
+  const warningsBox = $('checkout-warnings');
+  warningsBox.replaceChildren();
+  warningsBox.classList.add('hidden');
+  const maintPanel = $('maintainer-payment-panel');
+  maintPanel.replaceChildren();
+  maintPanel.classList.add('hidden');
   $('checkout-qr-box').replaceChildren();
   const statusEl = $('checkout-status');
   statusEl.textContent = '';
@@ -527,6 +610,17 @@ function clearCheckoutPaymentState(): void {
   $('eip1193-send-btn').classList.add('hidden');
   $('solana-send-btn').classList.add('hidden');
   $('tronlink-send-btn').classList.add('hidden');
+}
+
+function updateCheckoutTagDisplay(tag: string | undefined): void {
+  const tagEl = $('checkout-tag-display');
+  if (tag !== undefined && tag !== '') {
+    tagEl.textContent = `Required XRP Destination Tag: ${tag}`;
+    tagEl.classList.remove('hidden');
+  } else {
+    tagEl.textContent = '';
+    tagEl.classList.add('hidden');
+  }
 }
 
 function syncCheckoutTargetFromDropdown(): void {
@@ -567,6 +661,7 @@ function syncCheckoutTargetFromDropdown(): void {
     } else {
       contractEl.classList.add('hidden');
     }
+    updateCheckoutTagDisplay(undefined);
     updateCheckoutSummary();
   }
 }
@@ -594,7 +689,238 @@ function loadCheckoutTarget(opts: AppState['activeCheckoutTarget']): void {
   } else {
     contractEl.classList.add('hidden');
   }
+  const tagVal = opts.address
+    ? validateDestination(opts.assetId, opts.networkId, {
+        address: opts.address,
+        destinationTag: opts.destinationTag,
+      })
+    : undefined;
+  const effectiveTag =
+    tagVal?.embeddedDestinationTag !== undefined
+      ? String(tagVal.embeddedDestinationTag)
+      : (opts.destinationTag?.trim() || undefined);
+  updateCheckoutTagDisplay(effectiveTag);
   updateCheckoutSummary();
+}
+
+function renderMaintainerPaymentPanel(
+  intent: DonationIntent,
+  maintReq: PaymentRequest | null,
+  supportsDirectSend: boolean
+): void {
+  const panel = $('maintainer-payment-panel');
+  panel.replaceChildren();
+  if (!maintReq) {
+    panel.classList.add('hidden');
+    return;
+  }
+  panel.classList.remove('hidden');
+
+  const heading = document.createElement('h4');
+  heading.textContent = `Optional Maintainer Support (+${MAINTAINER_SUGGESTED_UNITS} ${intent.assetId})`;
+  panel.appendChild(heading);
+
+  const label = document.createElement('p');
+  label.className = 'muted small-text';
+  label.textContent = `Separate non-atomic transfer on ${maintReq.networkName}:`;
+  panel.appendChild(label);
+
+  const addrWrap = document.createElement('div');
+  addrWrap.className = 'mono-box';
+  const addrCode = document.createElement('code');
+  addrCode.textContent = maintReq.recipient;
+  addrWrap.appendChild(addrCode);
+  panel.appendChild(addrWrap);
+
+  if (maintReq.destinationTag !== undefined) {
+    const tagDiv = document.createElement('div');
+    tagDiv.className = 'notice small-text';
+    tagDiv.textContent = `Required Maintainer XRP Destination Tag: ${maintReq.destinationTag}`;
+    panel.appendChild(tagDiv);
+  }
+
+  const econ = getMaintainerEconomicAssessment(intent.assetId, intent.networkId);
+  const notes = Array.from(
+    new Set(
+      [
+        intent.maintainerSupport.reason,
+        ...(econ.highUnitValue || econ.feeToDonationWarning ? [econ.note] : []),
+        ...maintReq.warnings,
+      ].filter(Boolean)
+    )
+  );
+  for (const note of notes) {
+    const p = document.createElement('p');
+    p.className = 'muted small-text';
+    p.textContent = `• ${note}`;
+    panel.appendChild(p);
+  }
+
+  const qrWrap = document.createElement('div');
+  qrWrap.className = 'qr-wrap';
+  mountSafeSvg(
+    qrWrap,
+    generateQrSvg(
+      maintReq.uri ?? maintReq.recipient,
+      `Maintainer support ${intent.assetId} QR for ${maintReq.networkName}`
+    )
+  );
+  panel.appendChild(qrWrap);
+
+  const maintStatus = document.createElement('p');
+  maintStatus.className = 'muted small-text';
+  maintStatus.setAttribute('role', 'status');
+  maintStatus.setAttribute('aria-live', 'polite');
+
+  const actions = document.createElement('div');
+  actions.className = 'stack mt-8';
+
+  const copyBtn = document.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.className = 'button small';
+  copyBtn.textContent = 'Copy Maintainer Address';
+  copyBtn.addEventListener('click', async () => {
+    await copyTextWithRangeFallback(
+      maintReq.recipient,
+      addrWrap,
+      maintStatus,
+      'Maintainer receiving address copied. Double-check every character in your wallet.',
+      'Clipboard unavailable; maintainer address selected above for manual Ctrl+C / Cmd+C.'
+    );
+  });
+  actions.appendChild(copyBtn);
+
+  if (maintReq.uri && !maintReq.copyFallbackRequired) {
+    const uriLink = document.createElement('a');
+    uriLink.className = 'button small';
+    uriLink.href = maintReq.uri;
+    uriLink.rel = 'noopener noreferrer';
+    uriLink.textContent = 'Open Maintainer URI in Wallet';
+    actions.appendChild(uriLink);
+  }
+
+  if (supportsDirectSend) {
+    if (maintReq.walletAction.kind === 'eip1193') {
+      const sendBtn = document.createElement('button');
+      sendBtn.type = 'button';
+      sendBtn.id = 'eip1193-maint-send-btn';
+      sendBtn.className = 'button small';
+      sendBtn.textContent = 'Authorize Maintainer Support via Injected EVM Wallet (EIP-1193)';
+      sendBtn.addEventListener('click', async () => {
+        if (state.sendingMaintainerTx) {
+          maintStatus.className = 'banner-err small-text';
+          maintStatus.textContent = 'Maintainer wallet authorization already in progress.';
+          return;
+        }
+        if (sendBtn.dataset.broadcast === '1') {
+          maintStatus.className = 'banner-err small-text';
+          maintStatus.textContent = 'Maintainer support already broadcast for this intent; prepare a new payment request to avoid duplicate transfers.';
+          return;
+        }
+        if (Date.now() > intent.expiresAtMs) {
+          maintStatus.className = 'banner-err small-text';
+          maintStatus.textContent = 'Payment intent expired; prepare a fresh payment request.';
+          return;
+        }
+        state.sendingMaintainerTx = true;
+        try {
+          const provider = (window as unknown as { ethereum?: Eip1193Provider }).ethereum;
+          if (!provider) throw new Error('No EIP-1193 wallet injected.');
+          const res = await executeEip1193Payment(provider, maintReq.walletAction as EvmWalletTxAction);
+          sendBtn.dataset.broadcast = '1';
+          maintStatus.className = 'banner-ok small-text';
+          maintStatus.textContent = `Maintainer support signed & broadcast tx ${res.txHash}. Creator donation remains separate.`;
+        } catch (err) {
+          maintStatus.className = 'banner-err small-text';
+          maintStatus.textContent = err instanceof Error ? err.message : 'Maintainer wallet authorization cancelled or failed.';
+        } finally {
+          state.sendingMaintainerTx = false;
+        }
+      });
+      actions.appendChild(sendBtn);
+    } else if (maintReq.walletAction.kind === 'solana-wallet-standard') {
+      const sendBtn = document.createElement('button');
+      sendBtn.type = 'button';
+      sendBtn.id = 'solana-maint-send-btn';
+      sendBtn.className = 'button small';
+      sendBtn.textContent = 'Authorize Maintainer Support via Injected Solana Wallet';
+      sendBtn.addEventListener('click', async () => {
+        if (state.sendingMaintainerTx) {
+          maintStatus.className = 'banner-err small-text';
+          maintStatus.textContent = 'Maintainer wallet authorization already in progress.';
+          return;
+        }
+        if (sendBtn.dataset.broadcast === '1') {
+          maintStatus.className = 'banner-err small-text';
+          maintStatus.textContent = 'Maintainer support already broadcast for this intent; prepare a new payment request to avoid duplicate transfers.';
+          return;
+        }
+        if (Date.now() > intent.expiresAtMs) {
+          maintStatus.className = 'banner-err small-text';
+          maintStatus.textContent = 'Payment intent expired; prepare a fresh payment request.';
+          return;
+        }
+        state.sendingMaintainerTx = true;
+        try {
+          const g = window as unknown as { solana?: SolanaWalletProvider; phantom?: { solana?: SolanaWalletProvider } };
+          const provider = g.solana ?? g.phantom?.solana;
+          if (!provider) throw new Error('No Solana wallet provider injected.');
+          const res = await executeSolanaWalletPayment(provider, maintReq.walletAction as SolanaWalletAction);
+          sendBtn.dataset.broadcast = '1';
+          maintStatus.className = 'banner-ok small-text';
+          maintStatus.textContent = `Maintainer support signed & broadcast tx ${res.signature}. Creator donation remains separate.`;
+        } catch (err) {
+          maintStatus.className = 'banner-err small-text';
+          maintStatus.textContent = err instanceof Error ? err.message : 'Maintainer Solana authorization cancelled or failed.';
+        } finally {
+          state.sendingMaintainerTx = false;
+        }
+      });
+      actions.appendChild(sendBtn);
+    } else if (maintReq.walletAction.kind === 'tronlink') {
+      const sendBtn = document.createElement('button');
+      sendBtn.type = 'button';
+      sendBtn.id = 'tronlink-maint-send-btn';
+      sendBtn.className = 'button small';
+      sendBtn.textContent = 'Authorize Maintainer Support via Injected TronLink Wallet';
+      sendBtn.addEventListener('click', async () => {
+        if (state.sendingMaintainerTx) {
+          maintStatus.className = 'banner-err small-text';
+          maintStatus.textContent = 'Maintainer wallet authorization already in progress.';
+          return;
+        }
+        if (sendBtn.dataset.broadcast === '1') {
+          maintStatus.className = 'banner-err small-text';
+          maintStatus.textContent = 'Maintainer support already broadcast for this intent; prepare a new payment request to avoid duplicate transfers.';
+          return;
+        }
+        if (Date.now() > intent.expiresAtMs) {
+          maintStatus.className = 'banner-err small-text';
+          maintStatus.textContent = 'Payment intent expired; prepare a fresh payment request.';
+          return;
+        }
+        state.sendingMaintainerTx = true;
+        try {
+          const g = window as unknown as { tronLink?: TronLinkProvider; tronWeb?: TronLinkProvider };
+          const provider = g.tronLink ?? g.tronWeb;
+          if (!provider) throw new Error('No TronLink wallet provider injected.');
+          const res = await executeTronLinkPayment(provider, maintReq.walletAction as TronWalletAction);
+          sendBtn.dataset.broadcast = '1';
+          maintStatus.className = 'banner-ok small-text';
+          maintStatus.textContent = `Maintainer support signed & broadcast tx ${res.txHash}. Creator donation remains separate.`;
+        } catch (err) {
+          maintStatus.className = 'banner-err small-text';
+          maintStatus.textContent = err instanceof Error ? err.message : 'Maintainer TronLink authorization cancelled or failed.';
+        } finally {
+          state.sendingMaintainerTx = false;
+        }
+      });
+      actions.appendChild(sendBtn);
+    }
+  }
+
+  panel.appendChild(actions);
+  panel.appendChild(maintStatus);
 }
 
 function handleBuildPaymentRequest(): void {
@@ -605,6 +931,7 @@ function handleBuildPaymentRequest(): void {
   const trxBtn = $<HTMLButtonElement>('tronlink-send-btn');
   const uriBox = $('checkout-uri-box');
   const qrBox = $('checkout-qr-box');
+  const warningsBox = $('checkout-warnings');
 
   const assetId = $<HTMLSelectElement>('donate-asset').value as AssetId;
   const networkId = $<HTMLSelectElement>('donate-network').value;
@@ -614,12 +941,13 @@ function handleBuildPaymentRequest(): void {
   const studioMatches =
     $<HTMLSelectElement>('studio-asset').value === assetId &&
     $<HTMLSelectElement>('studio-network').value === networkId;
-  const address =
-    state.activeCheckoutTarget.address ||
-    (studioMatches ? $<HTMLInputElement>('studio-address').value.trim() : '');
-  const destinationTag =
-    state.activeCheckoutTarget.destinationTag ||
-    (studioMatches ? $<HTMLInputElement>('studio-tag').value.trim() || undefined : undefined);
+  const usingActiveTarget = Boolean(state.activeCheckoutTarget.address);
+  const address = usingActiveTarget
+    ? state.activeCheckoutTarget.address
+    : (studioMatches ? $<HTMLInputElement>('studio-address').value.trim() : '');
+  const destinationTag = usingActiveTarget
+    ? state.activeCheckoutTarget.destinationTag
+    : (studioMatches ? $<HTMLInputElement>('studio-tag').value.trim() || undefined : undefined);
 
   if (!address) {
     statusEl.className = 'banner-err small-text';
@@ -650,13 +978,27 @@ function handleBuildPaymentRequest(): void {
     state.lastIntent = intent;
     state.lastPaymentReq = req;
     $('checkout-address-display').textContent = req.recipient;
+    updateCheckoutTagDisplay(req.destinationTag !== undefined ? String(req.destinationTag) : undefined);
     mountSafeSvg(qrBox, generateQrSvg(req.uri ?? req.recipient, `${assetId} payment QR for ${req.networkName}`));
+
+    warningsBox.replaceChildren();
+    const uniqueWarnings = Array.from(new Set([...intent.warnings, ...req.warnings].filter(Boolean)));
+    if (uniqueWarnings.length > 0) {
+      for (const w of uniqueWarnings) {
+        const p = document.createElement('p');
+        p.textContent = `• ${w}`;
+        warningsBox.appendChild(p);
+      }
+      warningsBox.classList.remove('hidden');
+    } else {
+      warningsBox.classList.add('hidden');
+    }
 
     if (req.uri && !req.copyFallbackRequired) {
       uriLink.href = req.uri;
       uriLink.textContent = `Open in ${assetId} Wallet (${req.amountDecimal} ${assetId})`;
       uriLink.classList.remove('hidden');
-      uriBox.textContent = req.uri + (maintReq ? `\nMaintainer (+0.0055 ${assetId}): ${maintReq.uri ?? maintReq.recipient}` : '');
+      uriBox.textContent = req.uri + (maintReq ? `\nMaintainer (+${MAINTAINER_SUGGESTED_UNITS} ${assetId}): ${maintReq.uri ?? maintReq.recipient}` : '');
       uriBox.classList.remove('hidden');
     } else {
       uriLink.classList.add('hidden');
@@ -668,6 +1010,7 @@ function handleBuildPaymentRequest(): void {
     eipBtn.classList.toggle('hidden', !(req.walletAction.kind === 'eip1193' && caps.supportsDirectSend));
     solBtn.classList.toggle('hidden', !(req.walletAction.kind === 'solana-wallet-standard' && caps.supportsDirectSend));
     trxBtn.classList.toggle('hidden', !(req.walletAction.kind === 'tronlink' && caps.supportsDirectSend));
+    renderMaintainerPaymentPanel(intent, maintReq, caps.supportsDirectSend);
 
     statusEl.className = 'banner-ok small-text';
     statusEl.textContent = `Payment intent ${intent.intentId} prepared (${req.amountDecimal} ${assetId} on ${req.networkName}). Confirm recipient in your wallet before signing.`;
@@ -675,6 +1018,42 @@ function handleBuildPaymentRequest(): void {
     statusEl.className = 'banner-err small-text';
     statusEl.textContent = err instanceof Error ? err.message : 'Could not build payment request.';
   }
+}
+
+function prepareWalletSendIntent(statusEl: HTMLElement): DonationIntent | null {
+  if (state.sendingWalletTx) {
+    statusEl.className = 'banner-err small-text';
+    statusEl.textContent = 'Wallet authorization already in progress; finish or cancel the active wallet prompt first.';
+    return null;
+  }
+  const intent = state.lastIntent;
+  if (!intent || ['broadcast', 'observed', 'confirmed', 'finalized'].includes(intent.state)) {
+    statusEl.className = 'banner-err small-text';
+    statusEl.textContent = 'Payment already broadcast for this intent; prepare a new payment request to avoid duplicate transfers.';
+    return null;
+  }
+  if (Date.now() > intent.expiresAtMs || intent.state === 'expired') {
+    if (['draft', 'validated', 'reviewed', 'authorized'].includes(intent.state)) {
+      state.lastIntent = transitionIntent(intent, 'expired', Date.now(), 'Intent expired before wallet broadcast');
+    }
+    statusEl.className = 'banner-err small-text';
+    statusEl.textContent = 'Payment intent expired; prepare a fresh payment request.';
+    return null;
+  }
+  if (intent.state === 'failed') {
+    statusEl.className = 'banner-err small-text';
+    statusEl.textContent = 'Payment intent failed; prepare a fresh payment request.';
+    return null;
+  }
+  let next = intent;
+  if (next.state === 'validated') {
+    next = transitionIntent(next, 'reviewed', Date.now(), 'Donor reviewed payment request in checkout');
+  }
+  if (next.state === 'reviewed') {
+    next = transitionIntent(next, 'authorized', Date.now(), 'Donor initiated wallet authorization');
+  }
+  state.lastIntent = next;
+  return next;
 }
 
 function renderAccountingTable(): void {
@@ -782,7 +1161,7 @@ function hydrateFromUrl(): void {
         assetId: qAsset,
         networkId: qNetwork,
         address: check.normalizedAddress,
-        destinationTag: qTag,
+        destinationTag: check.embeddedDestinationTag !== undefined ? String(check.embeddedDestinationTag) : qTag,
         signedVerified: false,
       });
     }
@@ -936,11 +1315,32 @@ function init(): void {
     handleBuildPaymentRequest();
   });
 
-  // Embed format tabs
-  for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>('[data-embed-tab]'))) {
+  // Embed format tabs with WAI-ARIA keyboard navigation + roving tabindex
+  const embedTabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-embed-tab]'));
+  for (let idx = 0; idx < embedTabs.length; idx++) {
+    const btn = embedTabs[idx]!;
     btn.addEventListener('click', () => {
       state.activeEmbedTab = btn.dataset.embedTab as AppState['activeEmbedTab'];
       renderActiveEmbedTab();
+    });
+    btn.addEventListener('keydown', (e) => {
+      let nextIdx = -1;
+      if (e.key === 'ArrowRight') {
+        nextIdx = (idx + 1) % embedTabs.length;
+      } else if (e.key === 'ArrowLeft') {
+        nextIdx = (idx - 1 + embedTabs.length) % embedTabs.length;
+      } else if (e.key === 'Home') {
+        nextIdx = 0;
+      } else if (e.key === 'End') {
+        nextIdx = embedTabs.length - 1;
+      } else {
+        return;
+      }
+      e.preventDefault();
+      const targetBtn = embedTabs[nextIdx]!;
+      state.activeEmbedTab = targetBtn.dataset.embedTab as AppState['activeEmbedTab'];
+      renderActiveEmbedTab();
+      targetBtn.focus();
     });
   }
 
@@ -1120,18 +1520,27 @@ function init(): void {
     const file = (e.target as HTMLInputElement).files?.[0];
     if (!file) return;
     try {
-      const parsed = JSON.parse(await file.text()) as Record<string, unknown>;
+      const parsed = JSON.parse(await file.text(), (k, v) => {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype') {
+          throw new Error('Prohibited prototype-pollution key.');
+        }
+        return v;
+      }) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Profile JSON must be a plain object.');
+      }
+      const rec = parsed as Record<string, unknown>;
       let prof: CreatorProfile;
       let verified = false;
-      if (parsed.schema === 'ghostip.signed-profile.v1') {
-        const res = verifySignedProfile(parsed as unknown as SignedCreatorProfile);
+      if (rec.schema === 'ghostip.signed-profile.v1') {
+        const res = verifySignedProfile(rec as unknown as SignedCreatorProfile);
         if (!res.valid) throw new Error(`Profile signature invalid: ${res.error}`);
-        state.signedProfile = parsed as unknown as SignedCreatorProfile;
+        state.signedProfile = rec as unknown as SignedCreatorProfile;
         prof = state.signedProfile.profile;
         verified = true;
-      } else if (parsed.schema === 'ghostip.profile.v1') {
+      } else if (rec.schema === 'ghostip.profile.v1') {
         state.signedProfile = null;
-        prof = parsed as unknown as CreatorProfile;
+        prof = sanitizePublicProfile(rec);
       } else {
         throw new Error('Unsupported profile JSON schema.');
       }
@@ -1161,15 +1570,23 @@ function init(): void {
     const req = state.lastPaymentReq;
     const status = $('checkout-status');
     if (!req || req.walletAction.kind !== 'eip1193') return;
+    const activeIntent = prepareWalletSendIntent(status);
+    if (!activeIntent) return;
+    state.sendingWalletTx = true;
     try {
       const provider = (window as unknown as { ethereum?: Eip1193Provider }).ethereum;
       if (!provider) throw new Error('No EIP-1193 wallet injected.');
       const res = await executeEip1193Payment(provider, req.walletAction as EvmWalletTxAction);
+      if (state.lastIntent?.intentId === activeIntent.intentId && state.lastIntent.state === 'authorized') {
+        state.lastIntent = transitionIntent(state.lastIntent, 'broadcast', Date.now(), `EIP-1193 tx ${res.txHash}`);
+      }
       status.className = 'banner-ok small-text';
       status.textContent = `Wallet signed & broadcast tx ${res.txHash}. Verify confirmations with chain evidence before treating as finalized.`;
     } catch (err) {
       status.className = 'banner-err small-text';
       status.textContent = err instanceof Error ? err.message : 'Wallet authorization cancelled or failed.';
+    } finally {
+      state.sendingWalletTx = false;
     }
   });
 
@@ -1177,16 +1594,24 @@ function init(): void {
     const req = state.lastPaymentReq;
     const status = $('checkout-status');
     if (!req || req.walletAction.kind !== 'solana-wallet-standard') return;
+    const activeIntent = prepareWalletSendIntent(status);
+    if (!activeIntent) return;
+    state.sendingWalletTx = true;
     try {
       const g = window as unknown as { solana?: SolanaWalletProvider; phantom?: { solana?: SolanaWalletProvider } };
       const provider = g.solana ?? g.phantom?.solana;
       if (!provider) throw new Error('No Solana wallet provider injected.');
       const res = await executeSolanaWalletPayment(provider, req.walletAction as SolanaWalletAction);
+      if (state.lastIntent?.intentId === activeIntent.intentId && state.lastIntent.state === 'authorized') {
+        state.lastIntent = transitionIntent(state.lastIntent, 'broadcast', Date.now(), `Solana tx ${res.signature}`);
+      }
       status.className = 'banner-ok small-text';
       status.textContent = `Solana wallet signed & broadcast tx ${res.signature}. Verify finalized commitment before recording receipt.`;
     } catch (err) {
       status.className = 'banner-err small-text';
       status.textContent = err instanceof Error ? err.message : 'Solana wallet authorization cancelled or failed.';
+    } finally {
+      state.sendingWalletTx = false;
     }
   });
 
@@ -1194,31 +1619,41 @@ function init(): void {
     const req = state.lastPaymentReq;
     const status = $('checkout-status');
     if (!req || req.walletAction.kind !== 'tronlink') return;
+    const activeIntent = prepareWalletSendIntent(status);
+    if (!activeIntent) return;
+    state.sendingWalletTx = true;
     try {
       const g = window as unknown as { tronLink?: TronLinkProvider; tronWeb?: TronLinkProvider };
       const provider = g.tronLink ?? g.tronWeb;
       if (!provider) throw new Error('No TronLink wallet provider injected.');
       const res = await executeTronLinkPayment(provider, req.walletAction as TronWalletAction);
+      if (state.lastIntent?.intentId === activeIntent.intentId && state.lastIntent.state === 'authorized') {
+        state.lastIntent = transitionIntent(state.lastIntent, 'broadcast', Date.now(), `TronLink tx ${res.txHash}`);
+      }
       status.className = 'banner-ok small-text';
       status.textContent = `TronLink wallet signed & broadcast tx ${res.txHash}. Verify solidity finality before recording receipt.`;
     } catch (err) {
       status.className = 'banner-err small-text';
       status.textContent = err instanceof Error ? err.message : 'TronLink authorization cancelled or failed.';
+    } finally {
+      state.sendingWalletTx = false;
     }
   });
 
   $('copy-checkout-addr-btn').addEventListener('click', async () => {
     const addr = state.lastPaymentReq?.recipient || state.activeCheckoutTarget.address;
+    const status = $('checkout-status');
     if (!addr) {
-      $('checkout-status').textContent = 'No validated address loaded.';
+      status.textContent = 'No validated address loaded.';
       return;
     }
-    try {
-      await navigator.clipboard.writeText(addr);
-      $('checkout-status').textContent = 'Verified receiving address copied. Double-check every character in your wallet.';
-    } catch {
-      $('checkout-status').textContent = 'Clipboard unavailable; copy the address shown in the box above.';
-    }
+    await copyTextWithRangeFallback(
+      addr,
+      $('checkout-address-display'),
+      status,
+      'Verified receiving address copied. Double-check every character in your wallet.',
+      'Clipboard unavailable; address selected above for manual Ctrl+C / Cmd+C.'
+    );
   });
 
   // Chain Evidence verifier & local accounting
@@ -1279,22 +1714,80 @@ function init(): void {
     }
   });
 
+  const previewOwnerBtn = $<HTMLButtonElement>('preview-owner-config-btn');
+  $<HTMLTextAreaElement>('owner-config-json').addEventListener('input', () => {
+    state.validatedPreviewMaintainerConfig = null;
+    previewOwnerBtn.disabled = true;
+  });
+
   $('validate-owner-config-btn').addEventListener('click', () => {
     const status = $('owner-config-status');
     try {
-      const parsed = JSON.parse($<HTMLTextAreaElement>('owner-config-json').value) as MaintainerConfig;
+      const parsed = JSON.parse($<HTMLTextAreaElement>('owner-config-json').value, (k, v) => {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype') {
+          throw new Error(`Prohibited prototype-pollution key "${k}" in owner config.`);
+        }
+        return v;
+      }) as MaintainerConfig;
       const res = validateMaintainerConfig(parsed);
       if (!res.valid) {
+        state.validatedPreviewMaintainerConfig = null;
+        previewOwnerBtn.disabled = true;
         status.className = 'banner-err small-text';
         status.textContent = 'Invalid owner config: ' + res.errors.join(' | ');
         return;
       }
+      state.validatedPreviewMaintainerConfig = parsed;
+      previewOwnerBtn.disabled = false;
       status.className = 'banner-ok small-text';
       status.textContent = `Valid owner maintainer config (${res.verifiedKeys.length} verified network entries). Production activation still requires owner-signed release deployment.`;
     } catch (err) {
+      state.validatedPreviewMaintainerConfig = null;
+      previewOwnerBtn.disabled = true;
       status.className = 'banner-err small-text';
       status.textContent = err instanceof Error ? err.message : 'Malformed JSON.';
     }
+  });
+
+  previewOwnerBtn.addEventListener('click', () => {
+    const status = $('owner-config-status');
+    const candidate = state.validatedPreviewMaintainerConfig;
+    if (!candidate) {
+      previewOwnerBtn.disabled = true;
+      status.className = 'banner-err small-text';
+      status.textContent = 'Validate an owner maintainer config JSON before previewing.';
+      return;
+    }
+    const res = validateMaintainerConfig(candidate);
+    if (!res.valid) {
+      state.validatedPreviewMaintainerConfig = null;
+      previewOwnerBtn.disabled = true;
+      status.className = 'banner-err small-text';
+      status.textContent = 'Invalid owner config: ' + res.errors.join(' | ');
+      return;
+    }
+    state.maintainerConfig = candidate;
+    clearCheckoutPaymentState();
+    updateCheckoutSummary();
+    status.className = 'banner-ok small-text';
+    status.textContent = `Session preview active in memory (${res.verifiedKeys.length} verified network entries). Reloading or resetting restores the disabled default.`;
+  });
+
+  $('reset-owner-config-btn').addEventListener('click', () => {
+    state.maintainerConfig = DEFAULT_MAINTAINER_CONFIG;
+    state.validatedPreviewMaintainerConfig = null;
+    previewOwnerBtn.disabled = true;
+    clearCheckoutPaymentState();
+    updateCheckoutSummary();
+    const status = $('owner-config-status');
+    status.className = 'notice small-text';
+    status.textContent = 'Reset to disabled default maintainer config (enabled: false, recipients: {}).';
+  });
+
+  $('uri-verify-btn').addEventListener('click', () => {
+    const raw = $<HTMLInputElement>('uri-verify-input').value;
+    const res = parsePaymentUri(raw);
+    $('uri-verify-output').textContent = JSON.stringify(res, null, 2);
   });
 
   $('export-csv-btn').addEventListener('click', () => {

@@ -1,8 +1,17 @@
 import { decodeProfileFromHash, verifySignedProfile, type CreatorProfile, type SignedCreatorProfile } from '../../packages/profile/index.ts';
 import { createPaymentRequest, validateDestination } from '../../packages/adapters/index.ts';
 import { generateQrSvg } from '../../packages/embed/index.ts';
-import { getAsset, getNetwork, getSupportedPair } from '../../packages/registry/index.ts';
+import { ASSET_DUST_MIN_ATOMIC, getAsset, getNetwork, getSupportedPair } from '../../packages/registry/index.ts';
 import { parseDecimalToAtomic } from '../../packages/core/index.ts';
+
+const WIDGET_THEME_MAP: Readonly<Record<string, string>> = Object.freeze({
+  light: 'paper-light',
+  'paper-light': 'paper-light',
+  dark: 'midnight-cipher',
+  'midnight-cipher': 'midnight-cipher',
+  'emerald-vault': 'emerald-vault',
+  'high-contrast': 'high-contrast',
+});
 
 function $(id: string): HTMLElement {
   const el = document.getElementById(id);
@@ -59,6 +68,7 @@ function initWidget(): void {
   const copyBtn = $('w-copy-btn') as HTMLButtonElement;
   const walletLink = $('w-wallet-link') as HTMLAnchorElement;
   const statusEl = $('w-status');
+  const warningsEl = $('w-warnings');
 
   const rawHash = location.hash;
   if (!rawHash || (!rawHash.startsWith('#profile=') && !rawHash.startsWith('#p='))) {
@@ -89,8 +99,11 @@ function initWidget(): void {
   nameEl.textContent = profile.name;
   bioEl.textContent = profile.bio;
   sigEl.textContent = signedVerified ? 'ED25519 SIGNATURE VERIFIED' : 'UNSIGNED PUBLIC PROFILE';
-  if (profile.theme) {
-    document.documentElement.setAttribute('data-theme', profile.theme);
+  if (profile.theme && Object.hasOwn(WIDGET_THEME_MAP, profile.theme)) {
+    const mappedTheme = WIDGET_THEME_MAP[profile.theme];
+    if (mappedTheme) {
+      document.documentElement.setAttribute('data-theme', mappedTheme);
+    }
   }
 
   selectEl.replaceChildren();
@@ -137,9 +150,22 @@ function initWidget(): void {
       } else {
         walletLink.classList.add('hidden');
       }
+      warningsEl.replaceChildren();
+      if (req.warnings.length > 0) {
+        warningsEl.classList.remove('hidden');
+        for (const w of req.warnings) {
+          const p = document.createElement('p');
+          p.textContent = '• ' + w;
+          warningsEl.appendChild(p);
+        }
+      } else {
+        warningsEl.classList.add('hidden');
+      }
       statusEl.textContent = `Validated for ${net.name} (${req.amountDecimal} ${target.assetId}).`;
     } catch (err) {
       walletLink.classList.add('hidden');
+      warningsEl.replaceChildren();
+      warningsEl.classList.add('hidden');
       mountSafeSvg(qrEl, generateQrSvg(currentAddress, `${target.assetId} QR for ${profile.name} on ${net.name}`));
       statusEl.textContent = err instanceof Error ? err.message : 'Enter a valid positive amount.';
     }
@@ -171,17 +197,35 @@ function initWidget(): void {
       tagEl.classList.add('hidden');
     }
 
-    const defaultDec = asset?.isStablecoin ? '10' : '0.01';
+    const defaultDec = asset?.isStablecoin
+      ? '10'
+      : (target.assetId === 'DOGE' || target.assetId === 'XRP' || target.assetId === 'TRX')
+        ? '5'
+        : '0.01';
     if (resetAmount || amountInput.dataset.userEdited !== '1') {
       amountInput.value = defaultDec;
     }
 
     presetsEl.replaceChildren();
-    const presets = (profile.presets && profile.presets.length > 0)
-      ? profile.presets
-      : asset?.isStablecoin
-        ? ['5', '15', '50', '100']
+    const defaultPresets = asset?.isStablecoin
+      ? ['5', '15', '50', '100']
+      : (target.assetId === 'DOGE' || target.assetId === 'XRP' || target.assetId === 'TRX')
+        ? ['1', '5', '25', '100']
         : ['0.005', '0.01', '0.05', '0.1'];
+    const isPrimaryOrPreferred = profile.preferredAsset
+      ? target.assetId === profile.preferredAsset
+      : (Number(selectEl.value) || 0) === 0;
+    const dustFloor = ASSET_DUST_MIN_ATOMIC[target.assetId] ?? 0n;
+    const validProfilePresets = (profile.presets ?? []).filter((p) => {
+      try {
+        return parseDecimalToAtomic(p, pair.decimals) >= dustFloor;
+      } catch {
+        return false;
+      }
+    });
+    const presets = (isPrimaryOrPreferred && validProfilePresets.length > 0)
+      ? validProfilePresets
+      : defaultPresets;
     for (const p of presets) {
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -212,7 +256,14 @@ function initWidget(): void {
       await navigator.clipboard.writeText(currentAddress);
       statusEl.textContent = 'Address copied. Verify every character in your wallet before sending.';
     } catch {
-      statusEl.textContent = 'Clipboard unavailable; manually select and copy the address above.';
+      try {
+        const range = document.createRange();
+        range.selectNodeContents(addrEl);
+        const sel = window.getSelection();
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+      } catch {}
+      statusEl.textContent = 'Clipboard blocked; address selected for manual Ctrl+C / Cmd+C.';
     }
   });
 

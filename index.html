@@ -48,6 +48,7 @@
   </header>
 
   <main id="main">
+    <noscript><div class="notice small-text" role="note"><strong>JavaScript Disabled (Tor Browser Safest Mode):</strong> Interactive client-side generators require JavaScript. For zero-JavaScript websites and offline manual payments, generate or open a Plain HTML Card or Offline Standalone HTML widget.</div></noscript>
     <section class="hero">
       <p class="eyebrow">CRYPTO-ONLY &middot; NON-CUSTODIAL &middot; TOR &amp; I2P COMPATIBLE &middot; ZERO TRACKERS</p>
       <h1 id="hero-tagline">Support creators.<br><span>Not gatekeepers.</span></h1>
@@ -152,13 +153,13 @@
         <article class="card">
           <h3>2. Copy &amp; paste into your website</h3>
           <div class="tablist" role="tablist" aria-label="Embed format selector">
-            <button class="tab-btn" role="tab" aria-selected="true" data-embed-tab="styledHtmlCard" type="button">HTML Card</button>
-            <button class="tab-btn" role="tab" aria-selected="false" data-embed-tab="plainHtmlButton" type="button">HTML Button</button>
-            <button class="tab-btn" role="tab" aria-selected="false" data-embed-tab="wordpressBlock" type="button">WordPress</button>
-            <button class="tab-btn" role="tab" aria-selected="false" data-embed-tab="markdownReadme" type="button">Markdown / README</button>
-            <button class="tab-btn" role="tab" aria-selected="false" data-embed-tab="hugoJekyllSnippet" type="button">Hugo / Jekyll</button>
-            <button class="tab-btn" role="tab" aria-selected="false" data-embed-tab="iframeWidget" type="button">Iframe Widget</button>
-            <button class="tab-btn" role="tab" aria-selected="false" data-embed-tab="standaloneHtmlFile" type="button">Standalone File</button>
+            <button class="tab-btn" role="tab" aria-selected="true" aria-controls="embed-code-output" tabindex="0" data-embed-tab="styledHtmlCard" type="button">HTML Card</button>
+            <button class="tab-btn" role="tab" aria-selected="false" aria-controls="embed-code-output" tabindex="-1" data-embed-tab="plainHtmlButton" type="button">HTML Button</button>
+            <button class="tab-btn" role="tab" aria-selected="false" aria-controls="embed-code-output" tabindex="-1" data-embed-tab="wordpressBlock" type="button">WordPress</button>
+            <button class="tab-btn" role="tab" aria-selected="false" aria-controls="embed-code-output" tabindex="-1" data-embed-tab="markdownReadme" type="button">Markdown / README</button>
+            <button class="tab-btn" role="tab" aria-selected="false" aria-controls="embed-code-output" tabindex="-1" data-embed-tab="hugoJekyllSnippet" type="button">Hugo / Jekyll</button>
+            <button class="tab-btn" role="tab" aria-selected="false" aria-controls="embed-code-output" tabindex="-1" data-embed-tab="iframeWidget" type="button">Iframe Widget</button>
+            <button class="tab-btn" role="tab" aria-selected="false" aria-controls="embed-code-output" tabindex="-1" data-embed-tab="standaloneHtmlFile" type="button">Standalone File</button>
           </div>
 
           <label for="embed-code-output">Generated Copy-and-Paste Code</label>
@@ -201,6 +202,7 @@
           <p class="muted small-text"><strong>Immutable Receiving Address:</strong></p>
           <div id="checkout-address-display" class="mono-box">Enter a validated address in Creator Studio or open a creator link (?asset=...&amp;network=...&amp;to=...)</div>
           <div id="checkout-contract-display" class="muted small-text hidden"></div>
+          <div id="checkout-tag-display" class="notice small-text hidden"></div>
           <div id="checkout-qr-box" class="qr-wrap">
             <span class="muted small-text">Generate a verified payment request to render offline QR.</span>
           </div>
@@ -250,6 +252,8 @@
           </div>
           <p id="checkout-status" role="status" aria-live="polite" class="muted small-text"></p>
           <div id="checkout-uri-box" class="mono-box hidden"></div>
+          <div id="checkout-warnings" class="muted small-text hidden" aria-live="polite"></div>
+          <div id="maintainer-payment-panel" class="support-box hidden" aria-live="polite"></div>
         </article>
       </div>
     </section>
@@ -279,11 +283,22 @@
           <div class="separator"></div>
           <h4>Owner Maintainer Config Validator (0.0055 Policy)</h4>
           <p class="muted small-text">Maintainer payments remain disabled until the project owner supplies verified per-network public addresses. Validate owner config JSON offline below:</p>
+          <label for="owner-config-json" class="small-text">Owner Maintainer Config JSON (ghostip.maintainer.v1)</label>
           <textarea id="owner-config-json" class="code-out" rows="4" placeholder='{"schema":"ghostip.maintainer.v1","enabled":true,"ownerVerifiedAt":"2026-12-09T00:00:00Z","recipients":{}}'></textarea>
           <div class="row mt-8">
             <button id="validate-owner-config-btn" class="button small" type="button">Validate Maintainer Config</button>
+            <button id="preview-owner-config-btn" class="button small" type="button" disabled>Preview in Session Checkout</button>
+            <button id="reset-owner-config-btn" class="button small" type="button">Reset to Disabled Default</button>
           </div>
           <p id="owner-config-status" role="status" aria-live="polite" class="muted small-text"></p>
+
+          <div class="separator"></div>
+          <h4>Inspect &amp; Verify Payment URI</h4>
+          <p class="muted small-text">Verify BIP21, EIP-681, Solana Pay, Monero, and Dogecoin URIs before opening your wallet (rejects /approve, raw calldata, and BIP70 remote links).</p>
+          <label for="uri-verify-input" class="small-text">Payment URI to Inspect</label>
+          <input id="uri-verify-input" autocomplete="off" spellcheck="false" placeholder="bitcoin:... or ethereum:... or solana:...">
+          <div class="row mt-8"><button id="uri-verify-btn" class="button small" type="button">Inspect Payment URI</button></div>
+          <pre id="uri-verify-output" class="mono-box small-text scroll-out">Paste a cryptocurrency payment URI above to verify scheme, network, recipient, allowlisted token, and amount.</pre>
         </article>
 
         <article class="card">

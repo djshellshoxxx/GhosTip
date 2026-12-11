@@ -73,12 +73,16 @@ def run_suite_for_browser(p, browser_name: str, app_port: int, host_dir: Path, h
         # Inject an offline EIP-1193 wallet mock cleanly for non-custodial checkout verification
         context.add_init_script(
             """
+            window.__ethSendCount = 0;
             window.ethereum = {
               request: async ({ method }) => {
                 if (method === 'eth_requestAccounts') return ['0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed'];
                 if (method === 'eth_chainId') return '0x1';
                 if (method === 'wallet_switchEthereumChain') return null;
-                if (method === 'eth_sendTransaction') return '0x' + 'e'.repeat(64);
+                if (method === 'eth_sendTransaction') {
+                  window.__ethSendCount += 1;
+                  return '0x' + 'e'.repeat(64);
+                }
                 return null;
               }
             };
@@ -197,8 +201,23 @@ def run_suite_for_browser(p, browser_name: str, app_port: int, host_dir: Path, h
             assert len(val) > 40, f"[{browser_name}] empty snippet for {tab}"
             snippets[tab] = val
 
+        # WAI-ARIA ArrowRight keyboard navigation on [data-embed-tab]
+        page.click("button[data-embed-tab='styledHtmlCard']")
+        page.locator("button[data-embed-tab='styledHtmlCard']").focus()
+        page.keyboard.press("ArrowRight")
+        assert page.locator("button[data-embed-tab='plainHtmlButton']").get_attribute("aria-selected") == "true", (
+            f"[{browser_name}] ArrowRight did not select plainHtmlButton"
+        )
+        assert page.locator("button[data-embed-tab='styledHtmlCard']").get_attribute("aria-selected") == "false"
+        assert page.locator("button[data-embed-tab='plainHtmlButton']").get_attribute("tabindex") == "0"
+        assert page.locator("button[data-embed-tab='styledHtmlCard']").get_attribute("tabindex") == "-1"
+        assert page.locator("#embed-code-output").input_value() == snippets["plainHtmlButton"], (
+            f"[{browser_name}] ArrowRight did not update #embed-code-output"
+        )
+
         # 5. Donor Checkout, Maintainer Fail-Closed, Mocked EIP-1193 Send, and Receipt Verification
         page.click("#apply-checkout-btn")
+        expect(page.locator("#checkout-warnings")).to_be_visible()
         assert page.locator("#maintainer-checkbox").is_disabled(), f"[{browser_name}] maintainer checkbox must stay disabled"
         assert not page.locator("#maintainer-checkbox").is_checked()
         assert "0 USDC" in page.locator("#sum-maintainer").inner_text()
@@ -206,6 +225,12 @@ def run_suite_for_browser(p, browser_name: str, app_port: int, host_dir: Path, h
 
         page.click("#eip1193-send-btn")
         expect(page.locator("#checkout-status")).to_contain_text("e" * 64, timeout=5000)
+        assert page.evaluate("window.__ethSendCount") == 1, f"[{browser_name}] expected 1 eth_sendTransaction call"
+
+        # Second click on #eip1193-send-btn must be blocked without firing a second transaction
+        page.click("#eip1193-send-btn")
+        expect(page.locator("#checkout-status.banner-err")).to_contain_text("already broadcast", timeout=5000)
+        assert page.evaluate("window.__ethSendCount") == 1, f"[{browser_name}] duplicate send fired second tx"
 
         # Verify active USDC receipt before testing cross-asset dropdown clear
         page.click("#fill-sample-evidence-btn")
@@ -217,8 +242,64 @@ def run_suite_for_browser(p, browser_name: str, app_port: int, host_dir: Path, h
         page.select_option("#donate-asset", "XMR")
         assert page.locator("#checkout-uri-box").inner_text().strip() == ""
         assert page.locator("#checkout-uri-box").is_hidden()
+        assert page.locator("#checkout-warnings").is_hidden()
+        assert page.locator("#maintainer-payment-panel").is_hidden()
         assert page.locator("#eip1193-send-btn").is_hidden()
         assert page.locator("#checkout-qr-box svg").count() == 0
+
+        # Owner Maintainer Config session preview + reset (strictly in-memory)
+        page.select_option("#studio-asset", "ETH")
+        page.select_option("#studio-network", "eip155:1")
+        page.fill("#studio-address", "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed")
+        page.click("#apply-checkout-btn")
+        assert page.locator("#preview-owner-config-btn").is_disabled()
+        page.fill(
+            "#owner-config-json",
+            '{"schema":"ghostip.maintainer.v1","enabled":true,"ownerVerifiedAt":"2026-12-09T00:00:00Z","recipients":{"ETH@eip155:1":{"address":"0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B"}}}',
+        )
+        page.click("#validate-owner-config-btn")
+        expect(page.locator("#owner-config-status")).to_contain_text("Valid owner maintainer config", timeout=5000)
+        assert not page.locator("#preview-owner-config-btn").is_disabled()
+        page.click("#preview-owner-config-btn")
+        assert not page.locator("#maintainer-checkbox").is_disabled(), (
+            f"[{browser_name}] #maintainer-checkbox did not unlock after preview"
+        )
+        page.check("#maintainer-checkbox")
+        page.click("#build-request-btn")
+        expect(page.locator("#maintainer-payment-panel")).to_be_visible()
+        assert "0.0055" in page.locator("#maintainer-payment-panel").inner_text()
+        page.click("#reset-owner-config-btn")
+        assert page.locator("#maintainer-checkbox").is_disabled(), (
+            f"[{browser_name}] #maintainer-checkbox stayed enabled after reset"
+        )
+        assert not page.locator("#maintainer-checkbox").is_checked()
+        assert page.locator("#maintainer-payment-panel").is_hidden()
+        assert page.locator("#preview-owner-config-btn").is_disabled()
+
+        # Restore studio to USDC checkout cleanly
+        page.select_option("#studio-asset", "USDC")
+        page.select_option("#studio-network", "eip155:1")
+        page.fill("#studio-address", "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed")
+        page.click("#apply-checkout-btn")
+
+        # Payment URI Inspector checks (valid transfer vs prohibited /approve & BIP70 r=)
+        page.fill(
+            "#uri-verify-input",
+            "ethereum:0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48@1/transfer?address=0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed&uint256=10000000",
+        )
+        page.click("#uri-verify-btn")
+        assert '"valid": true' in page.locator("#uri-verify-output").inner_text()
+
+        page.fill(
+            "#uri-verify-input",
+            "ethereum:0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48@1/approve?address=0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed&uint256=10000000",
+        )
+        page.click("#uri-verify-btn")
+        assert '"valid": false' in page.locator("#uri-verify-output").inner_text()
+
+        page.fill("#uri-verify-input", "bitcoin:bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4?r=https://evil.example")
+        page.click("#uri-verify-btn")
+        assert '"valid": false' in page.locator("#uri-verify-output").inner_text()
 
         # 6. Encrypted IndexedDB Vault Persistence Across Page Reload
         vault_pass = "playwright-idb-vault-passphrase-2026"
@@ -312,9 +393,13 @@ def run_suite_for_browser(p, browser_name: str, app_port: int, host_dir: Path, h
         assert "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed" in frame.locator("#w-address").inner_text()
         assert frame.locator("#w-qr svg[role='img']").count() == 1
 
-        # Switch target inside iframe to BTC and test amount + preset updates
+        # Switch target inside iframe to BTC and test amount + preset safety + warnings
         frame.locator("#w-target-select").select_option(index=1)
         assert "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4" in frame.locator("#w-address").inner_text()
+        btc_presets = frame.locator("#w-presets").inner_text()
+        assert "100 BTC" not in btc_presets, f"[{browser_name}] USDC preset leaked into BTC presets: {btc_presets}"
+        assert "0.005 BTC" in btc_presets, f"[{browser_name}] BTC preset 0.005 BTC missing: {btc_presets}"
+        expect(frame.locator("#w-warnings")).to_be_visible()
         frame.locator("#w-amount").fill("0.05")
         href_edited = frame.locator("#w-wallet-link").get_attribute("href")
         assert href_edited and "amount=0.05" in href_edited, f"[{browser_name}] widget amount edit failed: {href_edited}"
@@ -337,7 +422,52 @@ def run_suite_for_browser(p, browser_name: str, app_port: int, host_dir: Path, h
         page.goto(f"{base_url}/index.html", wait_until="networkidle")
         assert page.evaluate(no_registrations), f"[{browser_name}] Unexpected service worker at the app origin"
 
-        # 9. Tablet (768px) and Mobile (320px) responsive layout overflow checks
+        # Check paper-light theme on hosted iframe widget
+        page.select_option("#theme-select", "paper-light")
+        page.select_option("#studio-asset", "BTC")
+        page.fill("#studio-address", "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4")
+        page.fill("#studio-origin", base_url)
+        page.click("#generate-widget-btn")
+        page.click("button[data-embed-tab='iframeWidget']")
+        light_iframe_html = page.locator("#embed-code-output").input_value()
+        (host_dir / "iframe_light.html").write_text(
+            f"<!doctype html><html><body>{light_iframe_html}</body></html>",
+            encoding="utf-8",
+        )
+        page.goto(f"http://127.0.0.1:{host_port}/iframe_light.html", wait_until="networkidle")
+        light_frame = page.frame_locator("iframe").first
+        light_frame.locator("#w-address").wait_for(state="visible", timeout=5000)
+        assert light_frame.locator("html").get_attribute("data-theme") == "paper-light", (
+            f"[{browser_name}] paper-light iframe theme not applied"
+        )
+
+        # 9. Tor Browser Safest Mode (java_script_enabled=False) across index, widget, and standalone
+        noscript_ctx = browser.new_context(viewport={"width": 1280, "height": 800}, java_script_enabled=False)
+        noscript_ctx.on("serviceworker", lambda worker: service_workers.append(worker.url))
+        block_unexpected(noscript_ctx, allowed_origins, external_requests)
+        ns_page = noscript_ctx.new_page()
+        ns_page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+        ns_page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+        ns_page.goto(f"{base_url}/index.html", wait_until="networkidle")
+        expect(ns_page.locator("noscript")).to_be_visible()
+        assert "JavaScript Disabled" in ns_page.locator("noscript").inner_text()
+
+        ns_page.goto(f"{base_url}/widget.html", wait_until="networkidle")
+        expect(ns_page.locator("noscript")).to_be_visible()
+        assert "JavaScript is disabled" in ns_page.locator("noscript").inner_text()
+
+        ns_page.goto(f"http://127.0.0.1:{host_port}/standalone.html", wait_until="networkidle")
+        expect(ns_page.locator("noscript")).to_be_visible()
+        expect(ns_page.locator("#addr")).to_be_visible()
+        assert "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed" in ns_page.locator("#addr").inner_text()
+        assert ns_page.locator("svg[role='img']").count() == 1
+        expect(ns_page.locator("svg[role='img']")).to_be_visible()
+        wallet_href = ns_page.locator("a[href^='ethereum:']").first.get_attribute("href")
+        assert wallet_href and "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48" in wallet_href
+        noscript_ctx.close()
+
+        # 10. Tablet (768px) and Mobile (320px) responsive layout overflow checks
         for width, height, label in [(768, 1024, "tablet-768px"), (320, 640, "mobile-320px")]:
             vp_ctx = browser.new_context(viewport={"width": width, "height": height})
             vp_ctx.on("serviceworker", lambda worker: service_workers.append(worker.url))
@@ -355,7 +485,7 @@ def run_suite_for_browser(p, browser_name: str, app_port: int, host_dir: Path, h
         assert len(external_requests) == 0, f"[{browser_name}] EXTERNAL NETWORK LEAK DETECTED: {external_requests}"
         assert len(page_errors) == 0, f"[{browser_name}] Uncaught page errors: {page_errors}"
         assert len(console_errors) == 0, f"[{browser_name}] Console/CSP errors: {console_errors}"
-        print(f"PASS [{browser_name}]: 1280/768/320px viewports, 4 themes, 5 locales, multi-asset signed studio/badge/iframe, EIP-1193 checkout, IDB vault persistence across reload, ZK/privacy, 0 leaks, 0 errors")
+        print(f"PASS [{browser_name}]: 1280/768/320px viewports, 4 themes, 5 locales, keyboard tabs, URI inspector, duplicate-send guard, owner-config preview, multi-asset signed studio/badge/iframe, Tor Safest mode, IDB vault persistence, ZK/privacy, 0 leaks, 0 errors")
         context.close()
     finally:
         browser.close()

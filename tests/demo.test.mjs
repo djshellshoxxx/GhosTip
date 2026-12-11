@@ -59,3 +59,10 @@ test('all 11 assets are wired and ERC-20 approve() allowance calls are never gen
   assert.match(evmTs, /0xa9059cbb/);
   assert.match(evmTs, /approve\(\).*prohibited/i);
 });
+
+test('Tor Browser Safest Mode <noscript> guidance exists in index.html and widget.html', () => {
+  assert.match(indexHtml, /<noscript>[\s\S]*JavaScript[\s\S]*<\/noscript>/i);
+  assert.match(indexHtml, /<noscript>[\s\S]*Standalone[\s\S]*<\/noscript>/i);
+  assert.match(widgetHtml, /<noscript>[\s\S]*JavaScript[\s\S]*<\/noscript>/i);
+  assert.match(widgetHtml, /<noscript>[\s\S]*Standalone[\s\S]*<\/noscript>/i);
+});
