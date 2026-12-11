@@ -743,3 +743,141 @@ test('PBT 20: detectSecretLeak flags BIP39/Monero word seeds, 64-hex keys, nsec1
   );
 });
 
+test('PBT 21: XRPL X-Address <-> Classic r... canonical equivalence across random 20-byte AccountIDs and uint32 tags in verifyChainEvidence', () => {
+  fc.assert(
+    fc.property(
+      fc.uint8Array({ minLength: 20, maxLength: 20 }).filter((a) => a.some((b) => b !== 0)),
+      fc.integer({ min: 0, max: 0xffffffff }),
+      (accountId, tag) => {
+        const classicPayload = new Uint8Array([0x00, ...accountId]);
+        const classicChk = sha256(sha256(classicPayload)).slice(0, 4);
+        const classicAddr = base58xrp.encode(new Uint8Array([...classicPayload, ...classicChk]));
+
+        const xPayload = new Uint8Array(31);
+        xPayload[0] = 0x05;
+        xPayload[1] = 0x44;
+        xPayload.set(accountId, 2);
+        xPayload[22] = 0x01;
+        xPayload[23] = tag & 0xff;
+        xPayload[24] = (tag >>> 8) & 0xff;
+        xPayload[25] = (tag >>> 16) & 0xff;
+        xPayload[26] = (tag >>> 24) & 0xff;
+        const xChk = sha256(sha256(xPayload)).slice(0, 4);
+        const xAddr = base58xrp.encode(new Uint8Array([...xPayload, ...xChk]));
+
+        const xIntent = createDonationIntent({
+          assetId: 'XRP',
+          networkId: 'xrpl:mainnet',
+          creatorRecipient: { address: xAddr },
+          creatorAmountDecimal: '5',
+        });
+
+        const matchingEv = parseXrplTxEvidence({
+          networkId: 'xrpl:mainnet',
+          tx: {
+            hash: 'a'.repeat(64),
+            Destination: classicAddr,
+            DestinationTag: tag,
+            Amount: '5000000',
+            validated: true,
+            meta: { TransactionResult: 'tesSUCCESS', delivered_amount: '5000000' },
+          },
+        });
+        assert.equal(verifyChainEvidence(xIntent, matchingEv).verified, true);
+
+        const mismatchedTag = (tag + 1) >>> 0;
+        const wrongTagEv = parseXrplTxEvidence({
+          networkId: 'xrpl:mainnet',
+          tx: {
+            hash: 'b'.repeat(64),
+            Destination: classicAddr,
+            DestinationTag: mismatchedTag,
+            Amount: '5000000',
+            validated: true,
+            meta: { TransactionResult: 'tesSUCCESS', delivered_amount: '5000000' },
+          },
+        });
+        assert.equal(verifyChainEvidence(xIntent, wrongTagEv).verified, false);
+      }
+    ),
+    { numRuns: 80 }
+  );
+});
+
+test('PBT 22: hostile Markdown names with )(][! never create raw unencoded ) inside hostedCheckoutUrl in generateAllEmbeds', () => {
+  const mdChar = fc.constantFrom(...'abcdefghijklmnopqrstuvwxyz0123456789 )(][!\'"*<>\\'.split(''));
+  fc.assert(
+    fc.property(
+      fc.string({ unit: mdChar, minLength: 1, maxLength: 60 }).filter((s) => s.trim().length > 0),
+      (hostileName) => {
+        const embeds = generateAllEmbeds({
+          creatorName: hostileName,
+          assetId: 'BTC',
+          networkId: 'bip122:000000000019d6689c085ae165831e93',
+          target: { address: BTC_VALID },
+        });
+        const linkLine = embeds.markdownReadme.split('\n').find((l) => l.startsWith('**[Support '));
+        assert.ok(linkLine);
+        const startIdx = linkLine.indexOf('](https://');
+        assert.ok(startIdx > 0);
+        assert.ok(linkLine.endsWith(')**'));
+        const hostedCheckoutUrl = linkLine.slice(startIdx + 2, -3);
+        assert.ok(!hostedCheckoutUrl.includes(')'), `Unencoded ) found in hostedCheckoutUrl: ${hostedCheckoutUrl}`);
+        assert.ok(!hostedCheckoutUrl.includes('('), `Unencoded ( found in hostedCheckoutUrl: ${hostedCheckoutUrl}`);
+      }
+    ),
+    { numRuns: 100 }
+  );
+});
+
+test('PBT 23: appending any unauthenticated extra field or BiDi char to a signed profile always fails verifySignedProfile', () => {
+  const kp = generateCreatorKeypair();
+  const baseSigned = signCreatorProfile(
+    {
+      schema: 'ghostip.profile.v1',
+      id: 'pbt-strict-prof',
+      name: 'Alice',
+      bio: 'Clean bio',
+      targets: [{ assetId: 'BTC', networkId: 'bip122:000000000019d6689c085ae165831e93', address: BTC_VALID }],
+      updatedAtIso: '2026-12-10T00:00:00Z',
+    },
+    kp.privateKeyHex
+  );
+  assert.equal(verifySignedProfile(baseSigned).valid, true);
+
+  const reservedKeys = new Set([
+    'schema', 'id', 'name', 'bio', 'targets', 'preferredAsset', 'presets',
+    'theme', 'accentColor', 'customDomain', 'privacyNotice', 'updatedAtIso',
+    'profile', 'profileDigestHex', 'publicKeyHex', 'signatureHex', 'rotations',
+    '__proto__', 'constructor', 'prototype',
+  ]);
+  const keyChar = fc.constantFrom(...'abcdefghijklmnopqrstuvwxyz0123456789_'.split(''));
+  const bidiChar = fc.constantFrom('\u200b', '\u200f', '\u202a', '\u202d', '\u202e', '\u2066', '\u2069', '\ufeff');
+
+  fc.assert(
+    fc.property(
+      fc.string({ unit: keyChar, minLength: 1, maxLength: 16 }).filter((k) => !reservedKeys.has(k)),
+      fc.string({ maxLength: 24 }),
+      bidiChar,
+      (extraKey, extraVal, bidi) => {
+        const innerExtra = structuredClone(baseSigned);
+        innerExtra.profile[extraKey] = extraVal;
+        assert.equal(verifySignedProfile(innerExtra).valid, false);
+
+        const outerExtra = structuredClone(baseSigned);
+        outerExtra[extraKey] = extraVal;
+        assert.equal(verifySignedProfile(outerExtra).valid, false);
+
+        const bidiName = structuredClone(baseSigned);
+        bidiName.profile.name = bidiName.profile.name + bidi;
+        assert.equal(verifySignedProfile(bidiName).valid, false);
+
+        const bidiBio = structuredClone(baseSigned);
+        bidiBio.profile.bio = bidiBio.profile.bio + bidi;
+        assert.equal(verifySignedProfile(bidiBio).valid, false);
+      }
+    ),
+    { numRuns: 100 }
+  );
+});
+

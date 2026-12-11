@@ -13,8 +13,25 @@ export function validateMaintainerConfig(config: MaintainerConfig): MaintainerVa
   if (!config || config.schema !== 'ghostip.maintainer.v1') {
     return { valid: false, errors: ['Maintainer config must have schema "ghostip.maintainer.v1".'], verifiedKeys };
   }
-  if (!config.recipients || typeof config.recipients !== 'object') {
-    return { valid: false, errors: ['Maintainer config missing recipients map.'], verifiedKeys };
+  if (typeof config.enabled !== 'boolean') {
+    return { valid: false, errors: ['Maintainer config enabled flag must be a boolean.'], verifiedKeys };
+  }
+  if (!config.recipients || typeof config.recipients !== 'object' || Array.isArray(config.recipients)) {
+    return { valid: false, errors: ['Maintainer config recipients must be a plain key-value object.'], verifiedKeys };
+  }
+  const proto = Object.getPrototypeOf(config.recipients);
+  if (proto !== Object.prototype && proto !== null) {
+    return { valid: false, errors: ['Maintainer config recipients must not use a custom prototype.'], verifiedKeys };
+  }
+  const PROTOTYPE_POLLUTION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+  for (const ownKey of Object.getOwnPropertyNames(config.recipients)) {
+    if (PROTOTYPE_POLLUTION_KEYS.has(ownKey)) {
+      return {
+        valid: false,
+        errors: [`Prohibited prototype-pollution key "${ownKey}" in maintainer recipients.`],
+        verifiedKeys,
+      };
+    }
   }
 
   const entries = Object.entries(config.recipients);
@@ -26,6 +43,14 @@ export function validateMaintainerConfig(config: MaintainerConfig): MaintainerVa
   }
 
   for (const [key, entry] of entries) {
+    if (PROTOTYPE_POLLUTION_KEYS.has(key)) {
+      errors.push(`Prohibited prototype-pollution key "${key}" in maintainer recipients.`);
+      continue;
+    }
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      errors.push(`Maintainer recipient "${key}" must be an object with an address.`);
+      continue;
+    }
     const at = key.indexOf('@');
     if (at <= 0) {
       errors.push(`Invalid maintainer recipient key "${key}" (expected ASSET@NETWORK_ID).`);

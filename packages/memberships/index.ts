@@ -146,34 +146,38 @@ export function issueSupporterCredential(input: {
     throw new Error('Verified receiptTxHash is required to issue a supporter credential.');
   }
   const priv = hex.decode(input.creatorPrivateKeyHex);
-  const pubHex = hex.encode(ed25519.getPublicKey(priv));
-  const nowMs = input.issuedAtMs ?? Date.now();
-  const idBytes = new Uint8Array(12);
-  globalThis.crypto.getRandomValues(idBytes);
-  const credentialId = 'gtc_' + hex.encode(idBytes);
+  try {
+    const pubHex = hex.encode(ed25519.getPublicKey(priv));
+    const nowMs = input.issuedAtMs ?? Date.now();
+    const idBytes = new Uint8Array(12);
+    globalThis.crypto.getRandomValues(idBytes);
+    const credentialId = 'gtc_' + hex.encode(idBytes);
 
-  const expiresAtIso = input.passType === 'lifetime'
-    ? null
-    : new Date(nowMs + input.tier.durationDays * 86_400_000).toISOString();
+    const expiresAtIso = input.passType === 'lifetime'
+      ? null
+      : new Date(nowMs + input.tier.durationDays * 86_400_000).toISOString();
 
-  const unsigned: Omit<SupporterCredential, 'signatureHex'> = {
-    schema: 'ghostip.credential.v1',
-    credentialId,
-    tierId: input.tier.id,
-    tierName: input.tier.name,
-    passType: input.passType,
-    issuedAtIso: new Date(nowMs).toISOString(),
-    expiresAtIso,
-    receiptTxHash: input.receiptTxHash.trim(),
-    publicBadge: {
+    const unsigned: Omit<SupporterCredential, 'signatureHex'> = {
+      schema: 'ghostip.credential.v1',
+      credentialId,
+      tierId: input.tier.id,
       tierName: input.tier.name,
-      displayName: input.publicBadgeOptIn ? input.supporterHandle.trim().slice(0, 64) : 'Anonymous Supporter',
-      publicOptIn: input.publicBadgeOptIn,
-    },
-    issuerPublicKeyHex: pubHex,
-  };
-  const sig = ed25519.sign(credSigningPayload(unsigned), priv);
-  return { ...unsigned, signatureHex: hex.encode(sig) };
+      passType: input.passType,
+      issuedAtIso: new Date(nowMs).toISOString(),
+      expiresAtIso,
+      receiptTxHash: input.receiptTxHash.trim(),
+      publicBadge: {
+        tierName: input.tier.name,
+        displayName: input.publicBadgeOptIn ? input.supporterHandle.trim().slice(0, 64) : 'Anonymous Supporter',
+        publicOptIn: input.publicBadgeOptIn,
+      },
+      issuerPublicKeyHex: pubHex,
+    };
+    const sig = ed25519.sign(credSigningPayload(unsigned), priv);
+    return { ...unsigned, signatureHex: hex.encode(sig) };
+  } finally {
+    priv.fill(0);
+  }
 }
 
 export function createRevocationEntry(
@@ -182,16 +186,20 @@ export function createRevocationEntry(
   creatorPrivateKeyHex: string
 ): CredentialRevocation {
   const priv = hex.decode(creatorPrivateKeyHex);
-  const pubHex = hex.encode(ed25519.getPublicKey(priv));
-  const unsigned: Omit<CredentialRevocation, 'signatureHex'> = {
-    schema: 'ghostip.revocation.v1',
-    credentialId,
-    reason: reason.trim().slice(0, 140),
-    revokedAtIso: new Date().toISOString(),
-    issuerPublicKeyHex: pubHex,
-  };
-  const sig = ed25519.sign(revokeSigningPayload(unsigned), priv);
-  return { ...unsigned, signatureHex: hex.encode(sig) };
+  try {
+    const pubHex = hex.encode(ed25519.getPublicKey(priv));
+    const unsigned: Omit<CredentialRevocation, 'signatureHex'> = {
+      schema: 'ghostip.revocation.v1',
+      credentialId,
+      reason: reason.trim().slice(0, 140),
+      revokedAtIso: new Date().toISOString(),
+      issuerPublicKeyHex: pubHex,
+    };
+    const sig = ed25519.sign(revokeSigningPayload(unsigned), priv);
+    return { ...unsigned, signatureHex: hex.encode(sig) };
+  } finally {
+    priv.fill(0);
+  }
 }
 
 export function verifySupporterCredential(
@@ -276,7 +284,11 @@ export function buildManualRecurringReminder(input: {
   }
   const nextDueMs = startMs + input.cadenceDays * 86_400_000;
   const nextDueIso = new Date(nextDueMs).toISOString();
-  const safeCreator = input.creatorName.replace(/[\r\n,;]/g, ' ').trim().slice(0, 64);
+  const safeCreator = String(input.creatorName ?? '')
+    .replace(/[\r\n,;]/g, ' ')
+    .replace(/[\\\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '')
+    .trim()
+    .slice(0, 64);
   const uidBytes = new Uint8Array(8);
   globalThis.crypto.getRandomValues(uidBytes);
   const uid = `ghostip-${hex.encode(uidBytes)}@local`;
@@ -372,19 +384,20 @@ export async function decryptBySupporter(
     throw new Error('Unsupported encrypted supporter message cipher.');
   }
   const priv = hex.decode(recipientPrivateKeyHex);
-  const ephPub = hex.decode(envelope.ephemeralPublicKeyHex);
-  const iv = base64.decode(envelope.ivB64);
-  const ct = base64.decode(envelope.ciphertextB64);
-  if (priv.length !== 32 || ephPub.length !== 32 || iv.length !== 12 || ct.length < 16) {
-    throw new Error('Malformed X25519 key, IV, or ciphertext length.');
-  }
-  const myPub = x25519.getPublicKey(priv);
-  if (envelope.recipientPublicKeyHex.toLowerCase() !== hex.encode(myPub)) {
-    throw new Error('Encrypted supporter envelope recipient key mismatch.');
-  }
-  const shared = x25519.getSharedSecret(priv, ephPub);
+  let shared = new Uint8Array(0);
   let aesKeyBytes = new Uint8Array(0);
   try {
+    const ephPub = hex.decode(envelope.ephemeralPublicKeyHex);
+    const iv = base64.decode(envelope.ivB64);
+    const ct = base64.decode(envelope.ciphertextB64);
+    if (priv.length !== 32 || ephPub.length !== 32 || iv.length !== 12 || ct.length < 16) {
+      throw new Error('Malformed X25519 key, IV, or ciphertext length.');
+    }
+    const myPub = x25519.getPublicKey(priv);
+    if (envelope.recipientPublicKeyHex.toLowerCase() !== hex.encode(myPub)) {
+      throw new Error('Encrypted supporter envelope recipient key mismatch.');
+    }
+    shared = x25519.getSharedSecret(priv, ephPub);
     if (shared.every((b) => b === 0)) {
       throw new Error('Rejected low-order X25519 ephemeral key (all-zero shared secret).');
     }
@@ -405,6 +418,7 @@ export async function decryptBySupporter(
   } finally {
     aesKeyBytes.fill(0);
     shared.fill(0);
+    priv.fill(0);
   }
 }
 
@@ -456,12 +470,24 @@ export async function decryptDigitalDownload(
     throw new Error('Unsupported encrypted digital download format.');
   }
   const plaintext = await decryptBySupporter(download.envelope, recipientPrivateKeyHex);
-  const parsed = JSON.parse(plaintext) as {
+  const parsed = JSON.parse(plaintext, (k, v) => {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') return undefined;
+    return v;
+  }) as {
     filename: string;
     mimeType: string;
     sha256Hex: string;
     contentBase64: string;
   };
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    parsed.filename !== download.filename ||
+    parsed.mimeType !== download.mimeType ||
+    parsed.sha256Hex !== download.sha256Hex
+  ) {
+    throw new Error('Encrypted digital download metadata mismatch.');
+  }
   const decodedBytes = base64.decode(parsed.contentBase64);
   const actualHash = hex.encode(sha256(decodedBytes));
   if (actualHash !== download.sha256Hex || decodedBytes.length !== download.byteLength) {

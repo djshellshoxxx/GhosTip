@@ -101,11 +101,15 @@ export interface ChainAdapter {
   describePrivacyLimits(assetId: AssetId): string[];
 }
 
+export function encodeRfc3986(value: string): string {
+  return encodeURIComponent(value).replace(/[!'()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+}
+
 export function encodeQueryParams(entries: Array<[string, string | undefined]>): string {
   const parts: string[] = [];
   for (const [k, v] of entries) {
     if (v !== undefined && v !== '') {
-      parts.push(`${encodeURIComponent(k)}=${encodeURIComponent(v)}`);
+      parts.push(`${encodeRfc3986(k)}=${encodeRfc3986(v)}`);
     }
   }
   return parts.length > 0 ? '?' + parts.join('&') : '';

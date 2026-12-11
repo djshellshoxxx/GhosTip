@@ -4,7 +4,7 @@ import { renderSVG } from 'uqr';
 import { getAsset, getNetwork, getSupportedPair } from '../registry/index.ts';
 import type { AssetId, ReceivingTarget } from '../registry/index.ts';
 import { parseDecimalToAtomic } from '../core/index.ts';
-import { createPaymentRequest, validateDestination } from '../adapters/index.ts';
+import { createPaymentRequest, encodeRfc3986, validateDestination } from '../adapters/index.ts';
 import {
   encodeProfileToHash,
   verifySignedProfile,
@@ -77,6 +77,29 @@ export function escapeMarkdown(raw: string): string {
 export function sanitizeHexColor(raw: string | undefined, fallback = '#88ebbf'): string {
   const s = String(raw ?? '').trim();
   return /^#[0-9a-fA-F]{6}$/.test(s) ? s : fallback;
+}
+
+function linearizeSrgbChannel(channel255: number): number {
+  const c = channel255 / 255;
+  return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+}
+
+function relativeLuminance(hexColor: string): number {
+  const m = /^#([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})$/.exec(String(hexColor ?? '').trim());
+  if (!m) return 0;
+  const r = linearizeSrgbChannel(parseInt(m[1]!, 16));
+  const g = linearizeSrgbChannel(parseInt(m[2]!, 16));
+  const b = linearizeSrgbChannel(parseInt(m[3]!, 16));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+export function pickContrastInk(hexColor: string): '#071b16' | '#ffffff' {
+  const bgLum = relativeLuminance(hexColor);
+  const darkLum = relativeLuminance('#071b16');
+  const whiteLum = 1;
+  const contrastDark = (Math.max(bgLum, darkLum) + 0.05) / (Math.min(bgLum, darkLum) + 0.05);
+  const contrastWhite = (Math.max(bgLum, whiteLum) + 0.05) / (Math.min(bgLum, whiteLum) + 0.05);
+  return contrastDark >= contrastWhite ? '#071b16' : '#ffffff';
 }
 
 export function sanitizeHostedOrigin(raw: string | undefined): string {
@@ -190,6 +213,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
 
   const hostedOrigin = sanitizeHostedOrigin(input.hostedOrigin);
   const accentColor = sanitizeHexColor(input.accentColor, '#88ebbf');
+  const buttonInk = pickContrastInk(accentColor);
   const isLight = input.theme === 'light';
   const isHighContrast = input.theme === 'high-contrast';
   const bg = isLight ? '#ffffff' : isHighContrast ? '#000000' : '#101d23';
@@ -201,13 +225,13 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
   const qrSvg = generateQrSvg(qrPayload, `QR code to send ${asset.id} on ${net.name} to ${creatorName}`);
 
   const queryParts = [
-    `asset=${encodeURIComponent(asset.id)}`,
-    `network=${encodeURIComponent(net.id)}`,
-    `to=${encodeURIComponent(normalizedAddress)}`,
+    `asset=${encodeRfc3986(asset.id)}`,
+    `network=${encodeRfc3986(net.id)}`,
+    `to=${encodeRfc3986(normalizedAddress)}`,
   ];
-  if (destinationTag !== undefined) queryParts.push(`tag=${encodeURIComponent(String(destinationTag))}`);
-  if (amountDecimal) queryParts.push(`amount=${encodeURIComponent(amountDecimal)}`);
-  queryParts.push(`name=${encodeURIComponent(creatorName)}`);
+  if (destinationTag !== undefined) queryParts.push(`tag=${encodeRfc3986(String(destinationTag))}`);
+  if (amountDecimal) queryParts.push(`amount=${encodeRfc3986(amountDecimal)}`);
+  queryParts.push(`name=${encodeRfc3986(creatorName)}`);
   const hostedCheckoutUrl = `${hostedOrigin}/?${queryParts.join('&')}`;
 
   const safeName = escapeHtml(creatorName);
@@ -224,21 +248,22 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
   const buttonHref = paymentReq.uri && !paymentReq.copyFallbackRequired ? paymentReq.uri : hostedCheckoutUrl;
   const plainHtmlButton =
     `<a href="${escapeHtml(buttonHref)}" rel="noopener noreferrer" ` +
-    `style="display:inline-block;padding:11px 18px;border-radius:9px;background:${accentColor};color:#071b16;font:700 15px/1.2 system-ui,-apple-system,sans-serif;text-decoration:none;border:1px solid #1d4037">` +
+    `style="display:inline-block;padding:11px 18px;border-radius:9px;background:${accentColor};color:${buttonInk};font:700 15px/1.2 system-ui,-apple-system,sans-serif;text-decoration:none;border:1px solid #1d4037">` +
     `${buttonLabel}</a>`;
 
   // Mode 2: Zero-JS styled HTML donation card (optional inline SVG QR, exact network + contract/tag)
   const contractRow = safeContract
     ? `<p style="margin:6px 0;font-size:12px;color:${muted};overflow-wrap:anywhere">Verified ${escapeHtml(pair.namespace.toUpperCase())} contract: <code>${safeContract}</code></p>`
     : '';
+  const tagColor = isLight ? '#7c5200' : '#f0d494';
   const tagRow = destinationTag !== undefined
-    ? `<p style="margin:6px 0;font-size:12px;color:#f0d494"><strong>Required Destination Tag:</strong> <code>${escapeHtml(String(destinationTag))}</code></p>`
+    ? `<p style="margin:6px 0;font-size:12px;color:${tagColor}"><strong>Required Destination Tag:</strong> <code>${escapeHtml(String(destinationTag))}</code></p>`
     : '';
   const qrBlock = input.includeQr !== false
     ? `<div style="margin:12px 0">${qrSvg}</div>`
     : '';
   const walletLinkBlock = paymentReq.uri && !paymentReq.copyFallbackRequired
-    ? `<p style="margin:12px 0 8px"><a href="${escapeHtml(paymentReq.uri)}" rel="noopener noreferrer" style="display:inline-block;padding:9px 14px;border-radius:8px;background:${accentColor};color:#071b16;font-weight:700;text-decoration:none">Open in ${safeAsset} Wallet</a></p>`
+    ? `<p style="margin:12px 0 8px"><a href="${escapeHtml(paymentReq.uri)}" rel="noopener noreferrer" style="display:inline-block;padding:9px 14px;border-radius:8px;background:${accentColor};color:${buttonInk};font-weight:700;text-decoration:none">Open in ${safeAsset} Wallet</a></p>`
     : '';
 
   const styledHtmlCard =
@@ -285,6 +310,15 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
     styledHtmlCard;
 
   // Mode 6: Hosted iframe widget (remotely loaded from hostedOrigin/widget.html; disclosed clearly)
+  const primaryTagStr = destinationTag !== undefined ? String(destinationTag) : undefined;
+  const resolveEffectiveTag = (t: CreatorTarget): string | undefined => {
+    const tv = validateDestination(t.assetId, t.networkId, {
+      address: t.address,
+      destinationTag: t.destinationTag,
+      memo: t.memo,
+    });
+    return tv.embeddedDestinationTag !== undefined ? String(tv.embeddedDestinationTag) : t.destinationTag;
+  };
   let profilePayloadForHash: Record<string, unknown>;
   if (input.signedProfile) {
     const check = verifySignedProfile(input.signedProfile);
@@ -296,7 +330,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
         t.assetId === asset.id &&
         t.networkId === net.id &&
         t.address === normalizedAddress &&
-        (destinationTag === undefined || t.destinationTag === String(destinationTag))
+        (resolveEffectiveTag(t) ?? undefined) === primaryTagStr
     );
     if (matchesPrimary) {
       profilePayloadForHash = input.signedProfile as unknown as Record<string, unknown>;
@@ -308,11 +342,13 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
       assetId: asset.id,
       networkId: net.id,
       address: normalizedAddress,
-      destinationTag: destinationTag !== undefined ? String(destinationTag) : undefined,
+      destinationTag: primaryTagStr,
       memo: input.target.memo,
     };
     const targets: CreatorTarget[] = [primaryTarget];
-    const seen = new Set<string>([`${primaryTarget.assetId}@${primaryTarget.networkId}@${primaryTarget.address}`]);
+    const seen = new Set<string>([
+      `${primaryTarget.assetId}@${primaryTarget.networkId}@${primaryTarget.address}@${primaryTarget.destinationTag ?? ''}`,
+    ]);
     for (const extra of input.extraTargets ?? []) {
       const ev = validateDestination(extra.assetId, extra.networkId, {
         address: extra.address,
@@ -322,14 +358,15 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
       if (!ev.valid || !ev.normalizedAddress) {
         throw new Error(`Invalid extra target ${extra.assetId}@${extra.networkId}: ${ev.error}`);
       }
-      const key = `${extra.assetId}@${extra.networkId}@${ev.normalizedAddress}`;
+      const normTag = ev.embeddedDestinationTag !== undefined ? String(ev.embeddedDestinationTag) : extra.destinationTag;
+      const key = `${extra.assetId}@${extra.networkId}@${ev.normalizedAddress}@${normTag ?? ''}`;
       if (seen.has(key)) continue;
       seen.add(key);
       targets.push({
         assetId: extra.assetId,
         networkId: extra.networkId,
         address: ev.normalizedAddress,
-        destinationTag: ev.embeddedDestinationTag !== undefined ? String(ev.embeddedDestinationTag) : extra.destinationTag,
+        destinationTag: normTag,
         memo: extra.memo,
       });
     }
@@ -370,6 +407,72 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
     `default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; ` +
     `style-src 'unsafe-inline'; img-src data:; connect-src 'none'; script-src 'sha256-${scriptHashB64}'`;
 
+  const allTargets = input.signedProfile
+    ? input.signedProfile.profile.targets
+    : (profilePayloadForHash.targets as CreatorTarget[]);
+  const otherTargets = allTargets.filter(
+    (t) =>
+      !(
+        t.assetId === asset.id &&
+        t.networkId === net.id &&
+        t.address === normalizedAddress &&
+        (resolveEffectiveTag(t) ?? undefined) === primaryTagStr
+      )
+  );
+  const signedProfileNotice = input.signedProfile
+    ? `<p class="muted" style="font-size:12px;color:${isLight ? '#0b5e3b' : '#88ebbf'}"><strong>Ed25519 Signed Profile (Key: ${escapeHtml(input.signedProfile.publicKeyHex.slice(0, 16))}...)</strong></p>`
+    : '';
+  let extraTargetsHtml = '';
+  if (otherTargets.length > 0) {
+    const extraBlocks: string[] = [];
+    for (const t of otherTargets) {
+      const tPair = getSupportedPair(t.assetId, t.networkId);
+      const tNet = getNetwork(t.networkId);
+      const tAsset = getAsset(t.assetId);
+      if (!tPair || !tNet || !tAsset) continue;
+      const tv = validateDestination(t.assetId, t.networkId, {
+        address: t.address,
+        destinationTag: t.destinationTag,
+        memo: t.memo,
+      });
+      if (!tv.valid || !tv.normalizedAddress) continue;
+      const tTag = tv.embeddedDestinationTag !== undefined ? String(tv.embeddedDestinationTag) : t.destinationTag;
+      const tDefaultDec = tAsset.isStablecoin ? '10' : '0.01';
+      const tReq = createPaymentRequest({
+        assetId: t.assetId,
+        networkId: t.networkId,
+        target: {
+          address: tv.normalizedAddress,
+          destinationTag: tTag,
+          memo: t.memo,
+        },
+        amountAtomic: parseDecimalToAtomic(tDefaultDec, tPair.decimals),
+        label: creatorName,
+      });
+      const contractLine = tPair.contractOrMint
+        ? `<p class="muted" style="margin:4px 0">Verified ${escapeHtml(tPair.namespace.toUpperCase())} contract: <code>${escapeHtml(tPair.contractOrMint)}</code></p>`
+        : '';
+      const tagLine = tTag !== undefined
+        ? `<p class="muted" style="margin:4px 0"><strong>Required Destination Tag:</strong> <code>${escapeHtml(tTag)}</code></p>`
+        : '';
+      const uriLine = tReq.uri && !tReq.copyFallbackRequired
+        ? `<p style="margin:6px 0 0"><a href="${escapeHtml(tReq.uri)}" rel="noopener noreferrer" style="color:${fg};font-size:12px;font-weight:700;text-decoration:underline">Open in ${escapeHtml(t.assetId)} Wallet</a></p>`
+        : '';
+      extraBlocks.push(
+        `<div style="margin-top:10px;padding-top:10px;border-top:1px solid ${border}">` +
+        `<p style="margin:0 0 4px;font-size:13px"><strong>${escapeHtml(t.assetId)}</strong> &middot; ${escapeHtml(tNet.name)}</p>` +
+        contractLine +
+        tagLine +
+        `<code style="display:block;padding:8px;border-radius:8px;background:${isLight ? '#eef4f5' : '#081418'};border:1px solid ${border};user-select:all;word-break:break-all;font-size:12px">${escapeHtml(tv.normalizedAddress)}</code>` +
+        uriLine +
+        `</div>`
+      );
+    }
+    if (extraBlocks.length > 0) {
+      extraTargetsHtml = `<details style="margin-top:12px"><summary>Additional Supported Cryptocurrencies (${extraBlocks.length})</summary>${extraBlocks.join('')}</details>`;
+    }
+  }
+
   const standaloneHtmlFile = `<!doctype html>
 <html lang="en">
 <head>
@@ -385,7 +488,7 @@ main{width:100%;max-width:440px;background:${bg};border:1px solid ${border};bord
 h1{font-size:22px;margin:0 0 6px}
 .muted{color:${muted};font-size:13px;margin:6px 0}
 .box{background:${isLight ? '#eef4f5' : '#081418'};border:1px solid ${border};border-radius:10px;padding:12px;margin:12px 0;word-break:break-all;font-family:ui-monospace,monospace;font-size:13px;user-select:all}
-.btn{display:inline-block;width:100%;box-sizing:border-box;text-align:center;padding:12px 16px;border-radius:10px;border:1px solid ${accentColor};background:${accentColor};color:#071b16;font:700 14px/1.2 system-ui,sans-serif;text-decoration:none;cursor:pointer;margin-top:8px}
+.btn{display:inline-block;width:100%;box-sizing:border-box;text-align:center;padding:12px 16px;border-radius:10px;border:1px solid ${accentColor};background:${accentColor};color:${buttonInk};font:700 14px/1.2 system-ui,sans-serif;text-decoration:none;cursor:pointer;margin-top:8px}
 .btn.sec{background:transparent;color:${fg};border-color:${border}}
 .warn{border-left:3px solid #b4a35a;padding:10px 12px;background:${isLight ? '#fdf9ec' : '#1f251b'};font-size:12px;margin-top:12px}
 </style>
@@ -394,6 +497,7 @@ h1{font-size:22px;margin:0 0 6px}
 <main>
   <p class="muted" style="letter-spacing:.12em;text-transform:uppercase;font-size:11px;font-weight:700">GhosTip · Non-Custodial · Offline Standalone</p>
   <h1>Support ${safeName}</h1>
+  ${signedProfileNotice}
   ${safeBio ? `<p class="muted">${safeBio}</p>` : ''}
   <p class="muted"><strong>Asset:</strong> ${safeAsset} &middot; <strong>Network:</strong> ${safeNetName}</p>
   ${safeContract ? `<p class="muted"><strong>Verified ${escapeHtml(pair.namespace.toUpperCase())} Contract:</strong> <code>${safeContract}</code></p>` : ''}
@@ -404,6 +508,8 @@ h1{font-size:22px;margin:0 0 6px}
   <button id="copy-btn" class="btn" type="button">Copy public address</button>
   ${paymentReq.uri && !paymentReq.copyFallbackRequired ? `<a class="btn sec" href="${escapeHtml(paymentReq.uri)}" rel="noopener noreferrer">Open in ${safeAsset} Wallet</a>` : ''}
   <p id="copy-status" role="status" class="muted" aria-live="polite"></p>
+  <noscript><p class="warn">JavaScript is disabled (e.g., Tor Browser Safest mode). Select and copy the address above or scan the QR code; all payment details remain usable without JavaScript.</p></noscript>
+  ${extraTargetsHtml}
   <div class="warn"><strong>Security check:</strong> Zero remote scripts, zero trackers, zero network calls. Always verify the exact network, contract, and every address character in your own wallet before signing.</div>
 </main>
 <script>${inlineScript}</script>

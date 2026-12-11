@@ -1,6 +1,7 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { keccak_256 } from '@noble/hashes/sha3.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
+import { secp256k1 } from '@noble/curves/secp256k1.js';
 import {
   base58,
   base58xmr,
@@ -354,6 +355,92 @@ export function validateXrpDestinationTag(tagRaw: string | undefined): { valid: 
   return { valid: true, tag: n };
 }
 
+export function decodeXrpCanonicalAccount(
+  address: string,
+  testnet: boolean
+): {
+  valid: boolean;
+  accountIdHex?: string;
+  embeddedDestinationTag?: number;
+  addressType?: 'classic' | 'x-address';
+  error?: string;
+} {
+  const addr = String(address ?? '').trim();
+  try {
+    const raw = base58xrp.decode(addr);
+    if (raw.length !== 25 && raw.length !== 35) {
+      return { valid: false, error: 'XRP address must be a Classic r-address (25 bytes) or X-Address (35 bytes).' };
+    }
+    const payload = raw.slice(0, -4);
+    const checksum = raw.slice(-4);
+    const expected = sha256(sha256(payload)).slice(0, 4);
+    for (let i = 0; i < 4; i++) {
+      if (checksum[i] !== expected[i]) {
+        return { valid: false, error: 'Invalid XRP Ledger double-SHA256 address checksum.' };
+      }
+    }
+
+    if (raw.length === 25) {
+      if (payload[0] !== 0x00) {
+        return { valid: false, error: 'Invalid XRP Classic address version byte.' };
+      }
+      const accountId = payload.slice(1);
+      if (accountId.every((b) => b === 0)) {
+        return { valid: false, error: 'XRP zero account cannot be used as a receiving address.' };
+      }
+      const accountIdHex = Array.from(accountId)
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+      return {
+        valid: true,
+        accountIdHex,
+        addressType: 'classic',
+      };
+    }
+
+    // X-Address (35 bytes): 0x05 0x44 (mainnet) or 0x05 0x93 (testnet)
+    if (payload[0] !== 0x05 || (payload[1] !== 0x44 && payload[1] !== 0x93)) {
+      return { valid: false, error: 'Invalid XRP X-Address prefix bytes.' };
+    }
+    const isXTest = payload[1] === 0x93;
+    if (isXTest !== testnet) {
+      return {
+        valid: false,
+        error: `XRP X-Address network mismatch: expected ${testnet ? 'testnet (T...)' : 'mainnet (X...)'}.`,
+      };
+    }
+    const accountId = payload.slice(2, 22);
+    if (accountId.every((b) => b === 0)) {
+      return { valid: false, error: 'XRP X-Address zero account cannot be used as a receiving address.' };
+    }
+    const flag = payload[22]!;
+    if (flag !== 0x00 && flag !== 0x01) {
+      return { valid: false, error: 'Unsupported XRP X-Address tag flag.' };
+    }
+    if (flag === 0x00 && payload.slice(23, 27).some((b) => b !== 0)) {
+      return { valid: false, error: 'Malformed XRP X-Address: non-zero tag bytes with flag 0x00.' };
+    }
+    if (payload.slice(27, 31).some((b) => b !== 0)) {
+      return { valid: false, error: 'Malformed XRP X-Address: non-zero reserved trailing bytes.' };
+    }
+    let embeddedDestinationTag: number | undefined;
+    if (flag === 0x01) {
+      embeddedDestinationTag = (payload[23]! | (payload[24]! << 8) | (payload[25]! << 16) | (payload[26]! << 24)) >>> 0;
+    }
+    const accountIdHex = Array.from(accountId)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    return {
+      valid: true,
+      accountIdHex,
+      embeddedDestinationTag,
+      addressType: 'x-address',
+    };
+  } catch {
+    return { valid: false, error: 'Invalid XRP Base58 encoding or checksum.' };
+  }
+}
+
 export function validateXrpAddress(target: ReceivingTarget, testnet: boolean): ValidationResult {
   const addr = target.address.trim();
   const warnings: string[] = [];
@@ -361,89 +448,42 @@ export function validateXrpAddress(target: ReceivingTarget, testnet: boolean): V
   if (!tagCheck.valid) {
     return { valid: false, error: tagCheck.error, warnings };
   }
-  try {
-    const raw = base58xrp.decode(addr);
-    if (raw.length !== 25 && raw.length !== 35) {
-      return { valid: false, error: 'XRP address must be a Classic r-address (25 bytes) or X-Address (35 bytes).', warnings };
-    }
-    const payload = raw.slice(0, -4);
-    const checksum = raw.slice(-4);
-    const expected = sha256(sha256(payload)).slice(0, 4);
-    for (let i = 0; i < 4; i++) {
-      if (checksum[i] !== expected[i]) {
-        return { valid: false, error: 'Invalid XRP Ledger double-SHA256 address checksum.', warnings };
-      }
-    }
-
-    if (raw.length === 25) {
-      if (payload[0] !== 0x00) {
-        return { valid: false, error: 'Invalid XRP Classic address version byte.', warnings };
-      }
-      if (payload.slice(1).every((b) => b === 0)) {
-        return { valid: false, error: 'XRP zero account cannot be used as a receiving address.', warnings };
-      }
-      return {
-        valid: true,
-        normalizedAddress: addr,
-        addressType: 'classic',
-        embeddedDestinationTag: tagCheck.tag,
-        warnings,
-      };
-    }
-
-    // X-Address (35 bytes): 0x05 0x44 (mainnet) or 0x05 0x93 (testnet)
-    if (payload[0] !== 0x05 || (payload[1] !== 0x44 && payload[1] !== 0x93)) {
-      return { valid: false, error: 'Invalid XRP X-Address prefix bytes.', warnings };
-    }
-    const isXTest = payload[1] === 0x93;
-    if (isXTest !== testnet) {
-      return {
-        valid: false,
-        error: `XRP X-Address network mismatch: expected ${testnet ? 'testnet (T...)' : 'mainnet (X...)'}.`,
-        warnings,
-      };
-    }
-    if (payload.slice(2, 22).every((b) => b === 0)) {
-      return { valid: false, error: 'XRP X-Address zero account cannot be used as a receiving address.', warnings };
-    }
-    const flag = payload[22]!;
-    if (flag !== 0x00 && flag !== 0x01) {
-      return { valid: false, error: 'Unsupported XRP X-Address tag flag.', warnings };
-    }
-    if (flag === 0x00 && payload.slice(23, 27).some((b) => b !== 0)) {
-      return { valid: false, error: 'Malformed XRP X-Address: non-zero tag bytes with flag 0x00.', warnings };
-    }
-    if (payload.slice(27, 31).some((b) => b !== 0)) {
-      return { valid: false, error: 'Malformed XRP X-Address: non-zero reserved trailing bytes.', warnings };
-    }
-    let embeddedTag: number | undefined;
-    if (flag === 0x01) {
-      embeddedTag = (payload[23]! | (payload[24]! << 8) | (payload[25]! << 16) | (payload[26]! << 24)) >>> 0;
-    }
-    if (tagCheck.tag !== undefined && embeddedTag !== undefined && tagCheck.tag !== embeddedTag) {
-      return {
-        valid: false,
-        error: `Conflicting destination tag: X-Address encodes ${embeddedTag}, explicit tag is ${tagCheck.tag}.`,
-        warnings,
-      };
-    }
-    if (tagCheck.tag !== undefined && embeddedTag === undefined) {
-      return {
-        valid: false,
-        error: 'X-Address encodes no destination tag; do not supply a separate destination tag with an X-Address.',
-        warnings,
-      };
-    }
+  const decoded = decodeXrpCanonicalAccount(addr, testnet);
+  if (!decoded.valid) {
+    return { valid: false, error: decoded.error, warnings };
+  }
+  if (decoded.addressType === 'classic') {
     return {
       valid: true,
       normalizedAddress: addr,
-      addressType: 'x-address',
-      embeddedDestinationTag: embeddedTag,
+      addressType: 'classic',
+      embeddedDestinationTag: tagCheck.tag,
       warnings,
     };
-  } catch {
-    return { valid: false, error: 'Invalid XRP Base58 encoding or checksum.', warnings };
   }
+
+  const embeddedTag = decoded.embeddedDestinationTag;
+  if (tagCheck.tag !== undefined && embeddedTag !== undefined && tagCheck.tag !== embeddedTag) {
+    return {
+      valid: false,
+      error: `Conflicting destination tag: X-Address encodes ${embeddedTag}, explicit tag is ${tagCheck.tag}.`,
+      warnings,
+    };
+  }
+  if (tagCheck.tag !== undefined && embeddedTag === undefined) {
+    return {
+      valid: false,
+      error: 'X-Address encodes no destination tag; do not supply a separate destination tag with an X-Address.',
+      warnings,
+    };
+  }
+  return {
+    valid: true,
+    normalizedAddress: addr,
+    addressType: 'x-address',
+    embeddedDestinationTag: embeddedTag,
+    warnings,
+  };
 }
 
 export function validateTrxAddress(address: string): ValidationResult {
@@ -517,6 +557,11 @@ export function validateWatchOnlyExtendedPubKey(raw: string, testnet: boolean): 
     }
     if (decoded.slice(13, 45).every((b) => b === 0)) {
       return { valid: false, error: 'Invalid zero chain code inside extended public key.', warnings };
+    }
+    try {
+      secp256k1.Point.fromBytes(decoded.slice(45, 78)).assertValidity();
+    } catch {
+      return { valid: false, error: 'Extended public key contains invalid secp256k1 curve point.', warnings };
     }
     warnings.push('Watch-only extended public key: derive fresh addresses locally or on your own self-hosted node; never expose xpub publicly if privacy matters.');
     return {

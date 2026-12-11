@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { hex } from '@scure/base';
+import { base58xrp, hex } from '@scure/base';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { createDonationIntent, detectSecretLeak, transitionIntent } from '../../.build/esm/packages/core/index.js';
 import {
   createPaymentRequest,
@@ -23,9 +24,20 @@ import {
   decryptReceiptBundle,
   createGuardedRpcProvider,
 } from '../../.build/esm/packages/receipts/index.js';
-import { decodeProfileFromHash, generateCreatorKeypair } from '../../.build/esm/packages/profile/index.js';
+import {
+  decodeProfileFromHash,
+  generateCreatorKeypair,
+  signCreatorProfile,
+  verifySignedProfile,
+} from '../../.build/esm/packages/profile/index.js';
 import { generateAllEmbeds, sanitizeHostedOrigin } from '../../.build/esm/packages/embed/index.js';
-import { evaluatePrivacyProfile, validateTransportEndpoint, deriveTorV3OnionFromPubkey } from '../../.build/esm/packages/privacy/index.js';
+import {
+  evaluatePrivacyProfile,
+  validateTransportEndpoint,
+  deriveTorV3OnionFromPubkey,
+  createSignedNostrProfileEvent,
+  createSignedNostrAnnouncementEvent,
+} from '../../.build/esm/packages/privacy/index.js';
 import { createObsAlertPayload, encryptForSupporter, decryptBySupporter } from '../../.build/esm/packages/memberships/index.js';
 import { calculateQuadraticFunding, tallySignedVotes } from '../../.build/esm/packages/campaigns/index.js';
 import {
@@ -486,5 +498,139 @@ test('Security Regressions: BiDi/secret leaks, Markdown phishing, X25519 zero ke
   await assert.rejects(() => decryptDashboardState({ schema: 'ghostip.encrypted-dashboard.v1', cipher: 'AES-256-GCM', kdf: 'PBKDF2-SHA256', iterations: 10_000_000, saltB64: 'A'.repeat(24), ivB64: 'A'.repeat(16), ciphertextB64: 'A'.repeat(32) }, 'passphrase-1234'));
   await assert.rejects(() => decryptReceiptBundle({ schema: 'ghostip.encrypted-receipts.v1', cipher: 'AES-256-GCM', kdf: 'PBKDF2-SHA256', iterations: 1000, saltB64: 'A'.repeat(24), ivB64: 'A'.repeat(16), ciphertextB64: 'A'.repeat(32) }, 'passphrase-1234'));
   assert.equal(({}).p, undefined);
+});
+
+test('Security Regressions (Wave 2): BIP70 r=, EIP-681 value/uint256 overflow, missing tokenContract, signed profile tamper, XRPL X-Address, Nostr javascript: URL', async () => {
+  // 1. BIP70 bitcoin:...?r= and EIP-681 /transfer?value=1 + > MAX_UINT256 rejected
+  assert.equal(parsePaymentUri('bitcoin:bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4?r=https://evil.example').valid, false);
+  const usdcMain = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48';
+  assert.equal(
+    parsePaymentUri(`ethereum:${usdcMain}@1/transfer?address=${ETH_ADDR}&uint256=1000000&value=1`).valid,
+    false
+  );
+  const overUint256 = (1n << 256n).toString();
+  assert.equal(parsePaymentUri(`ethereum:${ETH_ADDR}@1?value=${overUint256}`).valid, false);
+  assert.equal(parsePaymentUri(`ethereum:${usdcMain}@1/transfer?address=${ETH_ADDR}&uint256=${overUint256}`).valid, false);
+
+  // 2. executeEip1193Payment missing tokenContract on ERC-20 call rejected
+  let txSent = false;
+  const mockEth = {
+    async request({ method }) {
+      if (method === 'eth_requestAccounts') return [ETH_ADDR];
+      if (method === 'eth_chainId') return '0x1';
+      if (method === 'eth_sendTransaction') {
+        txSent = true;
+        return '0x' + 'b'.repeat(64);
+      }
+      return null;
+    },
+  };
+  await assert.rejects(() =>
+    executeEip1193Payment(mockEth, {
+      kind: 'eip1193',
+      chainId: 1,
+      chainIdHex: '0x1',
+      recipient: ETH_ADDR,
+      tx: {
+        to: usdcMain,
+        value: '0x0',
+        data: '0xa9059cbb' + '0'.repeat(24) + ETH_ADDR.slice(2).toLowerCase() + '1'.padStart(64, '0'),
+      },
+    })
+  );
+  assert.equal(txSent, false);
+
+  // 3. Signed profile containing \u202E or unauthenticated extra fields rejected by verifySignedProfile and decodeProfileFromHash
+  const kp = generateCreatorKeypair();
+  const signedProf = signCreatorProfile(
+    {
+      schema: 'ghostip.profile.v1',
+      id: 'sec-prof',
+      name: 'Alice',
+      bio: 'Clean bio',
+      targets: [{ assetId: 'BTC', networkId: 'bip122:000000000019d6689c085ae165831e93', address: 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4' }],
+      updatedAtIso: '2026-12-10T00:00:00Z',
+    },
+    kp.privateKeyHex
+  );
+  const bidiTampered = structuredClone(signedProf);
+  bidiTampered.profile.name = 'Alice\u202E';
+  assert.equal(verifySignedProfile(bidiTampered).valid, false);
+  const bidiHash = '#profile=' + Buffer.from(JSON.stringify(bidiTampered)).toString('base64url');
+  assert.throws(() => decodeProfileFromHash(bidiHash));
+
+  const extraInner = structuredClone(signedProf);
+  extraInner.profile.unauthenticatedUrl = 'https://evil.example';
+  assert.equal(verifySignedProfile(extraInner).valid, false);
+  assert.throws(() => decodeProfileFromHash('#profile=' + Buffer.from(JSON.stringify(extraInner)).toString('base64url')));
+
+  const extraOuter = structuredClone(signedProf);
+  extraOuter.unauthenticatedOuter = 'evil';
+  assert.equal(verifySignedProfile(extraOuter).valid, false);
+  assert.throws(() => decodeProfileFromHash('#profile=' + Buffer.from(JSON.stringify(extraOuter)).toString('base64url')));
+
+  // 4. XRPL X-Address intent verified against Classic r... tx.Destination + matching DestinationTag, and mismatched tag rejected
+  const classicAddr = 'rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe';
+  const classicRaw = base58xrp.decode(classicAddr);
+  const accountId = classicRaw.slice(1, 21);
+  const xTag = 123456;
+  const xPayload = new Uint8Array(31);
+  xPayload[0] = 0x05;
+  xPayload[1] = 0x44;
+  xPayload.set(accountId, 2);
+  xPayload[22] = 0x01;
+  xPayload[23] = xTag & 0xff;
+  xPayload[24] = (xTag >>> 8) & 0xff;
+  xPayload[25] = (xTag >>> 16) & 0xff;
+  xPayload[26] = (xTag >>> 24) & 0xff;
+  const xChk = sha256(sha256(xPayload)).slice(0, 4);
+  const xAddr = base58xrp.encode(new Uint8Array([...xPayload, ...xChk]));
+
+  const xIntent = createDonationIntent({
+    assetId: 'XRP',
+    networkId: 'xrpl:mainnet',
+    creatorRecipient: { address: xAddr },
+    creatorAmountDecimal: '10',
+  });
+  const matchingEv = parseXrplTxEvidence({
+    networkId: 'xrpl:mainnet',
+    tx: {
+      hash: 'c'.repeat(64),
+      Destination: classicAddr,
+      DestinationTag: xTag,
+      Amount: '10000000',
+      validated: true,
+      meta: { TransactionResult: 'tesSUCCESS', delivered_amount: '10000000' },
+    },
+  });
+  assert.equal(verifyChainEvidence(xIntent, matchingEv).verified, true);
+
+  const wrongTagEv = parseXrplTxEvidence({
+    networkId: 'xrpl:mainnet',
+    tx: {
+      hash: 'd'.repeat(64),
+      Destination: classicAddr,
+      DestinationTag: 999999,
+      Amount: '10000000',
+      validated: true,
+      meta: { TransactionResult: 'tesSUCCESS', delivered_amount: '10000000' },
+    },
+  });
+  assert.equal(verifyChainEvidence(xIntent, wrongTagEv).verified, false);
+
+  // 5. Nostr javascript:alert(1) ghostipUrl rejected
+  assert.throws(() =>
+    createSignedNostrProfileEvent({
+      name: 'Alice',
+      about: 'Bio',
+      ghostipUrl: 'javascript:alert(1)',
+    })
+  );
+  assert.throws(() =>
+    createSignedNostrAnnouncementEvent({
+      content: 'Announcement',
+      ghostipUrl: 'javascript:alert(1)',
+    })
+  );
 });
 

@@ -318,6 +318,55 @@ export function createGhostPayAdapterV1(): GhostPayAdapterV1 {
   });
 }
 
+export function sanitizeSafePublicUrl(rawUrl: string): string {
+  const trimmed = String(rawUrl ?? '').trim();
+  if (!trimmed || trimmed.length > 2048) {
+    throw new Error('Public URL must be a non-empty valid URL.');
+  }
+  if (/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(trimmed)) {
+    throw new Error('Public URL contains disallowed control or BiDi characters.');
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`Invalid public URL: "${rawUrl}".`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Credentials embedded in public URL are prohibited.');
+  }
+  const proto = parsed.protocol.toLowerCase();
+  if (proto === 'javascript:' || proto === 'data:' || proto === 'vbscript:') {
+    throw new Error(`Prohibited dangerous URL scheme "${proto}".`);
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+  if (host.endsWith('.onion')) {
+    if (!isValidTorV3OnionHost(host)) {
+      throw new Error('Invalid Tor v3 .onion hostname in public URL.');
+    }
+    if (proto !== 'http:' && proto !== 'https:') {
+      throw new Error(`Unsupported protocol "${proto}" for .onion URL.`);
+    }
+    return parsed.href.slice(0, 200);
+  }
+  if (host.endsWith('.i2p')) {
+    if (!isValidI2pHost(host)) {
+      throw new Error('Invalid I2P .i2p hostname in public URL.');
+    }
+    if (proto !== 'http:' && proto !== 'https:') {
+      throw new Error(`Unsupported protocol "${proto}" for .i2p URL.`);
+    }
+    return parsed.href.slice(0, 200);
+  }
+  if (proto === 'https:' || (proto === 'http:' && isLocal)) {
+    return parsed.href.slice(0, 200);
+  }
+  throw new Error(
+    `Unsafe public URL protocol "${proto}". Only https:, localhost http:, valid Tor v3 .onion, or .i2p URLs are permitted.`
+  );
+}
+
 export function createSignedNostrProfileEvent(input: {
   name: string;
   about: string;
@@ -325,26 +374,35 @@ export function createSignedNostrProfileEvent(input: {
   privateKeyHex?: string;
   createdAtSec?: number;
 }): { event: NostrEvent; publicKeyHex: string; privateKeyHex: string } {
-  const privBytes = input.privateKeyHex ? hex.decode(input.privateKeyHex) : schnorr.keygen().secretKey;
-  const pubHex = hex.encode(schnorr.getPublicKey(privBytes));
-  const created_at = input.createdAtSec ?? Math.floor(Date.now() / 1000);
-  const content = JSON.stringify({
-    name: input.name.trim().slice(0, 80),
-    about: input.about.trim().slice(0, 280),
-    website: input.ghostipUrl.trim().slice(0, 200),
-    ghostip_schema: 'ghostip.profile.v1',
-  });
-  const tags: string[][] = [['client', 'GhosTip'], ['r', input.ghostipUrl.trim().slice(0, 200)]];
-  const serialized = JSON.stringify([0, pubHex, created_at, 0, tags, content]);
-  const idBytes = sha256(utf8.decode(serialized));
-  const id = hex.encode(idBytes);
-  const sig = hex.encode(schnorr.sign(idBytes, privBytes));
+  const safeUrl = sanitizeSafePublicUrl(input.ghostipUrl);
+  const privBytes = input.privateKeyHex !== undefined ? hex.decode(input.privateKeyHex) : schnorr.keygen().secretKey;
+  try {
+    if (privBytes.length !== 32) {
+      throw new Error('Nostr secp256k1 private key must be 32 bytes (64 hex chars).');
+    }
+    const pubHex = hex.encode(schnorr.getPublicKey(privBytes));
+    const created_at = input.createdAtSec ?? Math.floor(Date.now() / 1000);
+    const content = JSON.stringify({
+      name: input.name.trim().slice(0, 80),
+      about: input.about.trim().slice(0, 280),
+      website: safeUrl,
+      ghostip_schema: 'ghostip.profile.v1',
+    });
+    const tags: string[][] = [['client', 'GhosTip'], ['r', safeUrl]];
+    const serialized = JSON.stringify([0, pubHex, created_at, 0, tags, content]);
+    const idBytes = sha256(utf8.decode(serialized));
+    const id = hex.encode(idBytes);
+    const sig = hex.encode(schnorr.sign(idBytes, privBytes));
+    const privateKeyHexOut = hex.encode(privBytes);
 
-  return {
-    event: { id, pubkey: pubHex, created_at, kind: 0, tags, content, sig },
-    publicKeyHex: pubHex,
-    privateKeyHex: hex.encode(privBytes),
-  };
+    return {
+      event: { id, pubkey: pubHex, created_at, kind: 0, tags, content, sig },
+      publicKeyHex: pubHex,
+      privateKeyHex: privateKeyHexOut,
+    };
+  } finally {
+    privBytes.fill(0);
+  }
 }
 
 export function createSignedNostrAnnouncementEvent(input: {
@@ -358,24 +416,33 @@ export function createSignedNostrAnnouncementEvent(input: {
   if (!cleanContent) {
     throw new Error('Nostr announcement content is required.');
   }
-  const privBytes = input.privateKeyHex ? hex.decode(input.privateKeyHex) : schnorr.keygen().secretKey;
-  const pubHex = hex.encode(schnorr.getPublicKey(privBytes));
-  const created_at = input.createdAtSec ?? Math.floor(Date.now() / 1000);
-  const tags: string[][] = [
-    ['client', 'GhosTip'],
-    ['r', input.ghostipUrl.trim().slice(0, 200)],
-    ...(input.tags ?? []).slice(0, 10),
-  ];
-  const serialized = JSON.stringify([0, pubHex, created_at, 1, tags, cleanContent]);
-  const idBytes = sha256(utf8.decode(serialized));
-  const id = hex.encode(idBytes);
-  const sig = hex.encode(schnorr.sign(idBytes, privBytes));
+  const safeUrl = sanitizeSafePublicUrl(input.ghostipUrl);
+  const privBytes = input.privateKeyHex !== undefined ? hex.decode(input.privateKeyHex) : schnorr.keygen().secretKey;
+  try {
+    if (privBytes.length !== 32) {
+      throw new Error('Nostr secp256k1 private key must be 32 bytes (64 hex chars).');
+    }
+    const pubHex = hex.encode(schnorr.getPublicKey(privBytes));
+    const created_at = input.createdAtSec ?? Math.floor(Date.now() / 1000);
+    const tags: string[][] = [
+      ['client', 'GhosTip'],
+      ['r', safeUrl],
+      ...(input.tags ?? []).slice(0, 10),
+    ];
+    const serialized = JSON.stringify([0, pubHex, created_at, 1, tags, cleanContent]);
+    const idBytes = sha256(utf8.decode(serialized));
+    const id = hex.encode(idBytes);
+    const sig = hex.encode(schnorr.sign(idBytes, privBytes));
+    const privateKeyHexOut = hex.encode(privBytes);
 
-  return {
-    event: { id, pubkey: pubHex, created_at, kind: 1, tags, content: cleanContent, sig },
-    publicKeyHex: pubHex,
-    privateKeyHex: hex.encode(privBytes),
-  };
+    return {
+      event: { id, pubkey: pubHex, created_at, kind: 1, tags, content: cleanContent, sig },
+      publicKeyHex: pubHex,
+      privateKeyHex: privateKeyHexOut,
+    };
+  } finally {
+    privBytes.fill(0);
+  }
 }
 
 export function verifyNostrEvent(event: NostrEvent): boolean {

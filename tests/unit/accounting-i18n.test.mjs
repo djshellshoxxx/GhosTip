@@ -213,3 +213,40 @@ test('summarizeAccounting and CSV exporters respect network-specific decimals ac
   }
 });
 
+test('summarizeAccounting and CSV exporters safely default malformed verifiedAmountAtomic to 0 without crashing', () => {
+  const baseReceipt = {
+    schema: 'ghostip.receipt.v1',
+    receiptId: 'gtr_bad',
+    intentId: 'gti_bad',
+    assetId: 'ETH',
+    networkId: 'eip155:1',
+    recipient: '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed',
+    expectedAmountAtomic: '100',
+    txHash: '0x' + '4'.repeat(64),
+    confirmations: 15,
+    issuedAtIso: '2026-12-10T00:00:00Z',
+    maintainerAuthorized: false,
+    maintainerAmountAtomic: '0',
+  };
+  const malformedReceipts = [
+    { ...baseReceipt, receiptId: 'gtr_nan', status: 'finalized', verifiedAmountAtomic: 'not-a-number' },
+    { ...baseReceipt, receiptId: 'gtr_neg', status: 'confirmed', verifiedAmountAtomic: '-500' },
+    { ...baseReceipt, receiptId: 'gtr_dec', status: 'finalized', verifiedAmountAtomic: '12.34' },
+    { ...baseReceipt, receiptId: 'gtr_undef', status: 'finalized', verifiedAmountAtomic: undefined },
+  ];
+
+  const summary = summarizeAccounting(malformedReceipts);
+  assert.equal(summary.length, 1);
+  assert.equal(summary[0].finalizedAtomic, '0');
+  assert.equal(summary[0].finalizedDecimal, '0');
+  assert.equal(summary[0].confirmedAtomic, '0');
+  assert.equal(summary[0].confirmedDecimal, '0');
+
+  const csv = exportReceiptsCsv(malformedReceipts);
+  assert.match(csv, /,0,0,finalized,/);
+  assert.match(csv, /,0,0,confirmed,/);
+
+  const taxCsv = exportTaxLedgerCsv(malformedReceipts);
+  assert.match(taxCsv, /,ETH,eip155:1,0,0,/);
+});
+
