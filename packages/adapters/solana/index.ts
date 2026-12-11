@@ -143,16 +143,35 @@ export const solanaAdapter: ChainAdapter = {
 
   connectExternalWallet(globalObj?: Record<string, unknown>): WalletCapabilities {
     const g = globalObj ?? (globalThis as unknown as Record<string, unknown>);
-    const hasSol = Boolean(g && (g.solana || (g.phantom as Record<string, unknown> | undefined)?.solana));
+    const primary = g?.solana as Partial<SolanaWalletProvider> | undefined;
+    const phantom = (g?.phantom as { solana?: Partial<SolanaWalletProvider> } | undefined)?.solana;
+    const hasSol = Boolean(primary || phantom);
+    const provider =
+      typeof primary?.signAndSendTransfer === 'function'
+        ? primary
+        : typeof phantom?.signAndSendTransfer === 'function'
+          ? phantom
+          : primary ?? phantom;
+    const canDirectSend = typeof provider?.signAndSendTransfer === 'function';
+    const notes = [
+      'Inspect every transaction instruction (recipient, SPL mint, and amount) inside your Solana wallet before approving.',
+      'Wait for finalized commitment (32 confirmed slots) for high-value donations.',
+    ];
+    if (hasSol && !canDirectSend) {
+      notes.unshift(
+        'Injected Solana extension does not expose GhosTip signAndSendTransfer(); use the Solana Pay URI or QR code with your wallet instead.'
+      );
+    }
     return {
       available: hasSol,
-      providerName: hasSol ? 'Injected Solana Wallet Provider' : 'External Solana Pay Wallet (URI / QR)',
-      supportsDirectSend: hasSol,
+      providerName: canDirectSend
+        ? 'Injected Solana Wallet Bridge'
+        : hasSol
+          ? 'Injected Solana Wallet (Use Solana Pay URI / QR)'
+          : 'External Solana Pay Wallet (URI / QR)',
+      supportsDirectSend: canDirectSend,
       supportsUriDeepLink: true,
-      notes: [
-        'Inspect every transaction instruction (recipient, SPL mint, and amount) inside your Solana wallet before approving.',
-        'Wait for finalized commitment (32 confirmed slots) for high-value donations.',
-      ],
+      notes,
     };
   },
 

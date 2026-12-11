@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import vm from 'node:vm';
 
 const indexHtml = readFileSync('index.html', 'utf8');
@@ -65,4 +66,38 @@ test('Tor Browser Safest Mode <noscript> guidance exists in index.html and widge
   assert.match(indexHtml, /<noscript>[\s\S]*Standalone[\s\S]*<\/noscript>/i);
   assert.match(widgetHtml, /<noscript>[\s\S]*JavaScript[\s\S]*<\/noscript>/i);
   assert.match(widgetHtml, /<noscript>[\s\S]*Standalone[\s\S]*<\/noscript>/i);
+});
+
+test('dist includes ADRs 0001-0005 and every relative markdown link across dist resolves cleanly', () => {
+  const adrFiles = readdirSync('dist/docs/adr').sort();
+  for (const prefix of ['0001-', '0002-', '0003-', '0004-', '0005-']) {
+    assert.ok(adrFiles.some((f) => f.startsWith(prefix)), `Missing dist/docs/adr/${prefix}*`);
+  }
+  assert.equal(existsSync('dist/docs/superpowers'), false);
+
+  const mdFiles = ['dist/README.md', 'dist/SECURITY.md', 'dist/CONTRIBUTING.md'];
+  const collectMd = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, entry.name);
+      if (entry.isDirectory()) collectMd(p);
+      else if (entry.name.endsWith('.md')) mdFiles.push(p);
+    }
+  };
+  collectMd('dist/docs');
+
+  for (const file of mdFiles) {
+    const stripped = readFileSync(file, 'utf8')
+      .replace(/```[\s\S]*?```/g, '')
+      .replace(/``[^\n]*?``/g, '')
+      .replace(/`[^`\n]*`/g, '');
+    const baseDir = dirname(file);
+    const re = /\[[^\]]*\]\(([^)#\s]+)(?:#[^)\s]*)?\)/g;
+    let m;
+    while ((m = re.exec(stripped)) !== null) {
+      const target = m[1];
+      if (/^(https?:|mailto:|data:)/.test(target)) continue;
+      const resolved = resolve(baseDir, target);
+      assert.equal(existsSync(resolved), true, `Broken relative markdown link in ${file}: ${target}`);
+    }
+  }
 });

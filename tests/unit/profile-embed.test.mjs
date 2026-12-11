@@ -512,5 +512,28 @@ test('embeds enforce RFC 3986 Markdown URL safety, WCAG contrast ink, light-them
   assert.doesNotMatch(xEmbeds.standaloneHtmlFile, /Additional Supported Cryptocurrencies/);
 });
 
+test('generateSignedBadgeSvg adapts monogram ink and status label contrast for dark and bright accentColor values', () => {
+  const darkBadge = generateSignedBadgeSvg({
+    creatorName: 'Dark Badge',
+    assetId: 'BTC',
+    networkName: 'Bitcoin',
+    verifiedSigned: false,
+    accentColor: '#112233',
+  });
+  assert.match(darkBadge, /fill="#ffffff">G<\/text>/);
+  assert.match(darkBadge, /fill="#88ebbf">CRYPTO SUPPORT TARGET<\/text>/);
+
+  const brightBadge = generateSignedBadgeSvg({
+    creatorName: 'Bright Badge',
+    assetId: 'BTC',
+    networkName: 'Bitcoin',
+    verifiedSigned: false,
+    accentColor: '#88ebbf',
+  });
+  assert.match(brightBadge, /fill="#071b16">G<\/text>/);
+  assert.match(brightBadge, /fill="#88ebbf">CRYPTO SUPPORT TARGET<\/text>/);
+});
+
+
 
 

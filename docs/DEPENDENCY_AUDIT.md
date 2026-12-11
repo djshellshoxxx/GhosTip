@@ -1,4 +1,4 @@
-# Upstream Reuse & Dependency Security Audit (2026-12-09)
+# Upstream Reuse & Dependency Security Audit (2026-12-11)
 
 All candidate packages from `docs/UPSTREAM_REUSE.md` and runtime/dev dependencies were inspected against live npm registry metadata (`npm view <pkg> version license dist.unpackedSize`), transitive dependency footprint, license compatibility, and Tor/I2P static browser bundle suitability.
 
@@ -15,9 +15,9 @@ All candidate packages from `docs/UPSTREAM_REUSE.md` and runtime/dev dependencie
 | `fast-check` | `4.11.0` | Dev/Test | MIT | 1.54 MB | Property-based and adversarial fuzz testing |
 
 **Observed built browser bundle sizes:**
-- `assets/ghostip-app.js`: **203 KB** minified (zero external runtime calls, zero Node polyfills)
-- `assets/ghostip-widget.js`: **103 KB** minified
-- Total installed packages in `node_modules`: **10** (pinned in `package-lock.json`, documented in `dist/sbom.cdx.json`)
+- `assets/ghostip-app.js`: **290,604 B (~283.8 KB)** minified / **90,989 B (~88.9 KB)** gzipped (zero external runtime calls, zero Node polyfills)
+- `assets/ghostip-widget.js`: **112,842 B (~110.2 KB)** minified / **38,782 B (~37.9 KB)** gzipped
+- Installed dependency inventory: **7** pinned top-level dependencies in `package.json` (`4` runtime + `3` dev), **9** top-level entries in `node_modules/` (including transitive `pure-rand` and `@esbuild`/`@typescript` scopes), and **54** CycloneDX components recorded in `dist/sbom.cdx.json`.
 
 ## Evaluated & Rejected Upstream Candidates (With Evidence)
 
