@@ -475,7 +475,13 @@ function handleGenerateWidget(): void {
       bio
     );
     const extraTargets = state.profileTargets.filter(
-      (t) => !(t.assetId === assetId && t.networkId === networkId && t.address === valCheck.normalizedAddress)
+      (t) =>
+        !(
+          t.assetId === assetId &&
+          t.networkId === networkId &&
+          t.address === valCheck.normalizedAddress &&
+          (t.destinationTag ?? undefined) === (normTag ?? undefined)
+        )
     );
 
     const embeds = generateAllEmbeds({
@@ -863,7 +869,12 @@ function renderMaintainerPaymentPanel(
         state.sendingMaintainerTx = true;
         try {
           const g = window as unknown as { solana?: SolanaWalletProvider; phantom?: { solana?: SolanaWalletProvider } };
-          const provider = g.solana ?? g.phantom?.solana;
+          const provider =
+            typeof g.solana?.signAndSendTransfer === 'function'
+              ? g.solana
+              : typeof g.phantom?.solana?.signAndSendTransfer === 'function'
+                ? g.phantom.solana
+                : (g.solana ?? g.phantom?.solana);
           if (!provider) throw new Error('No Solana wallet provider injected.');
           const res = await executeSolanaWalletPayment(provider, maintReq.walletAction as SolanaWalletAction);
           sendBtn.dataset.broadcast = '1';
@@ -902,7 +913,12 @@ function renderMaintainerPaymentPanel(
         state.sendingMaintainerTx = true;
         try {
           const g = window as unknown as { tronLink?: TronLinkProvider; tronWeb?: TronLinkProvider };
-          const provider = g.tronLink ?? g.tronWeb;
+          const provider =
+            typeof g.tronLink?.sendTransfer === 'function'
+              ? g.tronLink
+              : typeof g.tronWeb?.sendTransfer === 'function'
+                ? g.tronWeb
+                : (g.tronLink ?? g.tronWeb);
           if (!provider) throw new Error('No TronLink wallet provider injected.');
           const res = await executeTronLinkPayment(provider, maintReq.walletAction as TronWalletAction);
           sendBtn.dataset.broadcast = '1';
@@ -1599,7 +1615,12 @@ function init(): void {
     state.sendingWalletTx = true;
     try {
       const g = window as unknown as { solana?: SolanaWalletProvider; phantom?: { solana?: SolanaWalletProvider } };
-      const provider = g.solana ?? g.phantom?.solana;
+      const provider =
+        typeof g.solana?.signAndSendTransfer === 'function'
+          ? g.solana
+          : typeof g.phantom?.solana?.signAndSendTransfer === 'function'
+            ? g.phantom.solana
+            : (g.solana ?? g.phantom?.solana);
       if (!provider) throw new Error('No Solana wallet provider injected.');
       const res = await executeSolanaWalletPayment(provider, req.walletAction as SolanaWalletAction);
       if (state.lastIntent?.intentId === activeIntent.intentId && state.lastIntent.state === 'authorized') {
@@ -1624,7 +1645,12 @@ function init(): void {
     state.sendingWalletTx = true;
     try {
       const g = window as unknown as { tronLink?: TronLinkProvider; tronWeb?: TronLinkProvider };
-      const provider = g.tronLink ?? g.tronWeb;
+      const provider =
+        typeof g.tronLink?.sendTransfer === 'function'
+          ? g.tronLink
+          : typeof g.tronWeb?.sendTransfer === 'function'
+            ? g.tronWeb
+            : (g.tronLink ?? g.tronWeb);
       if (!provider) throw new Error('No TronLink wallet provider injected.');
       const res = await executeTronLinkPayment(provider, req.walletAction as TronWalletAction);
       if (state.lastIntent?.intentId === activeIntent.intentId && state.lastIntent.state === 'authorized') {
@@ -1949,38 +1975,50 @@ function init(): void {
   });
 
   $('encrypt-newsletter-btn').addEventListener('click', async () => {
-    const supporterKp = generateMessagingKeypair();
-    const plaintext = $<HTMLTextAreaElement>('newsletter-secret').value;
-    const envelope = await encryptForSupporter(plaintext, supporterKp.publicKeyHex, 'ghostip-newsletter-v1');
-    const roundtrip = await decryptBySupporter(envelope, supporterKp.privateKeyHex);
-    $('membership-output').textContent = JSON.stringify(
-      { cipher: envelope.cipher, decryptedRoundtripMatches: roundtrip === plaintext, envelope },
-      null,
-      2
-    );
+    try {
+      const supporterKp = generateMessagingKeypair();
+      const plaintext = $<HTMLTextAreaElement>('newsletter-secret').value;
+      const envelope = await encryptForSupporter(plaintext, supporterKp.publicKeyHex, 'ghostip-newsletter-v1');
+      const roundtrip = await decryptBySupporter(envelope, supporterKp.privateKeyHex);
+      $('membership-output').textContent = JSON.stringify(
+        { cipher: envelope.cipher, decryptedRoundtripMatches: roundtrip === plaintext, envelope },
+        null,
+        2
+      );
+    } catch (err) {
+      $('membership-output').textContent = err instanceof Error ? err.message : 'Newsletter encryption failed.';
+    }
   });
 
   $('download-ics-btn').addEventListener('click', () => {
-    const rem = buildManualRecurringReminder({
-      creatorName: $<HTMLInputElement>('studio-name').value || 'Creator',
-      assetId: studioAsset.value as AssetId,
-      networkId: studioNetwork.value,
-      amountDecimal: $<HTMLInputElement>('studio-default-amount').value || '0.01',
-      cadenceDays: 30,
-    });
-    downloadTextFile('ghostip-manual-reminder.ics', rem.icsCalendar, 'text/calendar;charset=utf-8');
-    $('membership-output').textContent = `${rem.notice}\nNext due: ${rem.nextDueIso}`;
+    try {
+      const rem = buildManualRecurringReminder({
+        creatorName: $<HTMLInputElement>('studio-name').value || 'Creator',
+        assetId: studioAsset.value as AssetId,
+        networkId: studioNetwork.value,
+        amountDecimal: $<HTMLInputElement>('studio-default-amount').value || '0.01',
+        cadenceDays: 30,
+      });
+      downloadTextFile('ghostip-manual-reminder.ics', rem.icsCalendar, 'text/calendar;charset=utf-8');
+      $('membership-output').textContent = `${rem.notice}\nNext due: ${rem.nextDueIso}`;
+    } catch (err) {
+      $('membership-output').textContent = err instanceof Error ? err.message : 'Could not build recurring reminder.';
+    }
   });
 
   $('obs-alert-btn').addEventListener('click', () => {
-    const alert = createObsAlertPayload({
-      relayUrl: 'ws://127.0.0.1:4455',
-      supporterLabel: 'PrivacySupporter',
-      assetId: studioAsset.value as AssetId,
-      amountDecimal: $<HTMLInputElement>('studio-default-amount').value || '0.01',
-      message: 'Thanks for shipping open-source privacy tools!',
-    });
-    $('membership-output').textContent = JSON.stringify(alert, null, 2);
+    try {
+      const alert = createObsAlertPayload({
+        relayUrl: 'ws://127.0.0.1:4455',
+        supporterLabel: 'PrivacySupporter',
+        assetId: studioAsset.value as AssetId,
+        amountDecimal: $<HTMLInputElement>('studio-default-amount').value || '0.01',
+        message: 'Thanks for shipping open-source privacy tools!',
+      });
+      $('membership-output').textContent = JSON.stringify(alert, null, 2);
+    } catch (err) {
+      $('membership-output').textContent = err instanceof Error ? err.message : 'Could not build OBS alert payload.';
+    }
   });
 
   $('run-split-btn').addEventListener('click', () => {

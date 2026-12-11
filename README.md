@@ -53,8 +53,10 @@ All monetary arithmetic uses canonical `BigInt` atomic units parameterized by as
 
 ```bash
 npm ci --no-audit --no-fund
-npm run verify                       # TypeScript 7 strict check + deterministic build/SBOM/SHA256SUMS + 102 Node tests + 7 static/bytecode security gates
+npm run verify                       # TypeScript 7 strict check + deterministic build/SBOM/SHA256SUMS + 131 Node tests + 7 static/bytecode security gates
+npm run bench                        # Deterministic bundle sizes, Tor 50 KB/s estimates, operation p50/p95 latencies, and heap delta
 python3 tests/e2e/run_playwright.py  # Chromium + Firefox + WebKit desktop/tablet/mobile + IndexedDB vault reload + 0 external leaks
+python3 tests/e2e/run_mobile_standalone.py  # 320px mobile standalone export + file:// offline smoke across 3 engines
 ```
 
 ## Documentation
@@ -69,5 +71,6 @@ python3 tests/e2e/run_playwright.py  # Chromium + Firefox + WebKit desktop/table
 - [Key Separation & Encrypted Recovery](docs/RECOVERY.md)
 - [Owner Handoff & Isolated Blockers](docs/OWNER_HANDOFF.md)
 - [Architecture Specification](docs/ARCHITECTURE.md) | [Embedding Guide](docs/EMBEDDING.md) | [Security Policy](SECURITY.md) | [Contributing](CONTRIBUTING.md)
+- Architectural Decision Records: [ADR-0001 Non-Custodial Zero-Leak](docs/adr/0001-non-custodial-static-zero-leak-architecture.md) · [ADR-0002 BigInt & Stablecoins](docs/adr/0002-exact-bigint-atomic-units-and-stablecoin-allowlists.md) · [ADR-0003 0.0055 Maintainer Economics](docs/adr/0003-fixed-00055-maintainer-contribution-economics-and-dust-handling.md) · [ADR-0004 Signed Profiles & Zero-JS Embeds](docs/adr/0004-ed25519-profile-canonical-verification-and-zero-js-embeds.md) · [ADR-0005 Tor/I2P & NoScript](docs/adr/0005-tor-i2p-transport-boundaries-and-noscript-degradation.md)
 
 A Circuit Drift Labs project.

@@ -109,9 +109,18 @@ function buildDistAndSbom() {
     const src = join(ROOT, 'assets', f);
     if (statSync(src).isFile()) copyFileSync(src, join(distDir, 'assets', f));
   }
-  for (const f of readdirSync(join(ROOT, 'docs'))) {
+  for (const f of readdirSync(join(ROOT, 'docs')).sort()) {
     const src = join(ROOT, 'docs', f);
     if (statSync(src).isFile()) copyFileSync(src, join(distDir, 'docs', f));
+  }
+  const adrSrcDir = join(ROOT, 'docs', 'adr');
+  if (existsSync(adrSrcDir)) {
+    const adrDistDir = join(distDir, 'docs', 'adr');
+    mkdirSync(adrDistDir, { recursive: true });
+    for (const f of readdirSync(adrSrcDir).sort()) {
+      const src = join(adrSrcDir, f);
+      if (statSync(src).isFile()) copyFileSync(src, join(adrDistDir, f));
+    }
   }
 
   // Deterministic CycloneDX 1.5 SBOM from package.json + package-lock.json

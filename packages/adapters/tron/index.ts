@@ -118,16 +118,35 @@ export const tronAdapter: ChainAdapter = {
 
   connectExternalWallet(globalObj?: Record<string, unknown>): WalletCapabilities {
     const g = globalObj ?? (globalThis as unknown as Record<string, unknown>);
-    const hasTron = Boolean(g && (g.tronWeb || g.tronLink));
+    const primary = g?.tronLink as Partial<TronLinkProvider> | undefined;
+    const fallback = g?.tronWeb as Partial<TronLinkProvider> | undefined;
+    const hasTron = Boolean(primary || fallback);
+    const provider =
+      typeof primary?.sendTransfer === 'function'
+        ? primary
+        : typeof fallback?.sendTransfer === 'function'
+          ? fallback
+          : primary ?? fallback;
+    const canDirectSend = typeof provider?.sendTransfer === 'function';
+    const notes = [
+      'Always verify the T-address and TRC-20 contract address (TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t for mainnet USDT) inside your wallet.',
+      'Wait for solidity block finality (19+ confirmations) before treating donations as final.',
+    ];
+    if (hasTron && !canDirectSend) {
+      notes.unshift(
+        'Injected TRON extension does not implement GhosTip direct sendTransfer(); use Copy-and-Verify in your external TRON wallet instead.'
+      );
+    }
     return {
       available: hasTron,
-      providerName: hasTron ? 'Injected TronLink Wallet' : 'External TRON Wallet (Copy-and-Verify)',
-      supportsDirectSend: hasTron,
+      providerName: canDirectSend
+        ? 'Injected TronLink Wallet'
+        : hasTron
+          ? 'Injected TRON Wallet (Copy-and-Verify Fallback)'
+          : 'External TRON Wallet (Copy-and-Verify)',
+      supportsDirectSend: canDirectSend,
       supportsUriDeepLink: false,
-      notes: [
-        'Always verify the T-address and TRC-20 contract address (TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t for mainnet USDT) inside your wallet.',
-        'Wait for solidity block finality (19+ confirmations) before treating donations as final.',
-      ],
+      notes,
     };
   },
 

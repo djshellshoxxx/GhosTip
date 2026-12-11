@@ -6,7 +6,8 @@ All independently executable engineering, testing, security qualification, docum
 
 ### 1. Maintainer Public Receiving Addresses (`0.0055` Optional Contribution)
 - **Current state:** `DEFAULT_MAINTAINER_CONFIG` in `packages/registry/networks.ts` is intentionally `enabled: false` with `recipients: {}`.
-- **Policy enforced in code & tests:** Exactly `0.0055` units of the selected asset (never a percentage), strictly additional on top of the creator's intact donation, unchecked by default, requiring explicit donor authorization, and failing safely to disabled when unconfigured so ordinary creator donations remain 100% functional.
+- **Policy enforced in code & tests:** Exactly `0.0055` units of the selected asset (never a percentage), strictly additional on top of the creator's intact donation, unchecked by default, requiring explicit donor authorization, and failing safely to disabled when unconfigured so ordinary creator donations remain 100% functional. See [ADR-0003](./adr/0003-fixed-00055-maintainer-contribution-economics-and-dust-handling.md) for the complete 11-asset economic & usability table.
+- **Dust & Economic Assessment (`getMaintainerEconomicAssessment`, `ASSET_DUST_MIN_ATOMIC`):** `0.0055 DOGE` (`550,000` koinu) is below Dogecoin's `1,000,000` koinu (`0.01 DOGE`) network dust limit, so `createDonationIntent()` and Donor Checkout automatically disable maintainer support on `DOGE` safely without ever blocking creator DOGE tips (`>= 0.01 DOGE`). High-unit-value native assets (`BTC`, `ETH`, `XMR`, `BNB`, `SOL`), base account reserves (`XRP` 1 XRP, `TRX` 1 TRX), and L1 EVM/TRON fee-to-`$0.0055` proportionality warnings are surfaced automatically in Checkout and `#maintainer-payment-panel`.
 - **Owner action required:**
   1. Supply your verified public receiving addresses per network in `ghostip.maintainer.v1` format:
      ```json
@@ -20,7 +21,7 @@ All independently executable engineering, testing, security qualification, docum
        }
      }
      ```
-  2. Validate via the built-in **Owner Maintainer Config Validator** in `index.html` (or `validateMaintainerConfig()` in `packages/registry/index.ts`).
+  2. Validate offline via the built-in **Owner Maintainer Config Validator** in `index.html` (or `validateMaintainerConfig()` in `packages/registry/index.ts`), and optionally test the flow in-memory using **Preview in Session Checkout** (`#preview-owner-config-btn`) and **Reset to Disabled Default** (`#reset-owner-config-btn`) — reloading or resetting restores the disabled default.
   3. Commit the owner-verified config in a signed release commit and re-run `npm run verify`.
 
 ### 2. Independent External Security & Cryptography Audit (Pre-Mainnet Gate)

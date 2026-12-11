@@ -8,6 +8,7 @@ import { base58, base58xmr, base58xrp, createBase58check } from '@scure/base';
 import {
   getAdapter,
   validateDestination,
+  detectWalletCapabilities,
   createPaymentRequest,
   createMaintainerPaymentRequest,
   parsePaymentUri,
@@ -637,5 +638,41 @@ test('executeEip1193Payment requires non-empty matching tokenContract for ERC-20
   });
   assert.equal(ok.txHash, txHash);
 });
+
+test('detectWalletCapabilities gates Solana and TRON supportsDirectSend on compatible transfer methods', () => {
+  const solNet = 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp';
+  const trxNet = 'tron:0x2b6653dc';
+
+  const solPhantomLike = detectWalletCapabilities('SOL', solNet, {
+    solana: { async connect() {}, async signAndSendTransaction() {} },
+  });
+  assert.equal(solPhantomLike.available, true);
+  assert.equal(solPhantomLike.supportsDirectSend, false);
+  assert.equal(solPhantomLike.supportsUriDeepLink, true);
+  assert.match(solPhantomLike.providerName, /Solana Pay URI/i);
+
+  const solBridge = detectWalletCapabilities('SOL', solNet, {
+    solana: { async connect() {} },
+    phantom: { solana: { async connect() {}, async signAndSendTransfer() { return '1'.repeat(64); } } },
+  });
+  assert.equal(solBridge.available, true);
+  assert.equal(solBridge.supportsDirectSend, true);
+
+  const tronStandard = detectWalletCapabilities('TRX', trxNet, {
+    tronWeb: { defaultAddress: { base58: 'TNPeeaaFB7K9cmo4uQpcU32zGK8G1NYqeL' } },
+  });
+  assert.equal(tronStandard.available, true);
+  assert.equal(tronStandard.supportsDirectSend, false);
+  assert.equal(tronStandard.supportsUriDeepLink, false);
+  assert.match(tronStandard.providerName, /Copy-and-Verify Fallback/i);
+
+  const tronBridge = detectWalletCapabilities('TRX', trxNet, {
+    tronWeb: { defaultAddress: {} },
+    tronLink: { async sendTransfer() { return { txid: 'a'.repeat(64) }; } },
+  });
+  assert.equal(tronBridge.available, true);
+  assert.equal(tronBridge.supportsDirectSend, true);
+});
+
 
 

@@ -93,12 +93,15 @@ function relativeLuminance(hexColor: string): number {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
+function contrastRatio(hexA: string, hexB: string): number {
+  const lumA = relativeLuminance(hexA);
+  const lumB = relativeLuminance(hexB);
+  return (Math.max(lumA, lumB) + 0.05) / (Math.min(lumA, lumB) + 0.05);
+}
+
 export function pickContrastInk(hexColor: string): '#071b16' | '#ffffff' {
-  const bgLum = relativeLuminance(hexColor);
-  const darkLum = relativeLuminance('#071b16');
-  const whiteLum = 1;
-  const contrastDark = (Math.max(bgLum, darkLum) + 0.05) / (Math.min(bgLum, darkLum) + 0.05);
-  const contrastWhite = (Math.max(bgLum, whiteLum) + 0.05) / (Math.min(bgLum, whiteLum) + 0.05);
+  const contrastDark = contrastRatio(hexColor, '#071b16');
+  const contrastWhite = contrastRatio(hexColor, '#ffffff');
   return contrastDark >= contrastWhite ? '#071b16' : '#ffffff';
 }
 
@@ -163,16 +166,18 @@ export function generateSignedBadgeSvg(input: {
   const asset = escapeHtml(input.assetId);
   const network = escapeHtml(String(input.networkName ?? '').trim().slice(0, 28));
   const accent = sanitizeHexColor(input.accentColor, '#88ebbf');
+  const badgeInk = pickContrastInk(accent);
+  const statusColor = contrastRatio(accent, '#0d1c22') >= 4.5 ? accent : '#88ebbf';
   const statusLabel = input.verifiedSigned ? 'ED25519 SIGNED CREATOR' : 'CRYPTO SUPPORT TARGET';
   const aria = escapeHtml(`${name} — ${asset} on ${network} (${statusLabel})`);
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="380" height="72" viewBox="0 0 380 72" role="img" aria-label="${aria}">` +
     `<rect x="1" y="1" width="378" height="70" rx="12" fill="#0d1c22" stroke="${accent}" stroke-width="2"/>` +
     `<rect x="14" y="16" width="40" height="40" rx="10" fill="${accent}"/>` +
-    `<text x="34" y="43" text-anchor="middle" font-family="system-ui,sans-serif" font-size="22" font-weight="900" fill="#071b16">G</text>` +
+    `<text x="34" y="43" text-anchor="middle" font-family="system-ui,sans-serif" font-size="22" font-weight="900" fill="${badgeInk}">G</text>` +
     `<text x="68" y="29" font-family="system-ui,sans-serif" font-size="14" font-weight="700" fill="#e8f2f3">${name}</text>` +
     `<text x="68" y="47" font-family="system-ui,sans-serif" font-size="11" fill="#a5bec0">${asset} · ${network}</text>` +
-    `<text x="68" y="61" font-family="ui-monospace,monospace" font-size="10" font-weight="700" fill="${accent}">${statusLabel}</text>` +
+    `<text x="68" y="61" font-family="ui-monospace,monospace" font-size="10" font-weight="700" fill="${statusColor}">${statusLabel}</text>` +
     `</svg>`
   );
 }

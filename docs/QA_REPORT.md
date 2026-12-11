@@ -1,7 +1,7 @@
 # GhosTip QA Report
 
-- **Repository:** `djshellshoxxx/GhosTip`
-- **QA Date:** 2026-12-10
+- **Repository:** `djshellshoxxx/GhosTip` ([github.com/djshellshoxxx/GhosTip](https://github.com/djshellshoxxx/GhosTip))
+- **QA Date:** 2026-12-11 (Waves 1–5 verified)
 - **Runtime Environment:** Ubuntu 24.04 Linux · Node.js `v22.23.5` · npm `12.2.2` · Python `3.12.16` · TypeScript `7.0.2` · esbuild `0.28.2` · fast-check `4.11.0` · Playwright (`chromium`, `firefox`, `webkit`)
 
 ---
@@ -12,28 +12,41 @@
 |---|---|---:|---|---|
 | TypeScript Strict Check | `npm run typecheck` | Full workspace (`packages/*`, `apps/web/*`) | **PASS** | 0 errors |
 | Deterministic Bundle & SBOM Build | `npm run build` | ESM + web bundles + `dist/` + `sbom.cdx.json` + `SHA256SUMS` | **PASS** | `SHA256SUMS` diff on rebuild = 0 |
-| Unit Test Suite | `npm run test:unit` | **62 / 62** (`tests/unit/*.test.mjs`) | **PASS** | ~7.73s · 0 skipped |
-| Property-Based & Fuzz Suite (`fast-check`) | `npm run test:pbt` | **20 / 20** (`tests/pbt/properties.test.mjs`) | **PASS** | ~16.20s · 0 skipped |
-| Stress & Concurrency Suite | `npm run test:stress` | **7 / 7** (`tests/stress/concurrency.test.mjs`) | **PASS** | ~17.80s · 0 skipped |
-| Adversarial Security Suite | `npm run test:security` | **7 / 7** (`tests/security/adversarial.test.mjs`) | **PASS** | ~1.32s · 0 skipped |
-| Static Bundle / Demo Suite | `node --test tests/demo.test.mjs` | **6 / 6** (`tests/demo.test.mjs`) | **PASS** | ~0.15s · 0 skipped |
-| **Combined Node Test Runner** | `npm test` | **102 / 102** (`tests/**/*.test.mjs`) | **PASS** | 0 failures · 0 skipped |
-| Automated Static Security & Bytecode Audit | `npm run audit:static` | **7 / 7** (`tools/security-audit.mjs`) | **PASS** | 913-B `proveTierThreshold` bytecode checked |
+| Unit Test Suite (incl. QR Round-Trip) | `npm run test:unit` | **85 / 85** (`tests/unit/*.test.mjs`, incl. 16-pair QR roundtrip & wallet gates) | **PASS** | 0 skipped |
+| Property-Based & Fuzz Suite (`fast-check`) | `npm run test:pbt` | **23 / 23** (`tests/pbt/properties.test.mjs`) | **PASS** | 0 skipped |
+| Stress & Concurrency Suite | `npm run test:stress` | **7 / 7** (`tests/stress/concurrency.test.mjs`) | **PASS** | 0 skipped |
+| Adversarial Security Suite | `npm run test:security` | **8 / 8** (`tests/security/adversarial.test.mjs`) | **PASS** | 0 skipped |
+| Static Bundle / Demo / Dist Link Suite | `node --test tests/demo.test.mjs` | **8 / 8** (`tests/demo.test.mjs`) | **PASS** | 0 skipped |
+| **Combined Node Test Runner** | `npm test` | **131 / 131** (`tests/**/*.test.mjs`) | **PASS** | 44.56s · 0 failures · 0 skipped |
+| Automated Static Security & Bytecode Audit | `npm run audit:static` | **7 / 7** (`tools/security-audit.mjs`) | **PASS** | `1,043`-B `proveTierThreshold` bytecode (0 `Div`/`Mod`) |
 | Multi-Browser E2E & Responsive QA | `python3 tests/e2e/run_playwright.py` | **3 / 3 engines** (`chromium`, `firefox`, `webkit`) | **PASS** | 0 leaks · 0 console/CSP/page errors |
+| Mobile 320px Standalone Download & Offline Smoke | `python3 tests/e2e/run_mobile_standalone.py` | **3 / 3 engines** (`chromium`, `firefox`, `webkit`) | **PASS** | `file://` clipboard fallback + network denial verified |
 
 ---
 
-## 2. Tor / I2P Bundle Size & Deterministic Build Verification
+## 2. CI Workflow Runs (GitHub Actions)
 
-- **`assets/ghostip-app.js`:** **256,496 bytes** (~250.5 KB — strictly under the 350 KB / 358,400-byte Tor/I2P budget)
-- **`assets/ghostip-widget.js`:** **109,239 bytes** (~106.7 KB — strictly under the 250 KB / 256,000-byte Tor/I2P budget)
+All pull request and `main` push workflows passed across PR #1, PR #3, and PR #4:
+
+| Pull Request / Commit | `GhosTip CI and GitHub Pages` | `GhosTip browser qualification` |
+|---|---|---|
+| [PR #1](https://github.com/djshellshoxxx/GhosTip/pull/1) (`7ee6a98`) — Browser qualification & offline standalone smoke | [Run 48716261400](https://github.com/djshellshoxxx/GhosTip/actions/runs/48716261400) (**PASS**) | [Run 48716261440](https://github.com/djshellshoxxx/GhosTip/actions/runs/48716261440) (**PASS**) |
+| [PR #3](https://github.com/djshellshoxxx/GhosTip/pull/3) (`c120ba1`) — P0/P1 registry, core, adapters, receipts, profile, embed, ZK hardening | [PR Run 48718443786](https://github.com/djshellshoxxx/GhosTip/actions/runs/48718443786) / [Main Run 48718757012](https://github.com/djshellshoxxx/GhosTip/actions/runs/48718757012) (**PASS**) | [PR Run 48718443451](https://github.com/djshellshoxxx/GhosTip/actions/runs/48718443451) / [Main Run 48718756959](https://github.com/djshellshoxxx/GhosTip/actions/runs/48718756959) (**PASS**) |
+| [PR #4](https://github.com/djshellshoxxx/GhosTip/pull/4) (`ec06ac5`) — Maintainer panel, URI inspector, Tor-Safest `<noscript>`, send locks, WCAG polish | [PR Run 48720734904](https://github.com/djshellshoxxx/GhosTip/actions/runs/48720734904) / [Main Run 48721030752](https://github.com/djshellshoxxx/GhosTip/actions/runs/48721030752) (**PASS**) | [PR Run 48720734819](https://github.com/djshellshoxxx/GhosTip/actions/runs/48720734819) / [Main Run 48721030805](https://github.com/djshellshoxxx/GhosTip/actions/runs/48721030805) (**PASS**) |
+
+---
+
+## 3. Tor / I2P Bundle Size & Deterministic Build Verification
+
+- **`assets/ghostip-app.js`:** **290,604 bytes** (~283.8 KB — strictly under the 350 KB / 358,400-byte Tor/I2P budget)
+- **`assets/ghostip-widget.js`:** **112,842 bytes** (~110.2 KB — strictly under the 250 KB / 256,000-byte Tor/I2P budget)
 - **Deterministic Build Check:** Back-to-back `npm run build` runs produce an identical `dist/SHA256SUMS` manifest (zero timestamp/nondeterminism drift).
 
 ---
 
-## 3. Fuzzing, Stress & Concurrency Test Coverage
+## 4. Fuzzing, Stress & Concurrency Test Coverage
 
-- **Fuzzing (`tests/pbt/properties.test.mjs`, 20 `fast-check` properties):**
+- **Fuzzing (`tests/pbt/properties.test.mjs`, 23 `fast-check` properties):**
   - Arbitrary decimal ↔ atomic unit roundtrips across `6, 8, 9, 12, 18` decimals without floating-point arithmetic.
   - Strictly additive `0.0055` maintainer unit invariant without creator skimming.
   - BigInt conservation across `splitAmountExact`, `calculateQuadraticFunding`, `calculateDonationMatch`, and `createPaymentStreamSchedule`.
@@ -41,10 +54,10 @@
   - Unicode BiDi override, zero-width, and control-character spoofing fuzzing across supported chains.
   - `parsePaymentUri` roundtrips across all supported URI schemes (`bitcoin:`, `dogecoin:`, `ethereum:`, `solana:`, `monero:`) + hostile URI fuzzing.
   - Malformed RPC payload fuzzing across all 6 read-only chain parsers (`EVM`, `UTXO`, `Solana`, `XRPL`, `TRON`, `Monero`).
-  - Ed25519 signed profile & rotation chain mutation fuzzing.
-  - Hostile HTML, Markdown link-phishing, SVG badge, and OBS payload XSS fuzzing.
+  - Ed25519 signed profile & rotation chain mutation fuzzing (plus PBT 23 strict extra-field and BiDi tamper rejection).
+  - Hostile HTML, Markdown link-phishing (including PBT 22 `)` RFC 3986 escape check), SVG badge, and OBS payload XSS fuzzing.
   - AES-256-GCM (`encryptReceiptBundle`, `encryptDashboardState`) and X25519 (`encryptForSupporter`, `encryptDigitalDownload`) bit-flip ciphertext/IV tamper fuzzing.
-  - Merkle odd-leaf non-collision (`[a,b,c] !== [a,b,c,c]`), ZK Fiat-Shamir `|` delimiter collision resistance, variable bit-width threshold proofs (`1, 8, 16`), multi-commitment balance thresholds, Tor v3 single-char corruption, clearnet transport leak checks, and multi-format `detectSecretLeak` fuzzing.
+  - Merkle odd-leaf non-collision (`[a,b,c] !== [a,b,c,c]`), ZK Fiat-Shamir `|` delimiter collision resistance, variable bit-width threshold proofs (`1, 8, 16`), multi-commitment balance thresholds, Tor v3 single-char corruption, clearnet transport leak checks, multi-format `detectSecretLeak` fuzzing, and PBT 21 XRPL X-Address ↔ Classic `r...` canonical equivalence.
 
 - **Stress & Concurrency (`tests/stress/concurrency.test.mjs`, 7 high-load suites):**
   - `10,000` concurrent donation intents yielding 10,000 unique IDs and exact atomic sums.
@@ -58,19 +71,54 @@
 
 ---
 
-## 4. Cross-Browser & Cross-Viewport QA Matrix (`tests/e2e/run_playwright.py`)
+## 5. Cross-Browser & Cross-Viewport QA Matrix (`tests/e2e/run_playwright.py` & `run_mobile_standalone.py`)
 
-Verified identically across **Chromium**, **Firefox**, and **WebKit** with **0 external network requests**, **0 uncaught page errors**, and **0 console/CSP errors**:
+Verified identically across **Chromium**, **Firefox**, and **WebKit** with **0 external network requests**, **0 service worker registrations**, **0 uncaught page errors**, and **0 console/CSP errors**:
 
 | Functional / UX Scenario | Chromium | Firefox | WebKit | Notes |
 |---|---|---|---|---|
 | Viewports: Desktop (`1280x800`), Tablet (`768x1024`), Mobile (`320x640`) | PASS | PASS | PASS | Horizontal overflow `<= 12px` across all viewports |
-| Accessibility landmarks (`a.skip`, `main#main`) | PASS | PASS | PASS | Verified on initial load |
-| Themes (`midnight-cipher`, `emerald-vault`, `high-contrast`, `paper-light`) | PASS | PASS | PASS | `<html data-theme>` state checked |
+| Accessibility landmarks & WAI-ARIA keyboard `ArrowRight` embed tab navigation | PASS | PASS | PASS | Checks `aria-selected`, roving `tabindex`, `#embed-code-output` update |
+| Themes (`midnight-cipher`, `emerald-vault`, `high-contrast`, `paper-light`) | PASS | PASS | PASS | `<html data-theme>` checked on app & iframe widget |
 | Locales (`en`, `es`, `fr`, `de`, `ja`) | PASS | PASS | PASS | `<html lang>`, tagline, headings translated |
 | Anti-Secret & BiDi Guards (invalid addr, 12-word, 25-word XMR, `nsec1`, `\u202E`) | PASS | PASS | PASS | Red error banner (`banner-err`) verified |
 | Multi-Asset Studio + Ed25519 Sign + Key Rotation + Signed SVG Badge + Poster | PASS | PASS | PASS | Real file downloads inspected on disk |
-| Mocked EIP-1193 Checkout + Maintainer Disabled-by-Default + XMR State Clear | PASS | PASS | PASS | Verifies `0` stale URI/QR/button carryover |
+| Mocked EIP-1193 Checkout + Duplicate-Send Guard + XMR State Clear | PASS | PASS | PASS | Blocks 2nd `#eip1193-send-btn` click (`window.__ethSendCount === 1`), clears stale state |
+| Owner Config Session Preview/Reset & `#maintainer-payment-panel` | PASS | PASS | PASS | In-memory preview unlocks checkbox & renders panel; reset restores disabled default |
+| Payment URI Inspector (`#uri-verify-btn`) | PASS | PASS | PASS | Accepts `/transfer`, rejects `/approve` and BIP70 `r=` |
 | Receipt Verification + Encrypted IndexedDB Vault Persistence Across `reload()` | PASS | PASS | PASS | Save -> `reload()` -> unlock -> clear cycle verified |
 | Ecosystem, Privacy (`.onion` v3 + clearnet block + Nostr BIP340), ZK & FHE Gate | PASS | PASS | PASS | Threshold, Balance, LSAG Vote, FHE fail-closed |
-| Host Integrations: WordPress, Hugo/Jekyll, Signed Sandboxed Iframe, Standalone | PASS | PASS | PASS | Iframe shows `ED25519 SIGNATURE VERIFIED` & live `#w-amount`/`#w-presets` updates |
+| Host Integrations: WordPress, Hugo/Jekyll, Signed Sandboxed Iframe, Standalone | PASS | PASS | PASS | Verifies `ED25519 SIGNATURE VERIFIED`, cross-asset preset isolation, `#w-warnings` |
+| Tor Browser Safest Mode (`java_script_enabled=False`) across `index`, `widget`, `standalone` | PASS | PASS | PASS | `<noscript>` banners visible; standalone QR, `#addr`, and `ethereum:` URI usable without JS |
+| 320px Mobile Studio Standalone Download & `file://` Offline Smoke (`run_mobile_standalone.py`) | PASS | PASS | PASS | Network-denied offline check + clipboard selection-range fallback verified |
+
+---
+
+## 6. Benchmark Results (`npm run bench`)
+
+Measured via `tools/benchmark.mjs` on Node `v22.23.5` (`linux/x64`), modeling a constrained `50 KB/s` (`51,200 B/s`) Tor circuit:
+
+### Static Assets & Tor `50 KB/s` Transfer Estimates
+
+| Asset | Raw Size | Tor `50 KB/s` (Raw) | Gzip Size | Tor `50 KB/s` (Gzip) |
+|---|---:|---:|---:|---:|
+| `assets/ghostip-app.js` | `290,604 B` | `5.676 s` | `90,989 B` | `1.777 s` |
+| `assets/ghostip-widget.js` | `112,842 B` | `2.204 s` | `38,782 B` | `0.757 s` |
+| `assets/site.css` | `10,050 B` | `0.196 s` | `2,822 B` | `0.055 s` |
+| `index.html` | `29,602 B` | `0.578 s` | `7,578 B` | `0.148 s` |
+| `widget.html` | `2,598 B` | `0.051 s` | `1,173 B` | `0.023 s` |
+| **Total Static Surface** | **`445,696 B`** | **`8.705 s`** | **`141,344 B`** | **`2.761 s`** |
+
+### Operation Latencies & Heap Delta
+
+| Benchmark | Runs | p50 | p95 | Notes |
+|---|---:|---:|---:|---|
+| `generateQrSvg` | `50` | `1.963 ms` | `3.251 ms` | Offline `uqr` SVG (`border: 2`, ECC `M`) |
+| `generateAllEmbeds` | `50` | `4.982 ms` | `6.442 ms` | All 7 widget formats + poster + standalone HTML |
+| `validateAddress6Families` | `100` | `4.699 ms` | `5.260 ms` | `BTC`, `ETH`, `XMR`, `SOL`, `XRP`, `TRX` combined batch |
+| `createDonationIntent` | `200` | `0.036 ms` | `0.098 ms` | Exact `BigInt` intent validation + state init |
+| `secp256k1ZkSuite` | `5` | `1,146.795 ms` | `1,172.833 ms` | 16-bit threshold + conservation + 8-member LSAG vote |
+
+- **Benchmark Heap Delta:** `2.631 MB` (`9.289 MB` -> `11.920 MB`).
+
+
