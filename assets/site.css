@@ -339,4 +339,5 @@ footer {
   .card { padding: 16px; }
   .grid-4 { grid-template-columns: 1fr; }
   .mast { padding: 14px 12px; }
+  .tab-btn, .button.small { min-height: 40px; }
 }
