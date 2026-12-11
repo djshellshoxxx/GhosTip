@@ -5,6 +5,7 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
+from urllib.parse import urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -36,11 +37,39 @@ def start_server(handler_cls):
     return httpd, port
 
 
+def block_unexpected(context, allowed_origins, unexpected):
+
+    def guard(route):
+        url = urlsplit(route.request.url)
+        if url.scheme in {"http", "https", "ws", "wss"}:
+            if (url.scheme, url.netloc) not in allowed_origins:
+                unexpected.append(f"{url.scheme}://{url.netloc}")
+                route.abort()
+                return
+        route.continue_()
+
+    def reject_socket(socket):
+        url = urlsplit(socket.url)
+        unexpected.append(f"{url.scheme}://{url.netloc}")
+        socket.close()
+
+    context.route(re.compile(r"^https?://"), guard)
+    context.route_web_socket(re.compile(r"^wss?://"), reject_socket)
+
+
 def run_suite_for_browser(p, browser_name: str, app_port: int, host_dir: Path, host_port: int):
     launcher = getattr(p, browser_name)
     browser = launcher.launch(headless=True)
     try:
+        allowed_origins = {("http", f"127.0.0.1:{port}") for port in (app_port, host_port)}
+        external_requests = []
+        # Playwright's service-worker blocker touches Navigator in sandboxed iframe
+        # documents, where the browser intentionally rejects access. Keep the iframe
+        # sandbox, retain the HTTP/WS guards, and verify no service worker registers.
         context = browser.new_context(viewport={"width": 1280, "height": 800}, accept_downloads=True)
+        service_workers = []
+        context.on("serviceworker", lambda worker: service_workers.append(worker.url))
+        block_unexpected(context, allowed_origins, external_requests)
         # Inject an offline EIP-1193 wallet mock cleanly for non-custodial checkout verification
         context.add_init_script(
             """
@@ -56,18 +85,9 @@ def run_suite_for_browser(p, browser_name: str, app_port: int, host_dir: Path, h
             """
         )
         page = context.new_page()
-        external_requests = []
         console_errors = []
         page_errors = []
 
-        def on_request(req):
-            url = req.url
-            if url.startswith("data:") or url.startswith("blob:") or url.startswith("about:"):
-                return
-            if not (url.startswith(f"http://127.0.0.1:{app_port}/") or url.startswith(f"http://127.0.0.1:{host_port}/")):
-                external_requests.append(url)
-
-        page.on("request", on_request)
         page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
         page.on("pageerror", lambda err: page_errors.append(str(err)))
 
@@ -308,18 +328,30 @@ def run_suite_for_browser(p, browser_name: str, app_port: int, host_dir: Path, h
         expect(page.locator("#copy-status")).to_contain_text(re.compile(r"copied|selected", re.I), timeout=3000)
         assert page.locator("svg[role='img']").count() == 1
 
+        # Inspect both top-level fixture origins. The sandboxed iframe intentionally
+        # cannot access Navigator.serviceWorker and must not be inspected here.
+        no_registrations = (
+            "async () => !navigator.serviceWorker || !(await navigator.serviceWorker.getRegistrations()).length"
+        )
+        assert page.evaluate(no_registrations), f"[{browser_name}] Unexpected service worker at the embed host"
+        page.goto(f"{base_url}/index.html", wait_until="networkidle")
+        assert page.evaluate(no_registrations), f"[{browser_name}] Unexpected service worker at the app origin"
+
         # 9. Tablet (768px) and Mobile (320px) responsive layout overflow checks
         for width, height, label in [(768, 1024, "tablet-768px"), (320, 640, "mobile-320px")]:
             vp_ctx = browser.new_context(viewport={"width": width, "height": height})
+            vp_ctx.on("serviceworker", lambda worker: service_workers.append(worker.url))
+            block_unexpected(vp_ctx, allowed_origins, external_requests)
             vp_page = vp_ctx.new_page()
-            vp_page.on("request", on_request)
             vp_page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
             vp_page.on("pageerror", lambda err: page_errors.append(str(err)))
             vp_page.goto(f"{base_url}/index.html", wait_until="networkidle")
+            assert vp_page.evaluate(no_registrations), f"[{browser_name}] Unexpected service worker at {label}"
             overflow = vp_page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
             assert overflow <= 12, f"[{browser_name}] {label} horizontal overflow: {overflow}px"
             vp_ctx.close()
 
+        assert not service_workers, f"[{browser_name}] Unexpected service worker registrations: {service_workers}"
         assert len(external_requests) == 0, f"[{browser_name}] EXTERNAL NETWORK LEAK DETECTED: {external_requests}"
         assert len(page_errors) == 0, f"[{browser_name}] Uncaught page errors: {page_errors}"
         assert len(console_errors) == 0, f"[{browser_name}] Console/CSP errors: {console_errors}"
