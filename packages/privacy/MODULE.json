@@ -17,6 +17,7 @@
     "isTrailingDotOverlayHost",
     "isValidI2pHost",
     "isValidTorV3OnionHost",
+    "mintQualifiedFheGate",
     "probeCapabilities",
     "requireSubtleCrypto",
     "sanitizeSafePublicUrl",
@@ -36,6 +37,7 @@
     "PrivacyEvaluationInput",
     "PrivacyEvaluationResult",
     "PrivacyProfileLevel",
+    "QualifiedFheRuntime",
     "StorageStatus",
     "TransportPolicyMode"
   ],
@@ -61,7 +63,7 @@
   ],
   "errors": [
     "evaluatePrivacyProfile and validateTransportEndpoint do not throw: they return {allowed:false, reason} for unknown networks, public-ledger assets under the anonymous profile, missing Tor/I2P transport, offline-only policy, unknown or misspelled transport policies (fail closed), invalid onion/I2P hosts, trailing-dot overlay hosts, embedded credentials, unsupported schemes and policy-violating clearnet endpoints.",
-    "evaluatePrivacyProfile ignores a caller-supplied qualifiedFheRuntime unless it is a frozen data-property FHE gate with qualified === true.",
+    "evaluatePrivacyProfile ignores a caller-supplied qualifiedFheRuntime unless it is a gate created by mintQualifiedFheGate (module-private registry; frozen look-alikes, clones, Proxies and deserialised copies are rejected). mintQualifiedFheGate throws for a missing encryptConfidentialAmount function or an empty auditReference; nothing in packages/ or apps/ calls it (no FHE runtime ships, createFheCapabilityGate stays qualified:false).",
     "sanitizeSafePublicUrl throws for empty, oversized or over-length (>200 after normalisation, never truncated) URLs, control or BiDi characters, dangerous or unsupported schemes, embedded credentials, trailing-dot overlay hosts and invalid onion/I2P hosts.",
     "probeCapabilities, describeDegradation and explainVaultError are total (never throw) and never write to storage; requireSubtleCrypto throws exactly WebCryptoUnavailableError (plain-http origins other than localhost are not secure contexts, so crypto.subtle is missing).",
     "deriveTorV3OnionFromPubkey throws for keys that are not 32-byte valid Ed25519 subgroup points.",
@@ -84,6 +86,7 @@
     "tests/unit/receipts.test.mjs",
     "tests/unit/w2-capabilities.test.mjs",
     "tests/unit/w2-privacy-hardening.test.mjs",
+    "tests/unit/w2-round4.test.mjs",
     "tests/unit/w2-transport-origin.test.mjs"
   ],
   "vectors": []

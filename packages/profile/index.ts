@@ -3,6 +3,10 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { base64urlnopad, hex, utf8 } from '@scure/base';
 import { checkMemoField, cleanUriText, getAsset, validateAddressForPair } from '../registry/index.ts';
 import type { AssetId } from '../registry/index.ts';
+import { cleanDisplayText, cleanDisplayTextStrict, normalizeInlineText, refuseSecretText } from './display-text.ts';
+
+// ONE display-text policy (display-text.ts) for the signed profile, the embed generator and the web app.
+export { cleanDisplayText, cleanDisplayTextStrict, normalizeInlineText, refuseSecretText };
 
 export interface CreatorTarget {
   assetId: AssetId;
@@ -67,10 +71,13 @@ export interface ProfileVerificationResult {
 
 const DOMAIN_PROFILE = 'GhosTip-Profile-v1:';
 const DOMAIN_ROTATION = 'GhosTip-KeyRotation-v1:';
-const UNSAFE_CONTROL_BIDI_RE = /[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
-
+/**
+ * Structural (non-display) fields: ids, asset/network ids, addresses, domains. Same character policy as display text
+ * (registry URI_TEXT_FORBIDDEN, ZWNJ/ZWJ allowed) and the same code point cut, but no secret refusal: those values are
+ * validated against their own grammar right after.
+ */
 function cleanText(raw: unknown, maxLen: number): string {
-  return typeof raw === 'string' ? raw.replace(UNSAFE_CONTROL_BIDI_RE, '').trim().slice(0, maxLen) : '';
+  return typeof raw === 'string' ? cleanDisplayText(raw, maxLen) : '';
 }
 
 function assertNoPrototypePollution(val: unknown): void {
@@ -165,10 +172,10 @@ export function sanitizePublicProfile(raw: Record<string, unknown>): CreatorProf
     throw new Error('Creator profile must be a plain object.');
   }
   assertNoPrototypePollution(raw);
-  const name = cleanText(raw.name, 80);
+  const name = cleanDisplayTextStrict(raw.name, 'creator name', 80);
   if (!name) throw new Error('Creator display name is required.');
-  const bio = cleanText(raw.bio, 280);
-  const rawId = cleanText(raw.id, 64);
+  const bio = cleanDisplayTextStrict(raw.bio, 'bio', 280);
+  const rawId = cleanDisplayTextStrict(raw.id, 'profile id', 64);
   const id = rawId || 'creator-' + hex.encode(sha256(utf8.decode(name)).slice(0, 6));
 
   const rawTargets = Array.isArray(raw.targets) ? raw.targets : [];
@@ -214,8 +221,8 @@ export function sanitizePublicProfile(raw: Record<string, unknown>): CreatorProf
     customDomain = domStr;
   }
 
-  const themeClean = cleanText(raw.theme, 32) || undefined;
-  const privacyNoticeClean = cleanText(raw.privacyNotice, 280) || undefined;
+  const themeClean = cleanDisplayTextStrict(raw.theme, 'theme', 32) || undefined;
+  const privacyNoticeClean = cleanDisplayTextStrict(raw.privacyNotice, 'privacy notice', 280) || undefined;
   const accentClean = cleanText(raw.accentColor, 16);
 
   return {
@@ -318,7 +325,7 @@ export function rotateCreatorKey(
       oldPublicKeyHex: derivedOldPubHex,
       newPublicKeyHex: derivedNewPubHex,
       rotatedAtIso,
-      reason: cleanText(reason || 'Key rotation', 140) || 'Key rotation',
+      reason: cleanDisplayTextStrict(reason || 'Key rotation', 'rotation reason', 140) || 'Key rotation',
     };
     const sigByOld = ed25519.sign(rotationSigningBytes(unsignedCert), oldPriv);
     const cert: KeyRotationCertificate = {
@@ -440,7 +447,8 @@ export function verifySignedProfile(signed: SignedCreatorProfile): ProfileVerifi
         if (Number.isNaN(currTime) || currTime < prevTime) {
           return { valid: false, error: 'Invalid or non-monotonic rotation timestamp.', rotationCount: rotations.length };
         }
-        if (typeof cert.reason !== 'string' || cert.reason !== cleanText(cert.reason, 140)) {
+        refuseSecretText(cert.reason, 'rotation reason');
+        if (typeof cert.reason !== 'string' || cert.reason !== cleanDisplayText(cert.reason, 140)) {
           return { valid: false, error: 'Invalid or unsafe rotation reason in key rotation certificate.', rotationCount: rotations.length };
         }
         const unsignedCert = {
