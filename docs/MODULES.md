@@ -194,43 +194,20 @@ Where an upstream has no vector for a GhosTip behaviour (all TRON addresses, BIP
 
 ## 8. Known contract failures
 
-Vectors that fail against current code. The vectors are unchanged in the fixtures; the tests run as `{ todo }` (visible in the test report, non-blocking) via the `KNOWN_FAILURES` tables at the top of `tests/contract/address-validation.test.mjs` and `tests/contract/amount-conversion.test.mjs`. Nothing under `packages/` was edited.
+Vectors that fail against current code. The vectors stay unchanged in `fixtures/vectors/`; their tests run as `{ todo }` (visible in the test report, non-blocking). Nothing under `packages/` was edited by the vector work.
 
-### KCF-1: XRPL testnet X-addresses (`T...`) are rejected
+The list is explicit and machine-checked, not predicate-based:
 
-22 vectors (`addr.x-address-test.001`..`022`), from xrpl.js `ripple-address-codec` test cases.
+- `tests/contract/known-failures.mjs` names each failing vector by exact id (and, for address vectors, exact `asset@network` pair). A vector is todo-marked only if it is listed there.
+- `tests/contract/known-failures.test.mjs` fails when a listed vector now passes ("remove KCF-n"), when a listed id does not exist, and when the registry differs from the `Failing vectors:` lines below. A fixed bug therefore cannot stay hidden behind `todo`.
 
-```js
-import { validateAddressForPair } from './.build/esm/packages/registry/index.js';
-validateAddressForPair('XRP', 'xrpl:testnet', { address: 'T719a5UwUCnEs54UsxG9CJYYDhwmFCqkr7wxCcNcfZ6p5GZ' });
-// actual:   { valid: false, error: 'Invalid XRP X-Address prefix bytes.', warnings: [] }
-// expected: { valid: true, addressType: 'x-address' }   (xrpl.js: isValidXAddress -> true, test: true)
-```
-
-Cause: `packages/registry/address-check.ts:402` accepts prefix bytes `05 44` (mainnet) and `05 93` (testnet), and the comment at line 401 documents the same. An independent Base58 decode of the xrpl.js vector gives `04 93 5e` for the testnet address and `05 44 5e` for mainnet; the testnet prefix is `04 93`. `docs/DEPENDENCY_AUDIT.md:31` and `docs/BUG_AUDIT_REPORT.md` (BUG-16) say `T...` addresses are supported. The unit-test helpers `makeValidXrpXAddress` (`tests/unit/adapters.test.mjs:54`) and the equivalent at `tests/unit/receipts.test.mjs:344` build testnet addresses with `05 93`, so they agree with the code rather than with xrpl.js.
-Impact: fails closed (valid testnet addresses are refused; the helpers' `05 93` strings, which real wallets never produce, are accepted). Mainnet is unaffected.
-Suggested fix (W1): accept `04 93` for testnet; update the two test helpers; keep the vectors as the oracle.
-
-### KCF-2: `formatAtomicToDecimal` accepts non-canonical atomic strings
-
-5 vectors (`amt.format.026`..`030`). ADR-0002 section 1 requires amounts to be "a canonical non-negative decimal integer string".
-
-```js
-import { formatAtomicToDecimal } from './.build/esm/packages/core/index.js';
-formatAtomicToDecimal('0x10', 8); // '0.00000016'  (expected: throw)
-formatAtomicToDecimal('',     8); // '0'
-formatAtomicToDecimal(' 1',   8); // '0.00000001'
-formatAtomicToDecimal('+1',   8); // '0.00000001'
-formatAtomicToDecimal('01',   8); // '0.00000001'
-```
-
-Cause: `packages/core/index.ts:108` passes the string to `BigInt()`, which accepts hex, empty, padded, signed and zero-padded forms. Fractions, exponents and text are rejected (also covered by vectors that pass).
-Impact: low today (callers hold amounts as bigint or strings they produced), but an externally supplied "atomic" string could be re-read as a different number than a canonical-only parser in another language would read.
-Suggested fix (W1): reject strings not matching `/^(0|[1-9][0-9]*)$/` before `BigInt()`.
+Resolved since the first version of this document (W1 fixes on the integration branch; the vectors pass, the registry entries were deleted): KCF-1 (XRPL testnet X-addresses `T...`, 22 vectors, fixed by `e1af239`) and KCF-2 (`formatAtomicToDecimal` accepting `"0x10"`, `""`, `" 1"`, `"+1"`, `"01"`, 5 vectors, fixed by `b3187d0`).
 
 ### KCF-3: XRP validation throws on non-string input
 
-1 vector with 1 failing pair (`addr.type-confusion.001` on `XRP@xrpl:mainnet`).
+Failing vectors: `addr.type-confusion.001@XRP@xrpl:mainnet`
+
+The same vector also covers six other pairs (BTC, DOGE, ETH, XMR, SOL, TRX), which pass: they return `{ valid: false }` for a numeric address.
 
 ```js
 validateAddressForPair('XRP', 'xrpl:mainnet', { address: 123 });
@@ -240,10 +217,10 @@ validateAddressForPair('XRP', 'xrpl:mainnet', { address: 'rU6K7V3Po4snVhBBaU29se
 // throws TypeError: tagRaw.trim is not a function
 ```
 
-Cause: `address-check.ts:445` (`target.address.trim()`) and `:346` (`tagRaw.trim()`) skip the `String(...)` coercion that `validateAddressForPair` applies to the address for the other families. Types forbid it, but the module is intended to be callable from untyped JS and from other-language bindings.
-Suggested fix (W1): coerce or type-check at the top of `validateXrpAddress` and `validateXrpDestinationTag`. The tag vector (a numeric `destinationTag`) is not in the fixtures because the correct verdict is ambiguous; the contract only requires "do not throw".
+Cause: `packages/registry/address-check.ts:524` (`target.address.trim()`) and `:423` (`tagRaw.trim()`) skip the `String(...)` coercion that `validateAddressForPair` applies to the address for the other families. Types forbid it, but the module is intended to be callable from untyped JS and from other-language bindings.
+Suggested fix (W1): coerce or type-check at the top of `validateXrpAddress` and `validateXrpDestinationTag`. The numeric-tag case is not in the fixtures because the correct verdict is ambiguous (5 is a valid tag); the contract only requires "do not throw".
 
-Observations that are not failures: `parseDecimalToAtomic(1.5, 8)` accepts a JS number (through `String()`), and `formatAtomicToDecimal(5, 8)` accepts a number through `BigInt()`; both work for safe integers/short decimals but lose the "string-only" discipline of ADR-0002. Worth tightening, not asserted.
+Observations that are not failures: `parseDecimalToAtomic(1.5, 8)` accepts a JS number (through `String()`), and `formatAtomicToDecimal(5, 8)` accepts a number through `BigInt()`; both work for safe integers and short decimals but lose the "string-only" discipline of ADR-0002. Worth tightening, not asserted.
 
 ## 9. Versioning policy
 
