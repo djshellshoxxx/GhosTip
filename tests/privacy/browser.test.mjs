@@ -236,6 +236,30 @@ describe('browser privacy (Chromium, loopback only)', { skip: skipReason }, () =
     assert.ok(Object.keys(hits).every((k) => /^wallet\.(?:ethereum|solana|phantom|tronLink|tronWeb)$/.test(k)));
   });
 
+  test('referrer: clicking the external GitHub links sends no Referer or Origin header', async () => {
+    const { context, page } = await newPage();
+    const seen = [];
+    // Registered after the generic guard => matched first; fulfils locally so nothing reaches the real internet.
+    await context.route('https://github.com/**', (route) => {
+      seen.push({ url: route.request().url(), referer: route.request().headers().referer, origin: route.request().headers().origin });
+      route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title>stub</title>' });
+    });
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    const links = await page.$$('a[href^="https://github.com/"]');
+    assert.ok(links.length >= 2, 'Source + Repository links present');
+    for (const idx of [0, 1]) {
+      await (await page.$$('a[href^="https://github.com/"]'))[idx].click();
+      await page.waitForURL(/github\.com/);
+      await page.goto(`http://127.0.0.1:${port}/index.html`);
+    }
+    await context.close();
+    assert.equal(seen.length, 2);
+    for (const r of seen) {
+      assert.equal(r.referer, undefined, `Referer leaked to ${r.url}`);
+      assert.equal(r.origin, undefined);
+    }
+  });
+
   test('persistence: nothing is stored at rest until the user presses an explicit vault button; clear removes it', async () => {
     const { context, page, pageErrors } = await newPage();
     await page.goto(`http://127.0.0.1:${port}/index.html`);
@@ -401,6 +425,20 @@ describe('browser privacy (Chromium, loopback only)', { skip: skipReason }, () =
     await context.close();
     assert.match(msg, /secure context/i);
     assert.doesNotMatch(msg, /Cannot read properties|undefined/);
+  });
+
+  test('insecure context: "Copy Signed Share Link" still hands the user the link (select/display) instead of a raw TypeError', { todo: 'apps/web/main.ts:1528 awaits navigator.clipboard.writeText without feature detection; link is never shown (reported to Worker 3)' }, async () => {
+    const { context, page } = await newPage();
+    await page.goto(`http://insecure.test:${port}/index.html`);
+    await page.selectOption('#studio-asset', 'BTC');
+    await page.fill('#studio-address', BTC_ADDR);
+    await page.click('#generate-widget-btn');
+    await page.click('#share-hash-btn');
+    await page.waitForTimeout(200);
+    const msg = await page.textContent('#profile-crypto-status');
+    await context.close();
+    assert.doesNotMatch(msg, /Cannot read properties|undefined/);
+    assert.match(msg, /ready|selected|copy/i);
   });
 
   // Trusted Types (CSP3 require-trusted-types-for) is honoured from <meta> in Chromium (measured), but the QR mount uses a
