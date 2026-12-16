@@ -64,6 +64,7 @@ import {
   generateAllEmbeds,
   generateQrSvg,
   generateSignedBadgeSvg,
+  selectQrPayload,
   type GeneratedEmbeds,
 } from '../../packages/embed/index.ts';
 import {
@@ -1345,10 +1346,11 @@ function handleBuildPaymentRequest(): void {
       qrBox.appendChild(note);
       $('checkout-qr-caption').replaceChildren();
     } else {
-      mountSafeSvg(qrBox, generateQrSvg(req.uri ?? req.recipient, `${assetId} payment QR for ${req.networkName}`));
+      const qrChoice = selectQrPayload(req);
+      mountSafeSvg(qrBox, generateQrSvg(qrChoice.payload, `${assetId} payment QR for ${req.networkName}`));
       qrBox.querySelector('svg')?.setAttribute('aria-describedby', 'checkout-qr-caption');
-      setQrCaption($('checkout-qr-caption'), req.uri ?? req.recipient, {
-        addressOnly: !req.uri || req.copyFallbackRequired,
+      setQrCaption($('checkout-qr-caption'), qrChoice.payload, {
+        addressOnly: qrChoice.addressOnly,
         destinationTag: req.destinationTag,
       });
     }

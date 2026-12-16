@@ -1,6 +1,6 @@
 import { decodeProfileFromHash, verifySignedProfile, type CreatorProfile, type SignedCreatorProfile } from '../../packages/profile/index.ts';
 import { createPaymentRequest, toSafeUriLabel, validateDestination } from '../../packages/adapters/index.ts';
-import { generateQrSvg } from '../../packages/embed/index.ts';
+import { generateQrSvg, selectQrPayload } from '../../packages/embed/index.ts';
 import { ASSET_DUST_MIN_ATOMIC, getAsset, getNetwork, getSupportedPair } from '../../packages/registry/index.ts';
 import { explainAmountProblem, parseAmountAtomic } from './amounts.ts';
 import {
@@ -172,7 +172,9 @@ function initWidget(): void {
       amountInput.removeAttribute('aria-invalid');
       amountFb.className = 'muted small-text';
       amountFb.textContent = '';
-      const qrPayload = req.uri ?? currentAddress;
+      // A wallet URI is only encoded when the adapter says it is safe to hand to a wallet; otherwise address-only.
+      const qrChoice = selectQrPayload({ uri: req.uri, copyFallbackRequired: req.copyFallbackRequired, recipient: currentAddress });
+      const qrPayload = qrChoice.payload;
       if (!req.uri && net.testnet) {
         // No wallet URI on a test network: a bare-address QR would be read as a mainnet payee, so show text instead.
         qrEl.replaceChildren();
@@ -185,7 +187,7 @@ function initWidget(): void {
         mountSafeSvg(qrEl, generateQrSvg(qrPayload, `${target.assetId} QR for ${profile.name} on ${net.name}`));
         qrEl.querySelector('svg')?.setAttribute('aria-describedby', 'w-qr-caption');
         setQrCaption($('w-qr-caption'), qrPayload, {
-          addressOnly: !req.uri || req.copyFallbackRequired,
+          addressOnly: qrChoice.addressOnly,
           destinationTag: req.destinationTag,
         });
       }
