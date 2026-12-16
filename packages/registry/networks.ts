@@ -191,7 +191,7 @@ export const SUPPORTED_PAIRS: readonly AssetNetworkPair[] = Object.freeze([
   { key: 'DOGE@bip122:1a91e3dace36e2be3bf030a65679fe82', assetId: 'DOGE', networkId: 'bip122:1a91e3dace36e2be3bf030a65679fe82', namespace: 'native', decimals: 8, sourceEvidence: 'Dogecoin mainnet genesis hash' },
   { key: 'DOGE@bip122:bb0a78264637406b6360aad926284d54', assetId: 'DOGE', networkId: 'bip122:bb0a78264637406b6360aad926284d54', namespace: 'native', decimals: 8, sourceEvidence: 'Dogecoin testnet genesis hash' },
 
-  // Allowlisted stablecoins (verified official contracts/mints + decimals + freeze risk disclosure)
+  // Allowlisted stablecoins (contracts/mints pinned from issuer pages, not independently confirmed; decimals; freeze-risk disclosure)
   {
     key: 'USDC@eip155:1',
     assetId: 'USDC',
