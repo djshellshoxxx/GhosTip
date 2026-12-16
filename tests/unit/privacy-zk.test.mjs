@@ -248,7 +248,8 @@ test('Nostr rejects javascript:/unsafe URLs and accepts valid Tor v3 .onion URLs
   assert.equal(sanitizeSafePublicUrl(onionUrl), onionUrl);
   assert.equal(sanitizeSafePublicUrl('http://ghostip.i2p/'), 'http://ghostip.i2p/');
   assert.equal(sanitizeSafePublicUrl('http://localhost:8080/'), 'http://localhost:8080/');
-  assert.equal(sanitizeSafePublicUrl('https://example.com/' + 'a'.repeat(220)).length, 200);
+  assert.throws(() => sanitizeSafePublicUrl('https://example.com/' + 'a'.repeat(220)), /too long/, 'over-length URLs are rejected, never truncated after validation');
+  assert.equal(sanitizeSafePublicUrl('https://example.com/' + 'a'.repeat(180)).length, 200);
 
   for (const bad of [
     'javascript:alert(1)',

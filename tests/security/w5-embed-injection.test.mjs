@@ -197,7 +197,7 @@ test('W5 Markdown: link targets in the README snippet are exactly one and equal 
     const out = generateAllEmbeds(baseInput({ creatorName: payload, bio: payload }));
     const targets = markdownLinkTargets(out.markdownReadme);
     assert.equal(targets.length, 1, `exactly one Markdown link for payload ${JSON.stringify(payload).slice(0, 30)}; got ${JSON.stringify(targets)}`);
-    assert.match(targets[0], /^https:\/\/djshellshoxxx\.github\.io\/GhosTip\/\?asset=BTC&network=/);
+    assert.match(targets[0], /^https:\/\/djshellshoxxx\.github\.io\/GhosTip\/#asset=BTC&network=/);
     assert.ok(!/[\s<>"'`()\[\]]/.test(targets[0]), 'link target must be free of Markdown/HTML control characters');
     assert.ok(!/(^|[^\\])</.test(out.markdownReadme.replace(/`[^`]*`/g, '')), 'unescaped raw HTML opener in README snippet');
   }

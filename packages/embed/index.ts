@@ -4,7 +4,7 @@ import { renderSVG } from 'uqr';
 import { getAsset, getNetwork, getSupportedPair } from '../registry/index.ts';
 import type { AssetId, ReceivingTarget } from '../registry/index.ts';
 import { parseDecimalToAtomic } from '../core/index.ts';
-import { createPaymentRequest, encodeRfc3986, toSafeUriLabel, validateDestination } from '../adapters/index.ts';
+import { createPaymentRequest, encodeRfc3986, toSafeUriLabel, URI_TEXT_FORBIDDEN, validateDestination } from '../adapters/index.ts';
 import {
   encodeProfileToHash,
   verifySignedProfile,
@@ -40,6 +40,8 @@ export interface GeneratedEmbeds {
   destinationTag?: number;
   walletUri?: string;
   qrSvg: string;
+  /** true when the QR encodes only the receiving address (no wallet URI exists or it is unsafe to scan, e.g. XRP, TRON, Solana devnet). */
+  qrAddressOnly: boolean;
   warnings: string[];
   plainHtmlButton: string;
   styledHtmlCard: string;
@@ -76,12 +78,70 @@ export function escapeHtml(raw: string): string {
   });
 }
 
-export function escapeMarkdown(raw: string): string {
+/** Everything a creator-supplied display string must never carry: C0/C1 controls, BiDi marks/overrides/isolates, invisible format characters, lone surrogates (ZWNJ/ZWJ are allowed). */
+const FORBIDDEN_TEXT_GLOBAL = new RegExp(URI_TEXT_FORBIDDEN.source, 'g');
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+
+/** Line-break style controls become one space; every other forbidden character is dropped; runs of spaces collapse. */
+function normalizeInlineText(raw: unknown): string {
   return String(raw ?? '')
-    .replace(/[\r\n]+/g, ' ')
-    .replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '')
-    .replace(/[\\[\]()<>_*`#!]/g, (ch) => '\\' + ch)
+    .replace(/[\t\n\v\f\r\u0085\u2028\u2029]+/g, ' ')
+    .replace(FORBIDDEN_TEXT_GLOBAL, '')
+    .replace(/ {2,}/g, ' ')
     .trim();
+}
+
+/**
+ * Validates and bounds a creator-supplied display string (name, bio, button label). Unpaired UTF-16 surrogates are
+ * rejected with a clean message (they make encodeURIComponent throw URIError and are never legitimate text);
+ * BiDi/control/invisible characters are stripped; the length cut is by code point so a pair is never split.
+ */
+function cleanDisplayText(raw: unknown, field: string, maxCodePoints: number): string {
+  const text = String(raw ?? '');
+  if (LONE_SURROGATE.test(text)) {
+    throw new Error(`${field} contains an unpaired surrogate (malformed Unicode); remove or replace the broken character.`);
+  }
+  return Array.from(normalizeInlineText(text)).slice(0, maxCodePoints).join('');
+}
+
+/**
+ * HTML text/attribute-value escaper for GENERATED snippets that creators paste into template-driven sites.
+ * On top of escapeHtml it neutralises Hugo/Jekyll (Liquid)/Nunjucks delimiters `{{ }} {% %} {# #}` and WordPress
+ * `[shortcode]` brackets with numeric character references (browsers decode them to the same visible text, but no
+ * template engine sees the delimiter), and strips BiDi/control/invisible characters. `<?php` and `<%` are already
+ * dead because `<` is escaped.
+ */
+export function escapeHtmlText(raw: string): string {
+  return escapeHtml(String(raw ?? '').replace(FORBIDDEN_TEXT_GLOBAL, '')).replace(/[{}[\]]/g, (ch) => `&#${ch.charCodeAt(0)};`);
+}
+
+/**
+ * Escapes text for use INSIDE one line of Markdown (headings, emphasis, link text, list items) in a form that
+ * cmark-gfm (GitHub), marked, markdown-it and micromark all render as the original characters and nothing else.
+ * Method (see docs/PRIVACY_CLAIMS.md W2-10):
+ *  - `& < > { } [ ]` become character references (`&amp; &lt; &gt; &#123; &#125; &#91; &#93;`): a reference can never be
+ *    structural, so there is no raw `<` for a bare-URL autolink to swallow a backslash from (the GFM bypass), and no
+ *    Liquid/Hugo delimiter or WordPress shortcode left in the source text;
+ *  - ``\ ` * _ ~ | ! ( ) # $ : @`` are backslash-escaped, which also breaks the GFM autolink triggers `scheme://`,
+ *    `mailto:`, e-mail `@`; `www.` is broken by escaping its dot;
+ *  - control/BiDi/invisible characters are dropped and all whitespace runs collapse to one space (single line).
+ * Block-level syntax (a leading `-`, `+`, `1.`, `>`) is not escaped because callers only use this mid-line.
+ */
+export function escapeMarkdown(raw: string): string {
+  return normalizeInlineText(raw)
+    .replace(/[&<>{}[\]\\`*_~|!()#$:@]/g, (ch) => {
+      switch (ch) {
+        case '&': return '&amp;';
+        case '<': return '&lt;';
+        case '>': return '&gt;';
+        case '{': return '&#123;';
+        case '}': return '&#125;';
+        case '[': return '&#91;';
+        case ']': return '&#93;';
+        default: return '\\' + ch;
+      }
+    })
+    .replace(/(www)\./gi, '$1\\.');
 }
 
 export function sanitizeHexColor(raw: string | undefined, fallback = '#88ebbf'): string {
@@ -116,13 +176,16 @@ export function pickContrastInk(hexColor: string): '#071b16' | '#ffffff' {
 }
 
 /**
- * URL-parser output still allows `!'()*[]` raw in a path. Inside the Markdown snippet `(...)` / `![..](..)` would
- * let a crafted origin path end the link early and append an image (tracking-pixel) destination, so percent-encode them.
+ * The URL parser leaves `!'()*[]` raw in a path. Inside the Markdown snippet `(...)` / `![..](..)` would let a crafted
+ * origin path end the link early and append a second link or an image (tracking-pixel) destination, and the same
+ * path is echoed into HTML comments and attribute values. A legitimate hosting subpath never contains them, so such an
+ * origin is refused outright instead of being "repaired" (a repaired path would still carry the attacker's text).
  */
-function safeOriginPath(pathname: string): string {
-  return pathname
-    .replace(/\/+$/, '')
-    .replace(/[!'()*[\]]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'));
+function checkedOriginPath(pathname: string): string {
+  if (/[!'()*[\]]/.test(pathname)) {
+    throw new Error('hostedOrigin path may not contain ! \' ( ) * [ ] (they break Markdown links); use a plain subpath such as /GhosTip.');
+  }
+  return pathname.replace(/\/+$/, '');
 }
 
 export function sanitizeHostedOrigin(raw: string | undefined): string {
@@ -144,12 +207,18 @@ export function sanitizeHostedOrigin(raw: string | undefined): string {
   if (isTrailingDotOverlayHost(host)) {
     throw new Error('Trailing-dot .onion./.i2p. hostnames are not permitted in hostedOrigin; remove the trailing dot.');
   }
+  // The URL parser accepts `( ) ! ' * { } $ ~ ` &` and percent-decoded forms of them in hostnames. They are not valid
+  // DNS host characters and would break Markdown `[..](..)` destinations or inject Liquid/Hugo delimiters, so the host
+  // must be a plain LDH name (letters, digits, `.`, `-`; punycode for IDNs) or a bracketed IPv6 literal.
+  if (!/^(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])$/.test(host)) {
+    throw new Error('hostedOrigin hostname may only contain letters, digits, "." and "-" (write IDNs as punycode).');
+  }
   if (host.endsWith('.onion')) {
     if (!isValidTorV3OnionHost(host)) {
       throw new Error('Invalid Tor v3 .onion hostname in hostedOrigin.');
     }
     if (proto === 'http:' || proto === 'https:') {
-      return parsed.origin + safeOriginPath(parsed.pathname);
+      return parsed.origin + checkedOriginPath(parsed.pathname);
     }
   }
   if (host.endsWith('.i2p')) {
@@ -157,24 +226,47 @@ export function sanitizeHostedOrigin(raw: string | undefined): string {
       throw new Error('Invalid I2P .i2p hostname in hostedOrigin.');
     }
     if (proto === 'http:' || proto === 'https:') {
-      return parsed.origin + safeOriginPath(parsed.pathname);
+      return parsed.origin + checkedOriginPath(parsed.pathname);
     }
   }
   if (proto === 'https:' || (proto === 'http:' && isLocal)) {
-    return parsed.origin + safeOriginPath(parsed.pathname);
+    return parsed.origin + checkedOriginPath(parsed.pathname);
   }
   throw new Error(
     `Unsafe hostedOrigin protocol "${proto}". Only https://, localhost, valid Tor v3 .onion, or .i2p origins are permitted.`
   );
 }
 
+/**
+ * QR quiet zone in modules. ISO/IEC 18004 requires 4; the old value 2 failed on busy or dark card backgrounds.
+ * The SVG carries its own opaque white background (rect) so the quiet zone is light regardless of the host theme.
+ */
+export const QR_QUIET_ZONE_MODULES = 4;
+
+/** Caption shown next to every QR that does not carry a payment request. */
+export const QR_ADDRESS_ONLY_CAPTION =
+  'Address only: this QR holds just the receiving address (no amount, destination tag or payment request). Verify the network and every character in your wallet.';
+
+/**
+ * Chooses what a QR may encode for a payment request. A wallet URI is only scanned when the adapter says it is safe to
+ * hand to a wallet (`copyFallbackRequired === false`): XRP / TRON have no standard URI, and a Solana devnet/testnet
+ * `solana:` URI would be read by a mainnet wallet. In those cases the QR holds the bare address and is labelled so.
+ */
+export function selectQrPayload(req: { uri?: string; copyFallbackRequired: boolean; recipient: string }): {
+  payload: string;
+  addressOnly: boolean;
+} {
+  if (req.uri && !req.copyFallbackRequired) return { payload: req.uri, addressOnly: false };
+  return { payload: req.recipient, addressOnly: true };
+}
+
 export function generateQrSvg(payload: string, ariaLabel = 'Cryptocurrency payment QR code'): string {
-  const rawSvg = renderSVG(payload, { border: 2, ecc: 'M', pixelSize: 6 });
+  const rawSvg = renderSVG(payload, { border: QR_QUIET_ZONE_MODULES, ecc: 'M', pixelSize: 6 });
   // Strip any unexpected tags defensively and attach accessible role + aria-label
-  const safeLabel = escapeHtml(ariaLabel.slice(0, 120));
+  const safeLabel = escapeHtmlText(Array.from(String(ariaLabel ?? '')).slice(0, 120).join(''));
   return rawSvg.replace(
     /^<svg\s+/,
-    `<svg role="img" aria-label="${safeLabel}" style="display:block;width:100%;max-width:184px;height:auto;border-radius:8px" `
+    `<svg role="img" aria-label="${safeLabel}" style="display:block;width:100%;max-width:208px;height:auto;border-radius:8px" `
   );
 }
 
@@ -185,14 +277,14 @@ export function generateSignedBadgeSvg(input: {
   verifiedSigned: boolean;
   accentColor?: string;
 }): string {
-  const name = escapeHtml(Array.from(String(input.creatorName ?? 'Creator').trim()).slice(0, 36).join(''));
-  const asset = escapeHtml(input.assetId);
-  const network = escapeHtml(String(input.networkName ?? '').trim().slice(0, 28));
+  const name = escapeHtmlText(Array.from(normalizeInlineText(input.creatorName ?? 'Creator')).slice(0, 36).join(''));
+  const asset = escapeHtmlText(input.assetId);
+  const network = escapeHtmlText(Array.from(normalizeInlineText(input.networkName)).slice(0, 28).join(''));
   const accent = sanitizeHexColor(input.accentColor, '#88ebbf');
   const badgeInk = pickContrastInk(accent);
   const statusColor = contrastRatio(accent, '#0d1c22') >= 4.5 ? accent : '#88ebbf';
   const statusLabel = input.verifiedSigned ? 'ED25519 SIGNED CREATOR' : 'CRYPTO SUPPORT TARGET';
-  const aria = escapeHtml(`${name} — ${asset} on ${network} (${statusLabel})`);
+  const aria = `${name} — ${asset} on ${network} (${statusLabel})`;
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="380" height="72" viewBox="0 0 380 72" role="img" aria-label="${aria}">` +
     `<rect x="1" y="1" width="378" height="70" rx="12" fill="#0d1c22" stroke="${accent}" stroke-width="2"/>` +
@@ -206,9 +298,10 @@ export function generateSignedBadgeSvg(input: {
 }
 
 export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
-  const creatorName = Array.from(String(input.creatorName ?? '').trim()).slice(0, 80).join('');
+  const creatorName = cleanDisplayText(input.creatorName, 'Creator display name', 80);
   if (!creatorName) throw new Error('Creator display name is required.');
-  const bio = String(input.bio ?? '').trim().slice(0, 280);
+  const bio = cleanDisplayText(input.bio, 'Creator bio', 280);
+  const customButtonLabel = cleanDisplayText(input.minimalButtonLabel, 'Button label', 80);
 
   const pair = getSupportedPair(input.assetId, input.networkId);
   const net = getNetwork(input.networkId);
@@ -249,8 +342,14 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
   const muted = isLight ? '#3f575b' : isHighContrast ? '#e8f2f3' : '#a5bec0';
   const border = isHighContrast ? '#ffffff' : isLight ? '#b4cbcc' : '#2c464a';
 
-  const qrPayload = paymentReq.uri ?? normalizedAddress;
-  const qrSvg = generateQrSvg(qrPayload, `QR code to send ${asset.id} on ${net.name} to ${creatorName}`);
+  const qrChoice = selectQrPayload({ uri: paymentReq.uri, copyFallbackRequired: paymentReq.copyFallbackRequired, recipient: normalizedAddress });
+  const qrSvg = generateQrSvg(
+    qrChoice.payload,
+    qrChoice.addressOnly
+      ? `Address-only QR code (not a payment request) for ${asset.id} on ${net.name}, ${creatorName}`
+      : `QR code to send ${asset.id} on ${net.name} to ${creatorName}`
+  );
+  const qrCaption = qrChoice.addressOnly ? escapeHtmlText(QR_ADDRESS_ONLY_CAPTION) : '';
 
   const queryParts = [
     `asset=${encodeRfc3986(asset.id)}`,
@@ -260,16 +359,19 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
   if (destinationTag !== undefined) queryParts.push(`tag=${encodeRfc3986(String(destinationTag))}`);
   if (amountDecimal) queryParts.push(`amount=${encodeRfc3986(amountDecimal)}`);
   queryParts.push(`name=${encodeRfc3986(creatorName)}`);
-  const hostedCheckoutUrl = `${hostedOrigin}/?${queryParts.join('&')}`;
+  // Fragment form: a `#...` fragment is never sent in the HTTP request line, so the receiving address, amount and name
+  // stay between the donor's browser and the page (the hosting server / its logs never see them). The app reads both
+  // forms (hydrateFromUrl -> readLinkParams); the legacy `?asset=` query form is still accepted there.
+  const hostedCheckoutUrl = `${hostedOrigin}/#${queryParts.join('&')}`;
 
-  const safeName = escapeHtml(creatorName);
-  const safeBio = escapeHtml(bio);
+  const safeName = escapeHtmlText(creatorName);
+  const safeBio = escapeHtmlText(bio);
   const safeAddr = escapeHtml(normalizedAddress);
-  const safeNetName = escapeHtml(net.name);
+  const safeNetName = escapeHtmlText(net.name);
   const safeAsset = escapeHtml(asset.id);
   const safeContract = pair.contractOrMint ? escapeHtml(pair.contractOrMint) : '';
-  const buttonLabel = escapeHtml(
-    (input.minimalButtonLabel?.trim() || `Support ${creatorName} with ${asset.id}`).slice(0, 80)
+  const buttonLabel = escapeHtmlText(
+    Array.from(customButtonLabel || `Support ${creatorName} with ${asset.id}`).slice(0, 80).join('')
   );
 
   // Mode 1: Universally compatible plain HTML button (zero JavaScript on host)
@@ -288,7 +390,8 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
     ? `<p style="margin:6px 0;font-size:12px;color:${tagColor}"><strong>Required Destination Tag:</strong> <code>${escapeHtml(String(destinationTag))}</code></p>`
     : '';
   const qrBlock = input.includeQr !== false
-    ? `<div style="margin:12px 0">${qrSvg}</div>`
+    ? `<div style="margin:12px 0">${qrSvg}</div>` +
+      (qrCaption ? `<p style="margin:0 0 8px;font-size:12px;color:${muted}">${qrCaption}</p>` : '')
     : '';
   const walletLinkBlock = paymentReq.uri && !paymentReq.copyFallbackRequired
     ? `<p style="margin:12px 0 8px"><a href="${escapeHtml(paymentReq.uri)}" ${LINK_PRIVACY_ATTRS} style="display:inline-block;padding:9px 14px;border-radius:8px;background:${accentColor};color:${buttonInk};font-weight:700;text-decoration:none">Open in ${safeAsset} Wallet</a></p>`
@@ -419,7 +522,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
     `<iframe title="Support ${safeName} with ${safeAsset} via GhosTip" ` +
     `src="${escapeHtml(iframeSrc)}" ` +
     `referrerpolicy="no-referrer" loading="lazy" ` +
-    `sandbox="allow-scripts allow-popups" ` +
+    `sandbox="allow-scripts allow-popups" allow="clipboard-write" ` +
     `style="border:0;width:100%;max-width:440px;height:580px;border-radius:14px"></iframe>`;
 
   // Mode 7: Downloadable single-file self-contained standalone HTML widget
@@ -532,6 +635,7 @@ h1{font-size:22px;margin:0 0 6px}
   ${safeContract ? `<p class="muted"><strong>Verified ${escapeHtml(pair.namespace.toUpperCase())} Contract:</strong> <code>${safeContract}</code></p>` : ''}
   ${destinationTag !== undefined ? `<p class="warn"><strong>Required Destination Tag:</strong> <code>${escapeHtml(String(destinationTag))}</code></p>` : ''}
   <div style="margin:14px 0">${qrSvg}</div>
+  ${qrCaption ? `<p class="muted">${qrCaption}</p>` : ''}
   <p class="muted">Public receiving address:</p>
   <div id="addr" class="box">${safeAddr}</div>
   <button id="copy-btn" class="btn" type="button">Copy public address</button>
@@ -571,6 +675,7 @@ code{display:block;padding:12px;background:#f3f5f5;border:1px solid #bbb;border-
   ${safeContract ? `<p style="font-size:12px">Contract: <code>${safeContract}</code></p>` : ''}
   ${destinationTag !== undefined ? `<p style="font-size:13px"><strong>Required Destination Tag:</strong> ${escapeHtml(String(destinationTag))}</p>` : ''}
   <div class="qr">${qrSvg}</div>
+  ${qrCaption ? `<p style="font-size:12px;color:#333">${qrCaption}</p>` : ''}
   <code>${safeAddr}</code>
   <p style="font-size:11px;color:#444;margin-top:14px">Verify the network and address characters in your wallet before sending. Generated offline with GhosTip.</p>
 </div>
@@ -586,6 +691,7 @@ code{display:block;padding:12px;background:#f3f5f5;border:1px solid #bbb;border-
     destinationTag,
     walletUri: paymentReq.uri,
     qrSvg,
+    qrAddressOnly: qrChoice.addressOnly,
     warnings: paymentReq.warnings,
     plainHtmlButton,
     styledHtmlCard,

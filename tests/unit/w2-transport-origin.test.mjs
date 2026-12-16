@@ -80,7 +80,7 @@ test('generated embeds for .onion / .i2p / subpath / relative origin never emit 
   for (const c of cases) {
     const e = generateAllEmbeds({ ...BTC, hostedOrigin: c.origin });
     assert.ok(e.iframeWidget.includes(`src="${c.expectPrefix}/widget.html#profile=`), `iframe src for ${c.origin}`);
-    assert.ok(e.markdownReadme.includes(`(${c.expectPrefix}/?asset=BTC&network=`), `markdown link for ${c.origin}`);
+    assert.ok(e.markdownReadme.includes(`(${c.expectPrefix}/#asset=BTC&network=`), `markdown link for ${c.origin}`);
     if (c.origin.startsWith('http://')) {
       assert.ok(!e.iframeWidget.includes('https://'), 'no https assumption for overlay host');
       assert.ok(!e.markdownReadme.includes('https://'), 'no https assumption for overlay host');
@@ -89,18 +89,21 @@ test('generated embeds for .onion / .i2p / subpath / relative origin never emit 
   }
 });
 
-test('hostedOrigin path cannot smuggle Markdown image/link syntax (no third-party beacon in the README snippet) (W2-3)', () => {
+test('hostedOrigin path cannot smuggle Markdown image/link syntax (no third-party beacon in the README snippet) (W2-3, W5-01)', () => {
   const evil = [
     'https://example.org/a)![x](https://evil.example/p.png',
     'https://example.org/a](https://evil.example/)[b',
     "https://example.org/a'*!(b)",
+    'https://example.com/x)[click here](https://evil.example/',
   ];
   for (const o of evil) {
-    const origin = sanitizeHostedOrigin(o);
-    assert.doesNotMatch(origin, /[!'()*[\]]/, `sanitized origin keeps only URL-safe path characters: ${origin}`);
-    const md = generateAllEmbeds({ ...BTC, hostedOrigin: o }).markdownReadme;
-    assert.doesNotMatch(md, /!\[/, 'no markdown image');
-    assert.equal([...md.matchAll(/\]\(/g)].length, 1, 'exactly one markdown link destination');
-    assert.doesNotMatch(md, /evil\.example\/p\.png\)/);
+    assert.throws(() => sanitizeHostedOrigin(o), /may not contain/, `sanitizeHostedOrigin ${o}`);
+    assert.throws(() => generateAllEmbeds({ ...BTC, hostedOrigin: o }), /may not contain/, `embed ${o}`);
+  }
+  // Ordinary subpaths (including percent-encoded ones and `~user` homes) keep working and appear verbatim.
+  for (const ok of ['https://example.org/GhosTip', 'https://example.org/~alice/ghostip', 'https://example.org/a%29b']) {
+    const md = generateAllEmbeds({ ...BTC, hostedOrigin: ok }).markdownReadme;
+    assert.equal([...md.matchAll(/\]\(/g)].length, 1);
+    assert.ok(md.includes(`(${sanitizeHostedOrigin(ok)}/`), ok);
   }
 });

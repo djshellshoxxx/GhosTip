@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { readFileSync, existsSync } from 'node:fs';
 import { join, extname } from 'node:path';
 import { generateAllEmbeds } from '../../.build/esm/packages/embed/index.js';
-import { ROOT, readText, parseCsp } from './_helpers.mjs';
+import { ROOT, readText, parseCsp, announceBrowserSkip } from './_helpers.mjs';
 
 const doc = readText('docs/TOR_I2P_HOSTING.md');
 const section6 = doc.slice(doc.indexOf('## 6. Header-level hardening'), doc.indexOf('## 7.'));
@@ -65,7 +65,7 @@ try {
 } catch (e) {
   skipReason = `node playwright not resolvable (${e.code ?? e.message})`;
 }
-if (skipReason) console.log(`# SKIP hosting-headers browser replay: ${skipReason} -- ENVIRONMENTAL LIMIT`);
+skipReason = announceBrowserSkip('hosting-headers browser replay', skipReason, test, assert.fail);
 
 describe('header replay in Chromium', { skip: skipReason }, () => {
   let server;
