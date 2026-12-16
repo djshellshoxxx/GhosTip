@@ -303,9 +303,11 @@ export function createDonationIntent(input: CreateIntentInput): DonationIntent {
   }
 
   const effectiveTag =
-    destValidation.embeddedDestinationTag !== undefined
-      ? String(destValidation.embeddedDestinationTag)
-      : input.creatorRecipient.destinationTag?.trim() || undefined;
+    net.family !== 'xrpl'
+      ? undefined
+      : destValidation.embeddedDestinationTag !== undefined
+        ? String(destValidation.embeddedDestinationTag)
+        : input.creatorRecipient.destinationTag?.trim() || undefined;
 
   return {
     schema: 'ghostip.intent.v1',

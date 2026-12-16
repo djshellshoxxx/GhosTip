@@ -707,6 +707,17 @@ export function validateAddressForPair(
     return { valid: false, error: `Unknown network ${networkId}.`, warnings };
   }
 
+  // Destination tags exist only on XRPL. Accepting one elsewhere would persist a value no verifier can ever match.
+  if (net.family !== 'xrpl' && target?.destinationTag !== undefined && target.destinationTag !== null) {
+    if (typeof target.destinationTag !== 'string' || target.destinationTag.trim() !== '') {
+      return {
+        valid: false,
+        error: `A destination tag is only valid for XRP Ledger recipients; ${net.name} does not use destination tags.`,
+        warnings,
+      };
+    }
+  }
+
   let result: ValidationResult;
   switch (net.family) {
     case 'utxo':

@@ -15,6 +15,8 @@ export interface ChainEvidence {
   blockHash?: string;
   txSucceeded?: boolean;
   reorged?: boolean;
+  /** Transaction seen but not yet included in a validated/final ledger. Never proof of payment. */
+  pending?: boolean;
   observedAtMs?: number;
   rpcSource?: string;
 }
@@ -135,6 +137,17 @@ export function verifyChainEvidence(intent: DonationIntent, evidence: ChainEvide
       confirmations: 0,
       requiredFinalityConfirmations: requiredFinality,
       reason: 'Transaction was displaced by a blockchain reorganization and is no longer confirmed.',
+    };
+  }
+
+  if (evidence.pending === true) {
+    return {
+      verified: false,
+      status: 'observed',
+      txHash,
+      confirmations: 0,
+      requiredFinalityConfirmations: requiredFinality,
+      reason: 'Transaction is pending: not yet included in a validated ledger, so it is not proof of donation.',
     };
   }
 
@@ -471,7 +484,7 @@ export function parseEvmReceiptEvidence(input: {
     transactionHash?: string;
     status?: string | number | boolean;
     blockNumber?: string | number;
-    logs?: Array<{ address?: string; topics?: string[]; data?: string }>;
+    logs?: Array<{ address?: string; topics?: string[]; data?: string; removed?: boolean }>;
   };
   tx?: { hash?: string; to?: string; value?: string };
   currentBlockNumber: number;
@@ -509,6 +522,8 @@ export function parseEvmReceiptEvidence(input: {
     let matchedRecipient: string | undefined;
     for (const log of Array.isArray(r.logs) ? r.logs : []) {
       if (!log || typeof log !== 'object') continue;
+      // eth_getLogs/receipts flag logs from a reorged-out block with removed:true; they are not payments.
+      if (log.removed === true) continue;
       if (log.address?.toLowerCase() !== targetContract) continue;
       if (!Array.isArray(log.topics) || log.topics.length !== 3) continue;
       if (log.topics[0]?.toLowerCase() !== ERC20_TRANSFER_TOPIC) continue;
@@ -749,6 +764,7 @@ export function parseXrplTxEvidence(input: {
     amountAtomic,
     confirmations,
     txSucceeded,
+    pending: tx.validated ? undefined : true,
   };
 }
 
