@@ -62,7 +62,7 @@
     }
   ],
   "errors": [
-    "Validators never throw: they return {valid:false, error} for empty input, secret-like material (seed phrase, WIF, xprv, nsec, keystore, raw 32-byte hex key), BiDi/zero-width/control/non-ASCII characters and whitespace.",
+    "Validators return {valid:false, error} (they do not throw for string input) for empty input, secret-like material (seed phrase, WIF, xprv, nsec, keystore, raw 32-byte hex key), BiDi/zero-width/control/non-ASCII characters and whitespace. Known exception: validateAddressForPair for XRP throws TypeError when address or destinationTag is not a string (KCF-3 in docs/MODULES.md).",
     "validateAddressForPair returns {valid:false} when the asset is not allowlisted on the network, the network is unknown, the checksum/version byte/HRP does not match, or the address belongs to the other network (mainnet vs testnet).",
     "EVM: not 0x+40 hex, mixed-case EIP-55 checksum mismatch, zero or burn (0x...dead) address rejected.",
     "XRP: destination tag outside uint32, tag supplied with an X-address, or X-address tag conflicting with an explicit tag.",

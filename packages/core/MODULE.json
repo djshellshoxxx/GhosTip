@@ -26,7 +26,7 @@
   "errors": [
     "Invalid decimals: not an integer in 0..18.",
     "parseDecimalToAtomic rejects anything outside plain positive decimal digits (sign, comma, exponent, leading zeros, bare dot, whitespace-only), more than 30 integer digits, more fractional digits than the asset supports, and zero.",
-    "formatAtomicToDecimal rejects negative atomic values and non-integer strings.",
+    "formatAtomicToDecimal rejects negative atomic values and strings BigInt() cannot parse (fractions, exponents, text); it also accepts non-canonical strings such as \"0x10\", \"\", \" 1\", \"+1\" and \"01\" (KCF-2 in docs/MODULES.md).",
     "assertNoFiatAllowed throws for fiat/legacy-processor codes and unknown assets.",
     "createDonationIntent throws for unsupported asset/network pairs, invalid creator destinations, secret-like or control/BiDi memos, TTL outside 1 ms..7 days and invalid nowMs.",
     "transitionIntent throws for illegal state transitions, expired intents and invalid nowMs.",

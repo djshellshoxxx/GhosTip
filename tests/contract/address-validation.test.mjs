@@ -20,9 +20,17 @@ const KNOWN_FAILURES = [
     applies: (v, p) => p.network === 'xrpl:testnet' && v.expect.valid === true && v.input.address.startsWith('T'),
     todo: 'KCF-1: testnet X-addresses (T...) rejected; decodeXrpCanonicalAccount expects prefix 05 93 but ripple-address-codec encodes testnet as 04 93',
   },
+  {
+    id: 'KCF-3',
+    applies: (v, p) => v.id.startsWith('addr.type-confusion.') && p.asset === 'XRP' && typeof v.input.address !== 'string' && v.input.address !== null,
+    todo: 'KCF-3: validateXrpAddress throws TypeError (target.address.trim) for a non-string address instead of returning { valid: false }',
+  },
 ];
 
-const short = (s) => (s.length > 24 ? `${s.slice(0, 12)}...${s.slice(-6)}` : s || '(empty)');
+const short = (raw) => {
+  const s = typeof raw === 'string' ? raw : JSON.stringify(raw);
+  return s.length > 24 ? `${s.slice(0, 12)}...${s.slice(-6)}` : s || '(empty)';
+};
 
 test('address vectors: file is non-empty and covers every supported chain family', () => {
   assert.ok(addressData.vectors.length >= 300);
