@@ -105,11 +105,25 @@ function probe<T>(read: () => T, fallback: T): T {
   }
 }
 
+/**
+ * The Clipboard API is registered by the two entry points (main.ts, widget.ts) so that the documented list of files
+ * that touch it stays exactly those two; this module only decides *when* to use it and what to do when it is missing.
+ */
+interface ClipboardAdapter {
+  available(): boolean;
+  write(text: string): Promise<void>;
+}
+let clipboardAdapter: ClipboardAdapter | undefined;
+
+export function registerClipboard(adapter: ClipboardAdapter): void {
+  clipboardAdapter = adapter;
+}
+
 export function detectCapabilities(): Capabilities {
   const secure = probe(() => typeof window !== 'undefined' && window.isSecureContext === true, false);
   return {
     secureContext: secure,
-    clipboardApi: secure && probe(() => typeof navigator.clipboard?.writeText === 'function', false),
+    clipboardApi: secure && probe(() => clipboardAdapter?.available() === true, false),
     subtleCrypto: probe(() => typeof globalThis.crypto?.subtle?.importKey === 'function', false),
     // Read by key (not by identifier) so a SecurityError getter is contained and this file never touches IndexedDB itself.
     indexedDb: probe(() => Reflect.get(globalThis, 'indexedDB') != null, false),
@@ -161,7 +175,7 @@ export async function copyText(text: string, selectTarget: HTMLElement): Promise
   const caps = detectCapabilities();
   if (caps.clipboardApi) {
     try {
-      await navigator.clipboard.writeText(text);
+      await clipboardAdapter?.write(text);
       return 'copied';
     } catch {
       // Permission denied, document not focused, or blocked by policy: fall through.
@@ -336,6 +350,23 @@ export function networkBadge(testnet: boolean): NetworkBadge {
   return testnet
     ? { text: 'Testnet: play money, no real value', testnet: true }
     : { text: 'Mainnet: real money', testnet: false };
+}
+
+/** Short, comparable form of a public key: first 8 and last 8 hex characters. */
+export function keyFingerprint(keyHex: string): string {
+  const k = keyHex.toLowerCase();
+  return k.length > 20 ? `${k.slice(0, 8)}…${k.slice(-8)}` : k;
+}
+
+/**
+ * Plain wording for a verified Ed25519 signature. A signature proves WHICH KEY signed, never WHO owns that key,
+ * so the key is always shown and the donor is told to confirm it with the creator.
+ */
+export function signatureAdvice(fingerprint: string): string {
+  return (
+    `Signature valid for key ${fingerprint}. This only proves the profile was signed by that key, not who owns it. ` +
+    'Verify this key with the creator through a channel you trust (a call, or their own website) before you send money.'
+  );
 }
 
 export function applyNetworkBadge(el: HTMLElement, badge: NetworkBadge): void {

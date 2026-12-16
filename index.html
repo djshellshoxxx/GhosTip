@@ -53,7 +53,7 @@
 
   <main id="main" tabindex="-1">
     <noscript><div class="notice small-text" role="note"><strong>JavaScript Disabled (Tor Browser Safest Mode):</strong> Interactive client-side generators require JavaScript. For zero-JavaScript websites and offline manual payments, generate or open a Plain HTML Card or Offline Standalone HTML widget.</div></noscript>
-    <div id="link-loaded" class="notice hidden" role="note"></div>
+    <div id="link-loaded" data-status class="notice hidden"></div>
     <section class="hero" aria-labelledby="hero-tagline">
       <p class="eyebrow">CRYPTO-ONLY &middot; NON-CUSTODIAL &middot; TOR &amp; I2P COMPATIBLE &middot; ZERO TRACKERS</p>
       <h1 id="hero-tagline">Support creators.<br><span>Not gatekeepers.</span></h1>
@@ -251,7 +251,13 @@
         <article class="card" aria-labelledby="checkout-creator-name">
           <h3 id="checkout-creator-name">Independent Creator</h3>
           <p id="checkout-creator-bio" class="muted">Building open-source, privacy-respecting technology.</p>
-          <div id="checkout-sig-status" class="muted small-text">No Ed25519 signature loaded. Verify the creator address through an independent channel.</div>
+          <div id="checkout-sig-status" data-status class="muted small-text">No Ed25519 signature loaded. Verify the creator address through an independent channel.</div>
+          <div id="checkout-sig-key-wrap" class="hidden">
+            <label for="checkout-sig-key" class="small-text">Signer key (full Ed25519 public key)</label>
+            <input id="checkout-sig-key" class="mono-input" readonly spellcheck="false" autocomplete="off">
+            <div class="row mt-8"><button id="copy-sig-key-btn" class="button small" type="button">Copy signer key</button></div>
+            <p id="checkout-sig-key-status" data-status class="muted small-text"></p>
+          </div>
           <div class="separator"></div>
           <p id="checkout-address-label" class="muted small-text"><strong>Immutable Receiving Address:</strong></p>
           <div id="checkout-address-display" class="mono-box" aria-labelledby="checkout-address-label" role="group">Enter a validated address in Creator Studio or open a creator link (?asset=...&amp;network=...&amp;to=...)</div>
@@ -514,8 +520,8 @@
               </select>
             </div>
             <div class="grow">
-              <label for="priv-transport-mode">Transport Policy</label>
-              <select id="priv-transport-mode">
+              <label for="priv-transport-mode">Transport Policy (which RPC endpoints are accepted)</label>
+              <select id="priv-transport-mode" aria-describedby="priv-transport-help">
                 <option value="offline-only">Offline Only (Default)</option>
                 <option value="tor-only">Tor .onion v3 Only</option>
                 <option value="i2p-only">I2P .i2p Only</option>
@@ -523,6 +529,7 @@
               </select>
             </div>
           </div>
+          <p id="priv-transport-help" class="hint">Whether this page counts as hosted on Tor or I2P is read from its own address, not from this menu.</p>
           <label for="priv-endpoint-input">Test RPC / Relay Endpoint URL</label>
           <input id="priv-endpoint-input" placeholder="http://<56-char-v3-address>.onion/rpc">
           <div class="row mt-10">

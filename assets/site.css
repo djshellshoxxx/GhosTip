@@ -406,6 +406,7 @@ label .hint { display: block; margin: 2px 0 0; }
 .widget-main { max-width: 440px; padding: 12px; }
 .widget-title { font-size: 21px; margin: 6px 0; }
 .widget-sig { display: inline-block; margin: 6px 0; }
+.mono-input { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
 
 .support-box {
   background: var(--input-bg);

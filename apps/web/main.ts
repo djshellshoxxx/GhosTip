@@ -1,5 +1,4 @@
 import { hex } from '@scure/base';
-import * as registryApi from '../../packages/registry/index.ts';
 import {
   ASSETS,
   ASSET_DUST_MIN_ATOMIC,
@@ -18,7 +17,6 @@ import {
   computeMaintainerAtomicUnits,
   createDonationIntent,
   formatAtomicToDecimal,
-  parseDecimalToAtomic,
   transitionIntent,
   type DonationIntent,
 } from '../../packages/core/index.ts';
@@ -31,6 +29,7 @@ import {
   executeTronLinkPayment,
   getAdapter,
   parsePaymentUri,
+  toSafeUriLabel,
   validateDestination,
   type Eip1193Provider,
   type EvmWalletTxAction,
@@ -47,7 +46,7 @@ import {
   verifyChainEvidence,
   type ChainEvidence,
 } from '../../packages/receipts/index.ts';
-import { explainAmountProblem, parseAmountAtomic, setMaxAtomicResolver } from './amounts.ts';
+import { explainAmountProblem, parseAmountAtomic } from './amounts.ts';
 import {
   decodeProfileFromHash,
   encodeProfileToHash,
@@ -109,6 +108,8 @@ import {
   deriveTorV3OnionFromPubkey,
   describePirDiscoveryInterface,
   evaluatePrivacyProfile,
+  isValidI2pHost,
+  isValidTorV3OnionHost,
   validateTransportEndpoint,
   verifyNostrEvent,
   type PrivacyProfileLevel,
@@ -131,6 +132,9 @@ import {
   applyNetworkBadge,
   copyShortcutHint,
   copyWithFeedback,
+  keyFingerprint,
+  registerClipboard,
+  signatureAdvice,
   detectCapabilities,
   explainWalletError,
   mountSafeSvg,
@@ -461,7 +465,12 @@ function updateStudioContractInfo(): void {
   if (assetId === 'XRP') {
     tagWrap.classList.remove('hidden');
   } else {
+    // Destination tags exist only on the XRP Ledger: a leftover value must never travel with another coin.
     tagWrap.classList.add('hidden');
+    const tagInput = $<HTMLInputElement>('studio-tag');
+    tagInput.value = '';
+    tagInput.removeAttribute('aria-invalid');
+    $<HTMLInputElement>('studio-require-tag').checked = false;
   }
   renderNetworkBadge($('studio-net-name'), $('studio-network-badge'), networkId);
 
@@ -486,10 +495,13 @@ function ownHostedBase(): string {
 }
 
 /** Tells the creator, in plain words, where visitors of the generated widget will connect to. */
+/** This page's own folder URL, remembered at start-up (a plain variable: it must not depend on DOM dataset support). */
+let ownOriginBase = '';
+
 function updateOriginNote(): void {
   const input = $<HTMLInputElement>('studio-origin');
   const note = $('studio-origin-note');
-  const own = input.dataset.self ?? '';
+  const own = ownOriginBase;
   const value = input.value.trim();
   let text = '';
   if (value === '' || value === '.') {
@@ -676,7 +688,7 @@ function handleGenerateWidget(): void {
       value: useSigned ? 'Ed25519 signed' : 'Unsigned (works fine; supporters should confirm your address another way)',
     });
     const originInput = $<HTMLInputElement>('studio-origin');
-    if (originInput.value.trim() !== (originInput.dataset.self ?? '')) {
+    if (originInput.value.trim() !== ownOriginBase) {
       summaryRows.push({
         label: 'Hosted page',
         value: originInput.value.trim() || 'GitHub Pages (default)',
@@ -831,9 +843,12 @@ function resolveCheckoutRecipient(
   const address = usingActiveTarget
     ? state.activeCheckoutTarget.address
     : (studioMatches ? $<HTMLInputElement>('studio-address').value.trim() : '');
-  const destinationTag = usingActiveTarget
-    ? state.activeCheckoutTarget.destinationTag
-    : (studioMatches ? studioTagFor(assetId) : undefined);
+  const destinationTag =
+    assetId !== 'XRP'
+      ? undefined
+      : usingActiveTarget
+        ? state.activeCheckoutTarget.destinationTag
+        : (studioMatches ? studioTagFor(assetId) : undefined);
   const requireDestinationTag = assetId === 'XRP' && Boolean(address) && (isTagRequired(assetId, networkId, address) || (studioMatches && studioRequireTag(assetId)));
   return { address, destinationTag, requireDestinationTag };
 }
@@ -995,10 +1010,26 @@ function loadCheckoutTarget(opts: AppState['activeCheckoutTarget']): void {
   state.activeCheckoutTarget = opts;
   $('checkout-creator-name').textContent = opts.name;
   $('checkout-creator-bio').textContent = opts.bio;
-  $('checkout-sig-pill').textContent = opts.signedVerified ? 'ED25519 VERIFIED' : 'UNSIGNED PREVIEW';
+  const signerKey = opts.signedVerified ? state.signedProfile?.publicKeyHex : undefined;
+  const fingerprint = signerKey ? keyFingerprint(signerKey) : '';
+  $('checkout-sig-pill').textContent = opts.signedVerified
+    ? fingerprint
+      ? `ED25519 VERIFIED · KEY ${fingerprint}`
+      : 'ED25519 VERIFIED'
+    : 'UNSIGNED PREVIEW';
   $('checkout-sig-status').textContent = opts.signedVerified
-    ? 'Cryptographic Ed25519 signature verified locally against the creator public key.'
+    ? fingerprint
+      ? signatureAdvice(fingerprint)
+      : 'Ed25519 signature verified locally, but the signer key could not be read. Verify the creator address through an independent channel.'
     : 'Unsigned creator target. Verify the address through an independent channel before sending.';
+  const keyWrap = $('checkout-sig-key-wrap');
+  if (signerKey) {
+    $<HTMLInputElement>('checkout-sig-key').value = signerKey;
+    keyWrap.classList.remove('hidden');
+  } else {
+    $<HTMLInputElement>('checkout-sig-key').value = '';
+    keyWrap.classList.add('hidden');
+  }
 
   $<HTMLSelectElement>('donate-asset').value = opts.assetId;
   populateNetworksForAsset(opts.assetId, $<HTMLSelectElement>('donate-network'));
@@ -1295,7 +1326,7 @@ function handleBuildPaymentRequest(): void {
       networkId,
       target: intent.creatorRecipient,
       amountAtomic: BigInt(intent.creatorAmountAtomic),
-      label: state.activeCheckoutTarget.name,
+      label: toSafeUriLabel(state.activeCheckoutTarget.name),
     });
     const maintReq = createMaintainerPaymentRequest(intent);
 
@@ -1489,20 +1520,28 @@ function applyImportedProfile(prof: CreatorProfile, verified: boolean): void {
   }
 }
 
-function showLinkLoaded(name: string, assetId: AssetId, networkId: string): void {
+function showLinkLoaded(name: string, assetId: AssetId, networkId: string, ignoredTag?: string): void {
   const banner = $('link-loaded');
   banner.replaceChildren();
+  banner.className = 'notice';
   const net = getNetwork(networkId);
   banner.appendChild(
     document.createTextNode(
-      `You opened a payment link for ${name}: ${getAsset(assetId)?.name ?? assetId} on ${net?.name ?? networkId}${net?.testnet ? ' (TESTNET, no real value)' : ''}. `
+      `You opened a payment link for ${name}: ${getAsset(assetId)?.name ?? assetId} on ${net?.name ?? networkId}${net?.testnet ? ' (TESTNET, no real value)' : ''}. ` +
+        (ignoredTag !== undefined
+          ? `The link also carried a destination tag (${ignoredTag.slice(0, 20)}), but ${getAsset(assetId)?.name ?? assetId} does not use tags, so it was ignored. Check the address with the creator if you expected a tag. `
+          : '')
     )
   );
   const a = document.createElement('a');
   a.href = '#donate';
   a.textContent = 'Go to checkout';
   banner.appendChild(a);
-  banner.classList.remove('hidden');
+}
+
+/** A payment link that cannot be used is reported visibly (and announced), never silently dropped. */
+function showLinkProblem(message: string): void {
+  setStatus($('link-loaded'), 'err', message);
 }
 
 /** Plain-language result of the payment URI inspector, including the "network was guessed" and parser warnings. */
@@ -1567,32 +1606,49 @@ function hydrateFromUrl(): void {
   const qAsset = params.get('asset') as AssetId | null;
   const qNetwork = params.get('network');
   const qTo = params.get('to');
-  const qTag = params.get('tag') || undefined;
+  const rawTag = params.get('tag') || undefined;
+  // Destination tags exist only on the XRP Ledger. For any other coin the tag is dropped, and the donor is told.
+  const qTag = qAsset === 'XRP' ? rawTag : undefined;
+  const ignoredTag = rawTag !== undefined && qAsset !== 'XRP' ? rawTag : undefined;
   const qAmount = params.get('amount');
   const qName = params.get('name');
 
-  if (qAsset && qNetwork && qTo) {
-    const check = validateDestination(qAsset, qNetwork, { address: qTo, destinationTag: qTag });
-    if (check.valid && check.normalizedAddress) {
-      $<HTMLSelectElement>('studio-asset').value = qAsset;
-      populateNetworksForAsset(qAsset, $<HTMLSelectElement>('studio-network'));
-      $<HTMLSelectElement>('studio-network').value = qNetwork;
-      $<HTMLInputElement>('studio-address').value = check.normalizedAddress;
-      if (qTag) $<HTMLInputElement>('studio-tag').value = qTag;
-      if (qName) $<HTMLInputElement>('studio-name').value = qName.slice(0, 80);
-      if (qAmount) $<HTMLInputElement>('donate-amount').value = qAmount;
-      updateStudioContractInfo();
-      validateStudioAddressLive();
-      loadCheckoutTarget({
-        name: (qName || 'Creator').slice(0, 80),
-        bio: 'Loaded from verified payment link parameters.',
-        assetId: qAsset,
-        networkId: qNetwork,
-        address: check.normalizedAddress,
-        destinationTag: check.embeddedDestinationTag !== undefined ? String(check.embeddedDestinationTag) : qTag,
-        signedVerified: false,
-      });
-      showLinkLoaded((qName || 'Creator').slice(0, 80), qAsset, qNetwork);
+  if (qAsset || qNetwork || qTo) {
+    if (!(qAsset && qNetwork && qTo)) {
+      showLinkProblem('The payment link is incomplete (it needs a coin, a network and an address), so nothing was loaded. Ask the creator for a fresh link.');
+    } else {
+      let check: ReturnType<typeof validateDestination>;
+      try {
+        check = validateDestination(qAsset, qNetwork, { address: qTo, destinationTag: qTag });
+      } catch {
+        check = { valid: false, error: `Unsupported coin or network (${String(qAsset).slice(0, 12)} on ${String(qNetwork).slice(0, 40)}).`, warnings: [] };
+      }
+      if (check.valid && check.normalizedAddress) {
+        $<HTMLSelectElement>('studio-asset').value = qAsset;
+        populateNetworksForAsset(qAsset, $<HTMLSelectElement>('studio-network'));
+        $<HTMLSelectElement>('studio-network').value = qNetwork;
+        $<HTMLInputElement>('studio-address').value = check.normalizedAddress;
+        $<HTMLInputElement>('studio-tag').value = qTag ?? '';
+        if (qName) $<HTMLInputElement>('studio-name').value = qName.slice(0, 80);
+        if (qAmount) $<HTMLInputElement>('donate-amount').value = qAmount;
+        updateStudioContractInfo();
+        if (qTag) $<HTMLInputElement>('studio-tag').value = qTag;
+        validateStudioAddressLive();
+        loadCheckoutTarget({
+          name: (qName || 'Creator').slice(0, 80),
+          bio: 'Loaded from verified payment link parameters.',
+          assetId: qAsset,
+          networkId: qNetwork,
+          address: check.normalizedAddress,
+          destinationTag: check.embeddedDestinationTag !== undefined ? String(check.embeddedDestinationTag) : qTag,
+          signedVerified: false,
+        });
+        showLinkLoaded((qName || 'Creator').slice(0, 80), qAsset, qNetwork, ignoredTag);
+      } else {
+        showLinkProblem(
+          `This payment link could not be used, so nothing was loaded: ${explainAddressProblem(qAsset, qNetwork, qTo, check.error)} Ask the creator for a fresh link.`
+        );
+      }
     }
   }
 
@@ -1722,9 +1778,10 @@ function vaultBlocked(status: HTMLElement, needs: { crypto?: boolean; idb?: bool
 
 function init(): void {
   watchStatusRegions();
-  // Reflect.get keeps the bundler from statically (and noisily) resolving an export that older registries lack.
-  const maxFn: unknown = Reflect.get(registryApi, 'getMaxAtomicAmount');
-  if (typeof maxFn === 'function') setMaxAtomicResolver(maxFn as (a: string, n: string) => bigint | undefined);
+  registerClipboard({
+    available: () => typeof navigator.clipboard?.writeText === 'function',
+    write: (text) => navigator.clipboard.writeText(text),
+  });
   const caps = detectCapabilities();
   const studioAsset = $<HTMLSelectElement>('studio-asset');
   const studioNetwork = $<HTMLSelectElement>('studio-network');
@@ -1743,8 +1800,8 @@ function init(): void {
   updateCheckoutSummary();
   applyEnvironmentNotices(caps);
   const originInput = $<HTMLInputElement>('studio-origin');
-  originInput.dataset.self = ownHostedBase();
-  originInput.value = originInput.dataset.self;
+  ownOriginBase = ownHostedBase();
+  originInput.value = ownOriginBase;
   originInput.addEventListener('input', updateOriginNote);
   updateOriginNote();
 
@@ -2341,6 +2398,12 @@ function init(): void {
     status.textContent = 'Reset to disabled default maintainer config (enabled: false, recipients: {}).';
   });
 
+  $('copy-sig-key-btn').addEventListener('click', async () => {
+    const field = $<HTMLInputElement>('checkout-sig-key');
+    if (!field.value) return;
+    await copyWithFeedback(field.value, field, $('checkout-sig-key-status'), 'Signer key copied. Compare it with the key the creator gives you.', 'signer key');
+  });
+
   $('uri-verify-btn').addEventListener('click', () => {
     const raw = $<HTMLInputElement>('uri-verify-input').value;
     const res = parsePaymentUri(raw);
@@ -2677,14 +2740,25 @@ function init(): void {
     const endpoint = $<HTMLInputElement>('priv-endpoint-input').value.trim();
     const assetId = studioAsset.value as AssetId;
     const networkId = studioNetwork.value;
+    const hostedOnTorOrI2p = isValidTorV3OnionHost(location.hostname) || isValidI2pHost(location.hostname);
     const evalRes = evaluatePrivacyProfile({
       profile,
       assetId,
       networkId,
-      hostedOnTorOrI2p: mode === 'tor-only' || mode === 'i2p-only',
+      // Derived from the page's real address. The Transport Policy menu only describes which RPC endpoints the lab
+      // would accept; it cannot make a clearnet page anonymous.
+      hostedOnTorOrI2p,
     });
     const endpointRes = validateTransportEndpoint(endpoint, mode);
-    $('privacy-output').textContent = JSON.stringify({ privacyProfile: evalRes, endpointPolicy: endpointRes }, null, 2);
+    $('privacy-output').textContent = JSON.stringify(
+      {
+        pageHost: { hostname: location.hostname, onionOrI2p: hostedOnTorOrI2p },
+        privacyProfile: evalRes,
+        endpointPolicy: endpointRes,
+      },
+      null,
+      2
+    );
   });
 
   $('gen-nostr-btn').addEventListener('click', () => {

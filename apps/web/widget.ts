@@ -1,12 +1,14 @@
 import { decodeProfileFromHash, verifySignedProfile, type CreatorProfile, type SignedCreatorProfile } from '../../packages/profile/index.ts';
-import { createPaymentRequest, validateDestination } from '../../packages/adapters/index.ts';
+import { createPaymentRequest, toSafeUriLabel, validateDestination } from '../../packages/adapters/index.ts';
 import { generateQrSvg } from '../../packages/embed/index.ts';
 import { ASSET_DUST_MIN_ATOMIC, getAsset, getNetwork, getSupportedPair } from '../../packages/registry/index.ts';
-import { parseDecimalToAtomic } from '../../packages/core/index.ts';
 import { explainAmountProblem, parseAmountAtomic } from './amounts.ts';
 import {
   applyNetworkBadge,
   copyWithFeedback,
+  keyFingerprint,
+  registerClipboard,
+  signatureAdvice,
   mountSafeSvg,
   networkBadge,
   renderReviewList,
@@ -47,6 +49,10 @@ function notifyParentHeight(): void {
 
 function initWidget(): void {
   watchStatusRegions();
+  registerClipboard({
+    available: () => typeof navigator.clipboard?.writeText === 'function',
+    write: (text) => navigator.clipboard.writeText(text),
+  });
   const nameEl = $('w-name');
   const bioEl = $('w-bio');
   const sigEl = $('w-sig');
@@ -76,6 +82,7 @@ function initWidget(): void {
 
   let profile: CreatorProfile;
   let signedVerified = false;
+  let signerKeyHex = '';
   try {
     const decoded = decodeProfileFromHash(rawHash);
     if (decoded.schema === 'ghostip.signed-profile.v1') {
@@ -83,6 +90,7 @@ function initWidget(): void {
       if (!check.valid) throw new Error(check.error ?? 'Signature invalid');
       profile = (decoded as SignedCreatorProfile).profile;
       signedVerified = true;
+      signerKeyHex = (decoded as SignedCreatorProfile).publicKeyHex;
     } else {
       profile = decoded as CreatorProfile;
     }
@@ -97,7 +105,21 @@ function initWidget(): void {
 
   nameEl.textContent = profile.name;
   bioEl.textContent = profile.bio;
-  sigEl.textContent = signedVerified ? 'ED25519 SIGNATURE VERIFIED' : 'UNSIGNED PUBLIC PROFILE';
+  if (signedVerified) {
+    const fp = keyFingerprint(signerKeyHex);
+    sigEl.textContent = `ED25519 SIGNATURE VERIFIED · KEY ${fp}`;
+    const note = $('w-sig-note');
+    note.textContent = signatureAdvice(fp);
+    note.classList.remove('hidden');
+    const keyField = $('w-sig-key') as HTMLInputElement;
+    keyField.value = signerKeyHex;
+    $('w-sig-key-wrap').classList.remove('hidden');
+    $('w-sig-copy').addEventListener('click', () => {
+      void copyWithFeedback(signerKeyHex, keyField, $('w-sig-key-status'), 'Signer key copied. Compare it with the key the creator gives you.', 'signer key');
+    });
+  } else {
+    sigEl.textContent = 'UNSIGNED PUBLIC PROFILE';
+  }
   if (profile.theme && Object.hasOwn(WIDGET_THEME_MAP, profile.theme)) {
     const mappedTheme = WIDGET_THEME_MAP[profile.theme];
     if (mappedTheme) {
@@ -144,7 +166,7 @@ function initWidget(): void {
         networkId: target.networkId,
         target: { address: currentAddress, destinationTag: target.destinationTag, memo: target.memo },
         amountAtomic: atomic,
-        label: profile.name,
+        label: toSafeUriLabel(profile.name),
       });
 
       amountInput.removeAttribute('aria-invalid');
@@ -265,7 +287,7 @@ function initWidget(): void {
     const dustFloor = ASSET_DUST_MIN_ATOMIC[target.assetId] ?? 0n;
     const validProfilePresets = (profile.presets ?? []).filter((p) => {
       try {
-        return parseDecimalToAtomic(p, pair.decimals) >= dustFloor;
+        return parseAmountAtomic(p, pair.decimals, target.assetId, target.networkId) >= dustFloor;
       } catch {
         return false;
       }

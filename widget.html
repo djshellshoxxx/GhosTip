@@ -20,6 +20,13 @@
       <h1 id="w-name" class="widget-title">Creator Support</h1>
       <p id="w-bio" class="muted small-text"></p>
       <div id="w-sig" class="pill widget-sig">VERIFYING PROFILE...</div>
+      <p id="w-sig-note" data-status class="muted small-text hidden"></p>
+      <div id="w-sig-key-wrap" class="hidden">
+        <label for="w-sig-key" class="small-text">Signer key (full Ed25519 public key)</label>
+        <input id="w-sig-key" class="mono-input" readonly spellcheck="false" autocomplete="off">
+        <button id="w-sig-copy" class="button small" type="button">Copy signer key</button>
+        <p id="w-sig-key-status" data-status class="muted small-text"></p>
+      </div>
 
       <label for="w-target-select">Coin and network</label>
       <select id="w-target-select" aria-describedby="w-net-line"></select>

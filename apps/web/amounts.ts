@@ -1,22 +1,9 @@
-import { getNetwork } from '../../packages/registry/index.ts';
+import { getMaxAtomicAmount, getNetwork } from '../../packages/registry/index.ts';
 import { formatAtomicToDecimal, parseDecimalToAtomic } from '../../packages/core/index.ts';
 
-type MaxAtomicResolver = (assetId: string, networkId: string) => bigint | undefined;
-let maxAtomicResolver: MaxAtomicResolver | undefined;
-
-/**
- * Optional per-chain maximum (W1's getMaxAtomicAmount). Registered by the app bundle, which feature-detects it so
- * this code also runs against an older registry; the small widget bundle skips it and relies on the adapter's own
- * "exceeds the maximum" error, which explainAmountProblem() turns into the same human message.
- */
-export function setMaxAtomicResolver(resolver: MaxAtomicResolver): void {
-  maxAtomicResolver = resolver;
-}
-
-/** Exact decimal -> atomic conversion bounded by the chain's own maximum when the core supports it. */
+/** Exact decimal -> atomic conversion bounded by the chain's own protocol maximum (BTC 21M, XRP 1e17 drops, ...). */
 export function parseAmountAtomic(raw: string, decimals: number, assetId: string, networkId: string): bigint {
-  const parse = parseDecimalToAtomic as (raw: string, decimals: number, maxAtomic?: bigint) => bigint;
-  return parse(raw, decimals, maxAtomicResolver?.(assetId, networkId));
+  return parseDecimalToAtomic(raw, decimals, getMaxAtomicAmount(assetId, networkId));
 }
 
 export function explainAmountProblem(
