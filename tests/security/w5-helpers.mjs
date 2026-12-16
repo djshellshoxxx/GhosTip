@@ -228,13 +228,6 @@ export const OPEN_DEFECTS = Object.freeze({
   'W5-01': { owner: 'W2', severity: 'Low', where: 'packages/embed sanitizeHostedOrigin / hostedCheckoutUrl' },
   'W5-02': { owner: 'W2', severity: 'Low', where: 'packages/embed generateAllEmbeds, escapeHtml' },
   'W5-03': { owner: 'W2', severity: 'Low', where: 'packages/embed hugoJekyllSnippet / wordpressBlock (SSTI / shortcode injection on the creator site)' },
-  'W5-04': { owner: 'W1', severity: 'Low', where: 'packages/registry validateAddressForPair memo handling, packages/profile sanitizePublicProfile (createDonationIntent scans memos but profile/embed paths do not)' },
-  'W5-04b': { owner: 'W1', severity: 'Low', where: 'packages/registry validateMaintainerConfig / core createDonationIntent clonedMaintainerRecipient' },
-  'W5-05': { owner: 'W1', severity: 'Low', where: 'packages/registry address-check validateAddressForPair (griefing / creator typo)' },
-  'W5-06': { owner: 'W1', severity: 'Low', where: 'packages/profile verifySignedProfile + rotation certs (use zip215:false or explicit small-order rejection)' },
-  'W5-06b': { owner: 'W1', severity: 'Low', where: 'packages/memberships verifySupporterCredential (verifier must already trust the weak key)' },
-  'W5-06c': { owner: 'W1', severity: 'Low', where: 'packages/campaigns tallySignedVotes (the weak key must already be on the eligibility list)' },
-  'W5-08': { owner: 'W1/W3', severity: 'Low', where: 'packages/ui/vault.ts DASHBOARD_KDF_ITERATIONS = 310_000, packages/receipts KDF_ITERATIONS (keep decrypt bounds [100k, 2M] for backward compatibility)' },
   'W5-10': { owner: 'W2', severity: 'Low', where: 'packages/privacy evaluatePrivacyProfile derives qualification from caller input instead of createFheCapabilityGate().qualified' },
 });
 

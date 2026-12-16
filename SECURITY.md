@@ -24,9 +24,9 @@ GitHub Pages does not allow custom HTTP response headers, so `<meta http-equiv="
 ## Trust Limits (read before relying on a "verified" badge)
 
 - **"ED25519 VERIFIED" proves integrity, not identity.** Anyone can generate a key and self-sign a profile that verifies. Compare the signer key (or, after key rotation, the pinned `genesisPublicKeyHex`) with one you obtained from the creator over an independent channel. Open item W5-12 in `docs/SECURITY_AUDIT_REPORT.md` tracks showing the signer fingerprint in the checkout and widget UI.
-- **Small-order Ed25519 keys** are currently accepted by profile, credential and ballot verifiers (W5-06). A verifier should only trust a key it already pinned.
+- **Small-order Ed25519 keys** (the weak keys for which a trivial signature verifies any message) are refused by the profile, credential, ballot and rotation-chain verifiers (W5-06, fixed in round 2). Verification still proves integrity only; pin the key you trust.
 - **Solana addresses have no checksum.** A mistyped character can still be a valid address; verify the whole address out of band.
-- **Memo fields are not secret-scanned** on the profile and embed paths (W5-04). Never put a seed phrase, private key or other secret in any field.
+- **Memo fields are scanned** for seed phrases, 64-hex secrets and BiDi/control characters on the profile, payment-request and embed paths (W5-04, fixed in round 2). A scanner cannot recognise every secret: never put a seed phrase, private key or other secret in any field.
 - **The `<meta>` CSP cannot set `frame-ancestors`, `Referrer-Policy` or `X-Content-Type-Options`.** Send them as real response headers when self-hosting. Trusted Types (`require-trusted-types-for 'script'`) is a recommended additional directive for hosts that can send headers.
 - **Supply chain:** `npm ci --ignore-scripts` is the supported install (only the dev-only `esbuild` has an install script and it is not needed to build). CI actions are first-party and pinned to commit SHAs.
 

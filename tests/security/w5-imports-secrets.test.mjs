@@ -36,7 +36,6 @@ import {
   rel,
   walk,
   ROOT,
-  expectOpenDefect,
 } from './w5-helpers.mjs';
 
 const before = prototypeSnapshot();
@@ -232,9 +231,8 @@ test('W5 SECRETS: private key material never appears in any signed/shared artifa
   }
 });
 
-expectOpenDefect(
-  'W5-04',
-  'receiving-target memo containing a seed phrase / private key must be refused by profile + embed generation (it is published in URLs, QR codes and signed profiles)',
+test(
+  'W5-04 receiving-target memo containing a seed phrase / private key must be refused by profile + embed generation (it is published in URLs, QR codes and signed profiles)',
   () => {
     const memos = [BIP39_SEED, 'xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi', 'ab'.repeat(32), 'Pay‮evil'];
     for (const memo of memos) {
@@ -247,9 +245,8 @@ expectOpenDefect(
   }
 );
 
-expectOpenDefect(
-  'W5-04b',
-  'owner maintainer config memo must reject BiDi/control characters like creator memos do',
+test(
+  'W5-04b owner maintainer config memo must reject BiDi/control characters like creator memos do',
   () => {
     const cfg = {
       schema: 'ghostip.maintainer.v1',
@@ -311,9 +308,8 @@ test('W5 STORAGE: the only persistence is the encrypted IndexedDB vault; its sto
   assert.ok(!/privateKey|creatorKeypair|secret/i.test(m[0]), 'vault payload must not contain private keys');
 });
 
-expectOpenDefect(
-  'W5-08',
-  'vault/receipt-bundle PBKDF2-SHA256 work factor should meet current OWASP guidance (>= 600,000 iterations)',
+test(
+  'W5-08 vault/receipt-bundle PBKDF2-SHA256 work factor should meet current OWASP guidance (>= 600,000 iterations)',
   async () => {
     const blob = await encryptDashboardState({ a: 1 }, 'correct horse battery staple');
     assert.ok(blob.iterations >= 600_000, `PBKDF2 iterations ${blob.iterations} < 600000`);
@@ -322,9 +318,8 @@ expectOpenDefect(
   }
 );
 
-expectOpenDefect(
-  'W5-05',
-  'allowlisted token contracts, EVM precompiles and well-known unspendable addresses must not be accepted as receiving addresses (irrecoverable fund loss)',
+test(
+  'W5-05 allowlisted token contracts, EVM precompiles and well-known unspendable addresses must not be accepted as receiving addresses (irrecoverable fund loss)',
   () => {
     const USDC = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48';
     const USDT = '0xdAC17F958D2ee523a2206206994597C13D831ec7';

@@ -19,7 +19,7 @@ import {
 } from '../../.build/esm/packages/profile/index.js';
 import { castSignedVote, tallySignedVotes } from '../../.build/esm/packages/campaigns/index.js';
 import { createMembershipTier, createRevocationEntry, issueSupporterCredential, verifySupporterCredential } from '../../.build/esm/packages/memberships/index.js';
-import { BTC_ADDR, BTC_NET, ETH_ADDR, ETH_NET, expectOpenDefect } from './w5-helpers.mjs';
+import { BTC_ADDR, BTC_NET, ETH_ADDR, ETH_NET } from './w5-helpers.mjs';
 
 const GROUP_ORDER_L = 0x1000000000000000000000000000000014def9dea2f79cd65812631a5cf5d3edn;
 
@@ -230,9 +230,8 @@ test('W5 SIG: signed profile embedded in #profile= fragment round-trips and any 
 
 const TRIVIAL_SIGNATURES = ['01' + '00'.repeat(63), '00'.repeat(64)];
 
-expectOpenDefect(
-  'W5-06',
-  'small-order (weak) Ed25519 public keys must be rejected: identity key + all-zero-S signature verifies ANY profile without a private key',
+test(
+  'W5-06 small-order (weak) Ed25519 public keys must be rejected: identity key + all-zero-S signature verifies ANY profile without a private key',
   () => {
     // Controls: the envelope shape below is accepted when genuine, and a trivial signature under an ORDINARY key is rejected,
     // so the weak-key loop can only be decided by the small-order-key check.
@@ -254,9 +253,8 @@ expectOpenDefect(
   }
 );
 
-expectOpenDefect(
-  'W5-06b',
-  'small-order issuer key must be refused for supporter credentials (a credential no private key ever signed must not verify)',
+test(
+  'W5-06b small-order issuer key must be refused for supporter credentials (a credential no private key ever signed must not verify)',
   () => {
     const weak = SMALL_ORDER_POINTS['order-1 identity'];
     const kp = generateCreatorKeypair();
@@ -274,9 +272,8 @@ expectOpenDefect(
   }
 );
 
-expectOpenDefect(
-  'W5-06c',
-  'small-order voter key must be refused in ballots (correct nullifier, eligible key, trivial signature: only the weak-key check can decide)',
+test(
+  'W5-06c small-order voter key must be refused in ballots (correct nullifier, eligible key, trivial signature: only the weak-key check can decide)',
   () => {
     const weak = SMALL_ORDER_POINTS['order-1 identity'];
     const voter = generateCreatorKeypair();
