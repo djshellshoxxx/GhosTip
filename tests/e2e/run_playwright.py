@@ -5,7 +5,7 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -14,7 +14,7 @@ DIST = ROOT / "dist"
 
 class SubpathHandler(http.server.SimpleHTTPRequestHandler):
     def translate_path(self, path: str) -> str:
-        clean = path.split("?", 1)[0].split("#", 1)[0]
+        clean = unquote(path.split("?", 1)[0].split("#", 1)[0])
         if clean.startswith("/GhosTip/"):
             rel = clean[len("/GhosTip/"):]
         elif clean == "/GhosTip":
@@ -23,7 +23,11 @@ class SubpathHandler(http.server.SimpleHTTPRequestHandler):
             rel = clean.lstrip("/")
         if rel == "" or rel.endswith("/"):
             rel = rel + "index.html"
-        return str((DIST / rel).resolve())
+        target = (DIST / rel).resolve()
+        # Never serve anything outside the build directory (for example /../../etc/passwd).
+        if target != DIST.resolve() and DIST.resolve() not in target.parents:
+            return str(DIST / "__outside_the_build_directory__")
+        return str(target)
 
     def log_message(self, format, *args):
         pass
