@@ -164,3 +164,17 @@ test('W5 CONFIG: package.json pins exact versions, has no lifecycle scripts, and
   assert.ok(!existsSync(join(ROOT, '.npmrc')), '.npmrc could redirect the registry or disable integrity checks');
   assert.ok(!existsSync(join(ROOT, '.yarnrc.yml')) && !existsSync(join(ROOT, 'yarn.lock')) && !existsSync(join(ROOT, 'pnpm-lock.yaml')), 'single lockfile source of truth');
 });
+
+test(
+  'W5-12 "ED25519 VERIFIED" in the checkout/widget UI must show WHICH key signed (fingerprint), otherwise an attacker self-signed profile looks identical to the creator\'s',
+  { todo: 'owner: W3 (apps/web/main.ts loadCheckoutTarget, apps/web/widget.ts) - Medium severity (verification without key pinning is not authentication; the embed standalone page already prints the key prefix)' },
+  () => {
+    for (const [file, anchor] of [['apps/web/main.ts', 'ED25519 VERIFIED'], ['apps/web/widget.ts', 'ED25519 SIGNATURE VERIFIED']]) {
+      const src = read(file);
+      const at = src.indexOf(anchor);
+      assert.ok(at !== -1, `${file} verified-state string moved; update this test`);
+      const window = src.slice(Math.max(0, at - 600), at + 900);
+      assert.match(window, /publicKey|fingerprint|signerKey|genesisPublicKey/i, `${file}: verified badge shows no signer key / fingerprint`);
+    }
+  }
+);
