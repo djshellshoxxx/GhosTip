@@ -32,7 +32,7 @@ const ADDR = {
   xmrMain: xmrAddr(18, 11, 12),
   xmrStage: xmrAddr(24, 11, 12),
   sol: base58.encode(ed25519.Point.BASE.multiply(7n).toBytes()),
-  xrp: 'rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh',
+  xrp: 'rLUEXYuLiQptky37CqLcm9USQpPiz5rkpD',
   trx: 'TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7',
 };
 
@@ -172,7 +172,7 @@ test('URI structure: authority slashes, fragments, whitespace, control/BiDi, per
     `bitcoin:${A}?amount=1#frag`,
     `bitcoin: ${A}`,
     `bitcoin:${A.slice(0, 10)} ${A.slice(10)}`,
-    `bitcoin:${A}?label=a‮b`,
+    `bitcoin:${A}?label=a\u202eb`,
     `bitcoin:${A}?label=a%E2%80%AEb`,
     `bitcoin:${A}?label=a%00b`,
     `bitcoin:${A}?label=%ED%A0%80`,
@@ -215,13 +215,13 @@ test('generator rejects control/BiDi/lone-surrogate label+message and truncates 
   const p2 = parsePaymentUri(long.uri);
   assert.equal(p2.valid, true, p2.error);
   assert.equal(Array.from(p2.label).length, 64);
-  for (const bad of ['x\u0000y', 'x‮y', 'x​y', 'x﻿y', 'x\ny', 'x\ud800y', 'x\udc00']) {
+  for (const bad of ['x\u0000y', 'x\u202ey', 'x\u200by', 'x\ufeffy', 'x\ny', 'x\ud800y', 'x\udc00']) {
     assert.throws(() => createPaymentRequest({ ...base, label: bad }), /label|control|BiDi|disallowed|surrogate/i, JSON.stringify(bad));
     assert.throws(() => createPaymentRequest({ ...base, message: bad }), /message|control|BiDi|disallowed|surrogate/i, JSON.stringify(bad));
   }
   // solana memo shares the same sanitizer
   const sol = { assetId: 'SOL', networkId: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', amountAtomic: 1_000_000_000n };
-  assert.throws(() => createPaymentRequest({ ...sol, target: { address: ADDR.sol, memo: 'bad‮' } }), /memo|control|BiDi|disallowed/i);
+  assert.throws(() => createPaymentRequest({ ...sol, target: { address: ADDR.sol, memo: 'bad\u202e' } }), /memo|control|BiDi|disallowed/i);
   const okMemo = createPaymentRequest({ ...sol, target: { address: ADDR.sol, memo: 'm'.repeat(119) + '\u{1F600}' } });
   assert.equal(parsePaymentUri(okMemo.uri).valid, true);
 });

@@ -10,7 +10,12 @@ import {
   bech32m,
   createBase58check,
 } from '@scure/base';
-import { getNetwork, getSupportedPair } from './networks.ts';
+import { SUPPORTED_PAIRS, getNetwork, getSupportedPair } from './networks.ts';
+import {
+  MAX_ADDRESS_INPUT_LENGTH,
+  MAX_MEMO_INPUT_LENGTH,
+  URI_TEXT_FORBIDDEN,
+} from './text-safety.ts';
 import type { ReceivingTarget, ValidationResult } from './types.ts';
 
 const b58check = createBase58check(sha256);
@@ -48,7 +53,11 @@ const SECRET_PATTERNS: ReadonlyArray<{ label: string; test: (s: string) => boole
   },
   {
     label: 'Ethereum V3 keystore JSON',
-    test: (s) => /"crypto"\s*:[\s\S]*"ciphertext"\s*:/i.test(s),
+    // Two linear scans instead of one `[\s\S]*` pattern, which is quadratic on repeated "crypto": prefixes.
+    test: (s) => {
+      const m = /"crypto"\s*:/i.exec(s);
+      return m !== null && /"ciphertext"\s*:/i.test(s.slice(m.index));
+    },
   },
   {
     label: 'Raw 32-byte hex private key',
@@ -56,12 +65,17 @@ const SECRET_PATTERNS: ReadonlyArray<{ label: string; test: (s: string) => boole
   },
   {
     label: 'PEM private key header',
-    test: (s) => /BEGIN\s+[A-Z0-9 ]*PRIVATE KEY/i.test(s),
+    // Bounded repetition: every start position costs O(1), so the scan is linear (the old `\s+[A-Z0-9 ]*` form was quadratic).
+    test: (s) => /BEGIN[ \t]{1,8}(?:[A-Z0-9]{1,16}[ \t]{1,8}){0,4}PRIVATE[ \t]{1,8}KEY/i.test(s),
   },
 ];
 
+/** Only the first SECRET_SCAN_LIMIT characters are inspected: no real key, seed or keystore header is longer than this. */
+const SECRET_SCAN_LIMIT = 4096;
+
 export function detectSecretInput(raw: string): { detected: boolean; reason?: string } {
-  const value = String(raw ?? '').trim();
+  const full = typeof raw === 'string' ? raw : String(raw ?? '');
+  const value = (full.length > SECRET_SCAN_LIMIT ? full.slice(0, SECRET_SCAN_LIMIT) : full).trim();
   if (!value) return { detected: false };
   for (const rule of SECRET_PATTERNS) {
     if (rule.test(value)) {
@@ -118,11 +132,12 @@ const FOREIGN_BECH32_HRPS: ReadonlyMap<string, string> = new Map([
   ['tltc', 'Litecoin testnet SegWit'],
   ['bnb', 'BNB Beacon Chain'],
   ['cosmos', 'Cosmos'],
-  ['bitcoincash', 'Bitcoin Cash CashAddr'],
 ]);
 
 function describeForeignBech32(addr: string): string | undefined {
   const lower = addr.toLowerCase();
+  // Bitcoin Cash CashAddr is written "bitcoincash:q..." (colon, not a Bech32 "1" separator).
+  if (/^(?:bitcoincash|bchtest|ecash):[qpzr][02-9ac-hj-np-z]{10,}$/.test(lower)) return 'Bitcoin Cash CashAddr';
   if (addr !== lower && addr !== addr.toUpperCase()) return undefined;
   const sep = lower.lastIndexOf('1');
   if (sep <= 0) return undefined;
@@ -131,8 +146,12 @@ function describeForeignBech32(addr: string): string | undefined {
   return FOREIGN_BECH32_HRPS.get(hrp);
 }
 
+const BITCOIN_EATER_ADDRESS = '1BitcoinEaterAddressDontSendf59kuE';
+const UNSPENDABLE_ZERO_HASH_ERROR =
+  'This is the unspendable null address (its key hash is all zeros); nobody can ever spend funds sent there.';
+
 export function validateBtcAddress(address: string, testnet: boolean): ValidationResult {
-  const addr = address.trim();
+  const addr = typeof address === 'string' ? address.trim() : '';
   const warnings: string[] = [];
 
   // Bech32 / Bech32m (SegWit v0 / Taproot v1)
@@ -175,6 +194,9 @@ export function validateBtcAddress(address: string, testnet: boolean): Validatio
       const program = bech32.fromWords(decoded.words.slice(1));
       if (program.length < 2 || program.length > 40) {
         return { valid: false, error: 'Invalid witness program length.', warnings };
+      }
+      if (program.every((b) => b === 0)) {
+        return { valid: false, error: UNSPENDABLE_ZERO_HASH_ERROR, warnings };
       }
       if (witnessVersion === 0 && program.length !== 20 && program.length !== 32) {
         return { valid: false, error: 'SegWit v0 witness program must be 20 or 32 bytes.', warnings };
@@ -219,6 +241,12 @@ export function validateBtcAddress(address: string, testnet: boolean): Validatio
         warnings,
       };
     }
+    if (addr === BITCOIN_EATER_ADDRESS) {
+      return { valid: false, error: 'This is the well-known Bitcoin Eater burn address; nobody holds its key and funds sent there are permanently lost.', warnings };
+    }
+    if (decoded.slice(1).every((b) => b === 0)) {
+      return { valid: false, error: UNSPENDABLE_ZERO_HASH_ERROR, warnings };
+    }
     return {
       valid: true,
       normalizedAddress: addr,
@@ -231,7 +259,7 @@ export function validateBtcAddress(address: string, testnet: boolean): Validatio
 }
 
 export function validateDogeAddress(address: string, testnet: boolean): ValidationResult {
-  const addr = address.trim();
+  const addr = typeof address === 'string' ? address.trim() : '';
   const warnings: string[] = [];
   const foreignBech32 = describeForeignBech32(addr);
   if (foreignBech32) {
@@ -255,6 +283,9 @@ export function validateDogeAddress(address: string, testnet: boolean): Validati
         warnings,
       };
     }
+    if (decoded.slice(1).every((b) => b === 0)) {
+      return { valid: false, error: UNSPENDABLE_ZERO_HASH_ERROR, warnings };
+    }
     return {
       valid: true,
       normalizedAddress: addr,
@@ -266,8 +297,10 @@ export function validateDogeAddress(address: string, testnet: boolean): Validati
   }
 }
 
+const EVM_PRECOMPILE_MAX = 0x11n;
+
 export function validateEvmAddress(address: string): ValidationResult {
-  const addr = address.trim();
+  const addr = typeof address === 'string' ? address.trim() : '';
   const warnings: string[] = [];
   if (!/^0x[0-9a-fA-F]{40}$/.test(addr)) {
     return { valid: false, error: 'EVM address must be 0x followed by 40 hexadecimal characters.', warnings };
@@ -275,6 +308,11 @@ export function validateEvmAddress(address: string): ValidationResult {
   const lower = addr.toLowerCase();
   if (lower === '0x0000000000000000000000000000000000000000' || lower === '0x000000000000000000000000000000000000dead') {
     return { valid: false, error: 'Burn or zero EVM address is prohibited as a receiving destination.', warnings };
+  }
+  // 0x01..0x11 are protocol precompiles (ecrecover ... BLS12-381, EIP-2537): no key controls them, funds sent there are lost.
+  const asNumber = BigInt(lower);
+  if (asNumber >= 1n && asNumber <= EVM_PRECOMPILE_MAX) {
+    return { valid: false, error: 'This is a reserved EVM precompile address (0x01 to 0x11); no one controls it and funds sent there are lost.', warnings };
   }
   const checksummed = toEip55Checksum(lower);
   const isAllLower = addr === lower;
@@ -298,7 +336,7 @@ export function validateEvmAddress(address: string): ValidationResult {
 }
 
 export function validateXmrAddress(address: string, testnet: boolean): ValidationResult {
-  const addr = address.trim();
+  const addr = typeof address === 'string' ? address.trim() : '';
   const warnings: string[] = [];
   if (addr.length !== 95 && addr.length !== 106) {
     return { valid: false, error: 'Monero address must be 95 characters (standard/subaddress) or 106 characters (integrated).', warnings };
@@ -388,7 +426,7 @@ export function validateXmrAddress(address: string, testnet: boolean): Validatio
 }
 
 export function validateSolAddress(address: string): ValidationResult {
-  const addr = address.trim();
+  const addr = typeof address === 'string' ? address.trim() : '';
   const warnings: string[] = [];
   if (addr.length < 32 || addr.length > 44) {
     return { valid: false, error: 'Solana address must be a 32-byte Base58 public key (32–44 characters).', warnings };
@@ -420,7 +458,11 @@ export function validateSolAddress(address: string): ValidationResult {
 }
 
 export function validateXrpDestinationTag(tagRaw: string | undefined): { valid: boolean; tag?: number; error?: string } {
-  if (tagRaw === undefined || tagRaw.trim() === '') return { valid: true };
+  if (tagRaw === undefined || tagRaw === null) return { valid: true };
+  if (typeof tagRaw !== 'string') {
+    return { valid: false, error: 'XRP destination tag must be a string of digits (0 to 4294967295).' };
+  }
+  if (tagRaw.trim() === '') return { valid: true };
   const s = tagRaw.trim();
   if (!/^(?:0|[1-9]\d{0,9})$/.test(s)) {
     return { valid: false, error: 'XRP destination tag must be an unsigned 32-bit integer (0 to 4294967295).' };
@@ -442,7 +484,10 @@ export function decodeXrpCanonicalAccount(
   addressType?: 'classic' | 'x-address';
   error?: string;
 } {
-  const addr = String(address ?? '').trim();
+  if (typeof address !== 'string') {
+    return { valid: false, error: 'XRP address must be a string.' };
+  }
+  const addr = address.trim();
   try {
     const raw = base58xrp.decode(addr);
     if (raw.length !== 25 && raw.length !== 35) {
@@ -520,9 +565,36 @@ export function decodeXrpCanonicalAccount(
   }
 }
 
+/**
+ * XRPL special accounts (https://xrpl.org/docs/concepts/accounts/addresses): blackholes derived from no key, and the
+ * genesis account whose secret is the public string "masterpassphrase". Decoded lazily to account-ID hex so an
+ * X-address wrapping one of them is refused too.
+ */
+const XRPL_SPECIAL_R_ADDRESSES: ReadonlyArray<[string, string]> = [
+  ['rrrrrrrrrrrrrrrrrrrrBZbvji', 'ACCOUNT_ONE blackhole'],
+  ['rrrrrrrrrrrrrrrrrNAMEtxvNvQ', 'name-reservation blackhole'],
+  ['rrrrrrrrrrrrrrrrrrrn5RM1rHd', 'NaN-address blackhole'],
+  ['rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh', 'genesis account (its secret is the publicly known "masterpassphrase")'],
+];
+let xrplSpecialCache: Map<string, string> | undefined;
+function xrplSpecialAccounts(): Map<string, string> {
+  if (!xrplSpecialCache) {
+    const m = new Map<string, string>();
+    for (const [rAddr, label] of XRPL_SPECIAL_R_ADDRESSES) {
+      const d = decodeXrpCanonicalAccount(rAddr, false);
+      if (d.valid && d.accountIdHex) m.set(d.accountIdHex, label);
+    }
+    xrplSpecialCache = m;
+  }
+  return xrplSpecialCache;
+}
+
 export function validateXrpAddress(target: ReceivingTarget, testnet: boolean): ValidationResult {
-  const addr = target.address.trim();
   const warnings: string[] = [];
+  if (!target || typeof target !== 'object' || typeof target.address !== 'string') {
+    return { valid: false, error: 'XRP address must be a string.', warnings };
+  }
+  const addr = target.address.trim();
   const tagCheck = validateXrpDestinationTag(target.destinationTag);
   if (!tagCheck.valid) {
     return { valid: false, error: tagCheck.error, warnings };
@@ -530,6 +602,14 @@ export function validateXrpAddress(target: ReceivingTarget, testnet: boolean): V
   const decoded = decodeXrpCanonicalAccount(addr, testnet);
   if (!decoded.valid) {
     return { valid: false, error: decoded.error, warnings };
+  }
+  const special = decoded.accountIdHex !== undefined ? xrplSpecialAccounts().get(decoded.accountIdHex) : undefined;
+  if (special) {
+    return {
+      valid: false,
+      error: `This is the XRP Ledger ${special}; funds sent there are lost or can be taken by anyone.`,
+      warnings,
+    };
   }
   const requireTag = target.requireDestinationTag === true;
   const noTagWarning =
@@ -585,7 +665,7 @@ export function validateXrpAddress(target: ReceivingTarget, testnet: boolean): V
 }
 
 export function validateTrxAddress(address: string): ValidationResult {
-  const addr = address.trim();
+  const addr = typeof address === 'string' ? address.trim() : '';
   const warnings: string[] = [];
   if (!addr.startsWith('T') || addr.length !== 34) {
     return { valid: false, error: 'TRON address must be a 34-character Base58Check string starting with T.', warnings };
@@ -673,15 +753,109 @@ export function validateWatchOnlyExtendedPubKey(raw: string, testnet: boolean): 
   }
 }
 
+/** Memo rule shared by every chain: strings only, bounded, no control/BiDi/invisible characters, no secrets. */
+export function checkMemoField(memo: unknown): string | undefined {
+  if (memo === undefined || memo === null) return undefined;
+  if (typeof memo !== 'string') return 'Memo must be a string.';
+  if (memo.length > MAX_MEMO_INPUT_LENGTH) {
+    return `Memo is too long (at most ${MAX_MEMO_INPUT_LENGTH} characters).`;
+  }
+  if (URI_TEXT_FORBIDDEN.test(memo)) {
+    return 'Memo contains disallowed control, BiDi, zero-width, or malformed Unicode characters.';
+  }
+  const secret = detectSecretInput(memo);
+  if (secret.detected) return `Memo rejected: ${secret.reason}`;
+  return undefined;
+}
+
+/**
+ * Destinations that are syntactically valid but cannot (or must not) receive donations: the allowlisted token
+ * contracts/mints themselves (tokens sent to a token contract are locked forever), Solana programs and the
+ * incinerator, TRON low-range precompile-style accounts. Kept out of validateEvmAddress/validateSolAddress because
+ * wallet hand-off legitimately validates a token contract as a transaction `to`.
+ */
+const SOLANA_RESERVED_ADDRESSES: ReadonlyMap<string, string> = new Map([
+  ['TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', 'the SPL Token program'],
+  ['TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb', 'the SPL Token-2022 program'],
+  ['ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL', 'the Associated Token Account program'],
+  ['1nc1nerator11111111111111111111111111111111', 'the Solana incinerator (burn) address'],
+]);
+
+function allowlistedContractNames(namespace: 'erc20' | 'spl' | 'trc20'): Map<string, string> {
+  const m = new Map<string, string>();
+  for (const p of SUPPORTED_PAIRS) {
+    if (p.namespace === namespace && p.contractOrMint) {
+      m.set(namespace === 'erc20' ? p.contractOrMint.toLowerCase() : p.contractOrMint, p.assetId);
+    }
+  }
+  return m;
+}
+const EVM_TOKEN_CONTRACTS = allowlistedContractNames('erc20');
+const SPL_MINTS = allowlistedContractNames('spl');
+const TRC20_CONTRACTS = allowlistedContractNames('trc20');
+
+function reservedDestinationError(family: string, rawAddr: string, result: ValidationResult): string | undefined {
+  const normalized = result.normalizedAddress ?? rawAddr;
+  switch (family) {
+    case 'evm': {
+      const token = EVM_TOKEN_CONTRACTS.get(normalized.toLowerCase());
+      if (token) {
+        return `This is the ${token} token contract itself; funds sent to a token contract are locked forever. Use your own wallet address.`;
+      }
+      return undefined;
+    }
+    case 'solana': {
+      const token = SPL_MINTS.get(normalized);
+      if (token) return `This is the ${token} token mint, not a wallet; funds sent to a mint are lost. Use your own wallet address.`;
+      const reserved = SOLANA_RESERVED_ADDRESSES.get(normalized);
+      if (reserved) return `This is ${reserved}, not a wallet; funds sent there are lost.`;
+      return undefined;
+    }
+    case 'tron': {
+      const token = TRC20_CONTRACTS.get(normalized);
+      if (token) {
+        return `This is the ${token} token contract itself; funds sent to a token contract are locked forever. Use your own wallet address.`;
+      }
+      try {
+        const raw = b58check.decode(normalized);
+        if (raw.slice(1, 20).every((b) => b === 0)) {
+          return 'This TRON address is in the reserved low range (precompile-style accounts); no one controls it and funds sent there are lost.';
+        }
+      } catch {
+        /* syntax already validated */
+      }
+      return undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
 export function validateAddressForPair(
   assetId: string,
   networkId: string,
   target: ReceivingTarget
 ): ValidationResult {
   const warnings: string[] = [];
-  const rawAddr = String(target?.address ?? '').trim();
+  if (target === null || typeof target !== 'object') {
+    return { valid: false, error: 'Public receiving address is required.', warnings };
+  }
+  if (target.address === undefined || target.address === null || target.address === '') {
+    return { valid: false, error: 'Public receiving address is required.', warnings };
+  }
+  if (typeof target.address !== 'string') {
+    return { valid: false, error: 'Receiving address must be a string.', warnings };
+  }
+  if (target.address.length > MAX_ADDRESS_INPUT_LENGTH) {
+    return { valid: false, error: `Address is too long (at most ${MAX_ADDRESS_INPUT_LENGTH} characters).`, warnings };
+  }
+  const rawAddr = target.address.trim();
   if (!rawAddr) {
     return { valid: false, error: 'Public receiving address is required.', warnings };
+  }
+  const memoError = checkMemoField(target.memo);
+  if (memoError) {
+    return { valid: false, error: memoError, warnings };
   }
   const secretCheck = detectSecretInput(rawAddr);
   if (secretCheck.detected) {
@@ -742,6 +916,12 @@ export function validateAddressForPair(
       break;
   }
 
+  if (result.valid) {
+    const reserved = reservedDestinationError(net.family, rawAddr, result);
+    if (reserved) {
+      return { valid: false, error: reserved, warnings: [] };
+    }
+  }
   if (result.valid && pair.issuerFreezeRisk) {
     result.warnings.push(`${pair.assetId} on ${net.name} is an issuer-controlled stablecoin subject to contract freeze/blacklist policy.`);
   }
