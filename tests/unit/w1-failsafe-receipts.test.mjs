@@ -27,7 +27,7 @@ const E1 = '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed';
 const E2 = '0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359';
 const USDC = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48';
 const USDT = '0xdAC17F958D2ee523a2206206994597C13D831ec7';
-const XRP_ACCT = 'rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh';
+const XRP_ACCT = 'rLUEXYuLiQptky37CqLcm9USQpPiz5rkpD';
 const XRP_MAINT = 'rLUEXYuLiQptky37CqLcm9USQpPiz5rkpD';
 const H = (c) => '0x' + c.repeat(64);
 
@@ -153,7 +153,7 @@ test('destination tags are XRP-only: a tag on any other chain is refused up fron
     ['BTC', 'bip122:000000000019d6689c085ae165831e93', 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4'],
     ['ETH', 'eip155:1', E1],
     ['USDC', 'eip155:1', E1],
-    ['SOL', 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'],
+    ['SOL', 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', 'vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36NKPTg'],
     ['TRX', 'tron:0x2b6653dc', 'TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7'],
   ];
   for (const [assetId, networkId, address] of nets) {
@@ -242,7 +242,7 @@ test('verifier: malformed numeric evidence never verifies (NaN, float, negative,
     const r = verifyChainEvidence(intent, goodEvidence({ confirmations }));
     assert.equal(r.verified, false, String(confirmations));
   }
-  for (const amountAtomic of ['0x17d7840', '2.5e7', '-25000000', '25000000.0', '025000000', '', ' ', 25000000, null, '١٢٣', '25_000_000']) {
+  for (const amountAtomic of ['0x17d7840', '2.5e7', '-25000000', '25000000.0', '025000000', '', ' ', 25000000, null, '\u0661\u0662\u0663', '25_000_000']) {
     const r = verifyChainEvidence(intent, goodEvidence({ amountAtomic }));
     assert.equal(r.verified, false, JSON.stringify(amountAtomic));
   }

@@ -98,7 +98,7 @@ test('PBT: maintainer contribution is strictly additive and never skims creator 
     schema: 'ghostip.maintainer.v1',
     enabled: true,
     ownerVerifiedAt: '2026-12-09T00:00:00Z',
-    recipients: { 'ETH@eip155:1': { address: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48' } },
+    recipients: { 'ETH@eip155:1': { address: '0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359' } },
   };
   fc.assert(
     fc.property(

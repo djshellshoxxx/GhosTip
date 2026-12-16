@@ -5,7 +5,7 @@ import { base64, hex, utf8 } from '@scure/base';
 import { getAsset, getSupportedPair } from '../registry/index.ts';
 import type { AssetId } from '../registry/index.ts';
 import { parseDecimalToAtomic } from '../core/index.ts';
-import { canonicalJson } from '../profile/index.ts';
+import { canonicalJson, isWeakEd25519PublicKey, verifyEd25519Strict } from '../profile/index.ts';
 
 export type MembershipPassType = 'prepaid' | 'gift' | 'lifetime';
 
@@ -221,8 +221,11 @@ export function verifySupporterCredential(
     return { valid: false, error: 'Credential issuer public key mismatch.' };
   }
   try {
+    if (isWeakEd25519PublicKey(hex.decode(cred.issuerPublicKeyHex))) {
+      return { valid: false, error: 'Weak (small-order or non-canonical) issuer public key refused.' };
+    }
     const { signatureHex, ...unsigned } = cred;
-    const ok = ed25519.verify(hex.decode(signatureHex), credSigningPayload(unsigned), hex.decode(cred.issuerPublicKeyHex));
+    const ok = verifyEd25519Strict(hex.decode(signatureHex), credSigningPayload(unsigned), hex.decode(cred.issuerPublicKeyHex));
     if (!ok) return { valid: false, error: 'Invalid Ed25519 credential signature.' };
   } catch {
     return { valid: false, error: 'Malformed credential cryptographic fields.' };
@@ -243,7 +246,7 @@ export function verifySupporterCredential(
     if (rev.issuerPublicKeyHex.toLowerCase() !== expectedIssuerPublicKeyHex.toLowerCase()) continue;
     try {
       const { signatureHex, ...unsignedRev } = rev;
-      const validRev = ed25519.verify(
+      const validRev = verifyEd25519Strict(
         hex.decode(signatureHex),
         revokeSigningPayload(unsignedRev),
         hex.decode(rev.issuerPublicKeyHex)

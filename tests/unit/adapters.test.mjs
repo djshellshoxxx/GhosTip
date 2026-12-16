@@ -412,7 +412,7 @@ test('createMaintainerPaymentRequest builds optional 0.0055 request only when ow
     enabled: true,
     fixedSupportUnits: '0.0055',
     ownerVerifiedAt: '2026-12-09T00:00:00Z',
-    recipients: { 'ETH@eip155:1': { address: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48' } },
+    recipients: { 'ETH@eip155:1': { address: '0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359' } },
   };
   const consented = createDonationIntent({
     assetId: 'ETH',
@@ -426,7 +426,7 @@ test('createMaintainerPaymentRequest builds optional 0.0055 request only when ow
   const mReq = createMaintainerPaymentRequest(consented);
   assert.ok(mReq);
   assert.equal(mReq.amountAtomic, '5500000000000000');
-  assert.equal(mReq.recipient, '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48');
+  assert.equal(mReq.recipient, '0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359');
 });
 
 test('parsePaymentUri validates all 5 URI schemes and rejects /approve, duplicate params, and unallowlisted tokens', () => {
