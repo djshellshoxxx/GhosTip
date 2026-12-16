@@ -137,13 +137,16 @@ export interface ParsedPaymentUri {
   memo?: string;
   /** Solana Pay `reference` keys (validated 32-byte base58), in URI order; absent when none were given. */
   references?: string[];
-  /** True when the URI itself did not select a network and GhosTip assumed one (EIP-681 without @chain_id). */
+  /** True when the URI itself did not select a network and GhosTip assumed one (EIP-681 without @chain_id; every Solana Pay URI). */
   networkAssumed?: boolean;
   warnings?: string[];
   error?: string;
 }
 
 const MAX_PAYMENT_URI_LENGTH = 4096;
+
+const SOLANA_PAY_ASSUMED_WARNING =
+  'Solana Pay URIs do not specify a cluster; Solana Mainnet is ASSUMED. Verify the network in your wallet.';
 
 /** URI amounts are machine-generated: unlike human input fields, surrounding whitespace is not tolerated. */
 function parseUriAmount(raw: string, decimals: number, maxAtomic: bigint | undefined): bigint {
@@ -404,6 +407,9 @@ export function parsePaymentUri(rawUri: string): ParsedPaymentUri {
         message: params.get('message'),
         memo: params.get('memo'),
         ...(references ? { references } : {}),
+        // Solana Pay carries no cluster: mainnet-beta is assumed, exactly like a chain-less EIP-681 link.
+        networkAssumed: true,
+        warnings: [SOLANA_PAY_ASSUMED_WARNING],
       };
     }
 
