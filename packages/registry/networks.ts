@@ -272,6 +272,37 @@ export const DEFAULT_MAINTAINER_CONFIG: Readonly<MaintainerConfig> = Object.free
   recipients: Object.freeze({}),
 });
 
+const MAX_UINT64 = (1n << 64n) - 1n;
+const MAX_INT64 = (1n << 63n) - 1n;
+const MAX_UINT256 = (1n << 256n) - 1n;
+
+/**
+ * Largest atomic amount a single transfer of this asset can carry on the given network.
+ * - UTXO BTC: consensus MAX_MONEY (21,000,000 BTC); DOGE: Dogecoin Core amount.h MAX_MONEY (10,000,000,000 DOGE)
+ * - EVM native and ERC-20: uint256; Solana lamports and SPL token amounts: u64; Monero piconero: u64
+ * - XRPL drops: 1e17 (100 billion XRP); TRON TRX sun: int64, TRC-20: uint256
+ * Returns undefined for pairs that are not allowlisted.
+ */
+export function getMaxAtomicAmount(assetId: string, networkId: string): bigint | undefined {
+  const pair = getSupportedPair(assetId, networkId);
+  const net = NETWORKS[networkId];
+  if (!pair || !net) return undefined;
+  switch (net.family) {
+    case 'utxo':
+      return pair.assetId === 'DOGE' ? 10_000_000_000n * 100_000_000n : 21_000_000n * 100_000_000n;
+    case 'evm':
+      return MAX_UINT256;
+    case 'xmr':
+      return MAX_UINT64;
+    case 'solana':
+      return MAX_UINT64;
+    case 'xrpl':
+      return 10n ** 17n;
+    case 'tron':
+      return pair.namespace === 'trc20' ? MAX_UINT256 : MAX_INT64;
+  }
+}
+
 export function getAsset(assetId: string): AssetDef | undefined {
   return (ASSETS as Record<string, AssetDef>)[assetId];
 }
