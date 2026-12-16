@@ -70,14 +70,14 @@ both started 2026-12-11T06:02:29Z. Durations are `completed_at - started_at`, wh
 | 3 | `npm ci --ignore-scripts` | both | only dev-only `esbuild` has an install script; the build was verified to work without it (see `docs/DEPENDENCY_AUDIT.md`) | 0 to 1 s; removes install-time code execution |
 | 4 | `timeout-minutes` on every job (10, 10, 20) | both | a hung runner can no longer burn the 6 h default | cost cap |
 | 5 | Pinned runner `ubuntu-24.04` (was `ubuntu-latest` in pages.yml) | pages | `latest` moves under us; browser job already pinned | none |
-| 6 | Workflow-level `concurrency`: `cancel-in-progress` only for `pull_request` | both | superseded PR pushes stop wasting a 2 min browser run. Main and manual runs are never cancelled. The old browser workflow cancelled runs on main too, which could leave a commit on main without a finished qualification | saves runner minutes on PR force-pushes |
+| 6 | Workflow-level `concurrency`: `cancel-in-progress` only for `pull_request` | both | superseded PR pushes stop wasting a 2 min browser run. An **in-progress** run on main or from a manual dispatch is never cancelled. GitHub keeps at most one **pending** run per group, so under a burst of pushes to main an older *pending* run can be replaced by a newer pending run: an intermediate commit may get no run of its own, the newest always does. The old browser workflow also cancelled in-progress runs on main, which could abort a qualification half way | saves runner minutes on PR force-pushes |
 | 7 | Deploy job keeps its own `pages` group with `cancel-in-progress: false` | pages | an in-flight Pages deployment must never be cancelled | none |
 | 8 | Deploy and Pages-artifact upload require `github.ref == 'refs/heads/main'` | pages | previously a `workflow_dispatch` from any branch deployed that branch to Pages | hardening |
 | 9 | Reproducibility check now rebuilds from a clean tree (`rm -rf dist .build`) | pages | the old check rebuilt over the first output, so a stale file (see W5-07) was invisible to it | 0 s |
 | 10 | Cache `~/.cache/ms-playwright` and `~/.cache/pip`, key = `hashFiles('tests/e2e/requirements-ci.txt')` (`actions/cache` v4.3.0) | browser | removes the browser download from the 59 s step on a cache hit. `playwright install --with-deps` still runs (apt packages, revision check) and `pip --require-hashes` still verifies every wheel | **estimate** 15 to 30 s on a hit, unmeasured; 0 on a miss |
 | 11 | Markdown-only PRs skip the browser steps through an in-job scope step (not `paths-ignore`) | browser | saves about 2 min on docs PRs | about 2 min on docs-only PRs |
 | 12 | `workflow_dispatch` added to the browser workflow | browser | parity with pages | none |
-| 13 | New tests: `tests/security/w5-ci-workflow-policy.test.mjs` (10 static policy tests) | tests | CI cannot be run here, so the policy is pinned in `npm test` | none |
+| 13 | New tests: `tests/security/w5-ci-workflow-policy.test.mjs` (15 rules, 43 mutants that must each trip their rule, 1 coverage check, 1 executed scope-script test) | tests | CI cannot be run here, so the policy is pinned in `npm test` | none |
 
 ### 2.1 Why not `paths-ignore`
 
@@ -85,8 +85,11 @@ A workflow skipped by `paths-ignore` reports no status. If `verify` or the brows
 then waits forever. Both workflows therefore have **no workflow-level path filter**: the job always starts and always
 reports. The browser job decides inside a step. It calls `GET /repos/{repo}/pulls/{n}/files` with the job token
 (the preinstalled first-party `gh` CLI, `pull-requests: read`) and skips the browser steps only if the list is
-non-empty and every path (including `previous_filename`) matches `^(docs/.+\.md|[A-Za-z0-9_.-]+\.md)$`. Any API error,
-empty list, rename out of a code file or any other path fails safe to the full run. The skipped job prints a
+non-empty and every path (including `previous_filename`) matches `^(docs/.+\.md|[A-Za-z0-9_.-]+\.md)$`. It also reads
+`.changed_files` from `GET /repos/{repo}/pulls/{n}` and runs the full job when that is not a number, is 0 or >= 3000 (the
+files API lists at most 3000), or differs from the number of files actually listed (a truncated or partial list). Any API
+error, empty list, rename out of a code file or any other path also fails safe to the full run. The real script is executed
+in `tests/security/w5-ci-workflow-policy.test.mjs` against a `gh` shim for 15 scenarios. The skipped job prints a
 `::notice` and a step summary line, so it is visible, not silent. Push to `main` and manual runs always run all steps.
 The fast gate `verify` is never skipped (it also checks that docs copied into `dist/` still build, hash and pass the
 docs-reading tests).
@@ -134,14 +137,19 @@ can read. A PR therefore cannot poison the browser cache that `main` restores.
 - `needs:` graph read and checked: `pages.yml` has `verify` (no needs) and `deploy` (`needs: verify`, off PRs, `main` only);
   `browser-qualification.yml` has one job, no needs. No dangling references.
 - Every `uses:` matches `actions/<name>@<40 hex> # vX.Y.Z`.
-- `tests/security/w5-ci-workflow-policy.test.mjs` (10 tests, all pass) enforces: first-party and SHA-pinned actions,
-  `persist-credentials: false` and `fetch-depth: 1`, no `pull_request_target`/`workflow_run`/`repository_dispatch`, top-level
-  `contents: read`, write permissions only in `deploy`, no `${{ }}` inside `run:` (script injection), timeouts and pinned
-  runner images on all jobs, `npm ci --ignore-scripts`, deploy never cancelled, deploy only from `main`, the fast gate
-  keeps every gate and the clean-tree double build, the browser workflow keeps Chromium, Firefox, WebKit and both e2e
-  entrypoints, no workflow-level path filters, and the Markdown-only classifier fails safe on 10 sample lists.
-  A mutation run (unpinned action, `persist-credentials: true`, `cancel-in-progress: true` on deploy) failed 3 of the
-  10 tests as intended and the files were restored.
+- `tests/security/w5-ci-workflow-policy.test.mjs` (60 tests, all pass) holds 15 named rules and proves each with at least one
+  mutant (a mutated copy of the real workflow text must make that rule report; 43 mutants: unpinned or third-party action,
+  `persist-credentials: true`, full-depth checkout, `pull_request_target`/`workflow_run`, top-level permission other than
+  exactly `contents: read`, a `write` scope in any job but `deploy` (including `deploy` gaining an extra scope), `${{ }}` in
+  `run:`, missing timeout, floating runner, `npm ci` with scripts, unconditional or main-cancelling `cancel-in-progress`,
+  deploy cancellable, deploy or the Pages upload step running off `main` or on a PR, deploy not needing `verify`, a dropped
+  fast-gate step or reproducibility diff, dropped WebKit or mobile-standalone run, `pull_request` or `push` losing
+  `branches: [main]`, workflow-level `paths-ignore`, a foreign skip condition on a browser step, `GH_TOKEN`/`github.token`/
+  `secrets.` outside the scope step or anywhere in `pages.yml`, and a weakened scope classifier: no `changed_files`, no 3000
+  cap, no count comparison, or a regex that also skips TypeScript or any `docs/` file). A coverage test fails if a rule has no mutant.
+- The scope step's real shell script is extracted from the workflow and executed against a `gh` shim for 15 scenarios
+  (Markdown-only, code file, rename from code, truncated list, extra files, exactly 3000 and 4500 files, 0 files,
+  non-numeric count, either endpoint failing, escaped control characters in a name, push, dispatch).
 
 ## 5. What the lead must verify on a real run
 
@@ -152,7 +160,7 @@ can read. A PR therefore cannot poison the browser cache that `main` restores.
 3. Open a PR that changes only `docs/*.md`: `verify` runs fully, the browser job is green in a few seconds with the
    "skipped" notice. Then a PR touching any non-Markdown file runs all browser steps. Confirm the `gh api` call succeeds
    with `pull-requests: read` (if it errors the job simply runs everything).
-4. Push two commits quickly to one PR: the older run is cancelled. Push two commits quickly to `main`: **neither** is cancelled.
+4. Push two commits quickly to one PR: the older run is cancelled. Push three commits quickly to `main`: the first (in progress) is never cancelled, the second (pending) may be replaced by the third; the newest commit is always verified and deployed.
 5. Push to `main`: `deploy` runs once, environment `github-pages`, URL output present. A `workflow_dispatch` from a non-main
    branch runs `verify` only.
 6. `npm ci --ignore-scripts` succeeds and `npm run build` works (tested locally; esbuild falls back to its JS launcher shim).

@@ -17,9 +17,10 @@ on:
 permissions:
   contents: read
 
-# Superseded PR runs are cancelled. Pushes to main and manual runs are NEVER cancelled mid-flight
-# (a cancelled run on main could abort a Pages deployment); a newer queued run simply replaces an older
-# *pending* one. The deploy job additionally owns the non-cancelling `pages` group below.
+# Superseded pull_request runs are cancelled. An IN-PROGRESS run on main or from a manual dispatch is NEVER cancelled
+# (that could abort a Pages deployment). GitHub keeps at most one PENDING run per concurrency group, so a pending run on main
+# can still be replaced by a newer pending run: an intermediate commit may then be neither verified nor deployed by its own
+# run, while the newest commit always is. The deploy job additionally owns the non-cancelling `pages` group below.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

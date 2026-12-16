@@ -21,8 +21,10 @@ on:
 permissions:
   contents: read
 
-# Cancel superseded PR runs only. A run on main (or a manual run) is never cancelled, so every commit that
-# lands on main gets a complete qualification.
+# Only superseded pull_request runs are cancelled while running. A run that is IN PROGRESS on main (or a manual run) is never
+# cancelled. GitHub keeps at most one PENDING run per concurrency group, so when pushes to main arrive faster than runs
+# finish, an older pending run can be replaced by a newer pending run: an intermediate commit may then get no run of its
+# own, but the newest commit on main always gets a complete qualification.
 concurrency:
   group: browser-qualification-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -51,10 +53,18 @@ jobs:
           set -euo pipefail
           code=true
           if [ "$EVENT_NAME" = "pull_request" ]; then
-            # Fail safe: any API error, empty list or non-Markdown path keeps code=true (full run).
-            if files="$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)')" && [ -n "$files" ]; then
-              if ! printf '%s\n' "$files" | grep -qvE '^(docs/.+\.md|[A-Za-z0-9_.-]+\.md)$'; then
-                code=false
+            # Fail safe: every doubt keeps code=true (full run): API error, non-numeric or >= 3000 changed_files (the files API
+            # lists at most 3000), listed count different from changed_files, empty list, or any path that is not Markdown.
+            # One TSV line per file (filename, previous_filename); control characters are escaped by @tsv, so they cannot split a line.
+            if changed="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.changed_files')" \
+              && lines="$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" --jq '.[] | [.filename, (.previous_filename // "")] | @tsv')" \
+              && [[ "$changed" =~ ^[0-9]+$ ]] && [ "$changed" -gt 0 ] && [ "$changed" -lt 3000 ]; then
+              listed="$(printf '%s\n' "$lines" | grep -c . || true)"
+              if [ "$listed" = "$changed" ]; then
+                names="$(printf '%s\n' "$lines" | tr '\t' '\n' | grep -v '^$' || true)"
+                if [ -n "$names" ] && ! printf '%s\n' "$names" | grep -qvE '^(docs/.+\.md|[A-Za-z0-9_.-]+\.md)$'; then
+                  code=false
+                fi
               fi
             fi
           fi
