@@ -4,6 +4,7 @@
   "description": "Copy-paste embed generator (HTML, iframe, button, markdown, poster, signed SVG badge), offline QR SVG encoding, HTML/Markdown escaping, WCAG contrast helper and hosted-origin sanitizer.",
   "entry": "index.ts",
   "exports": [
+    "NO_URI_NOTE",
     "QR_ADDRESS_ONLY_CAPTION",
     "QR_QUIET_ZONE_MODULES",
     "escapeHtml",
@@ -13,13 +14,15 @@
     "generateQrSvg",
     "generateSignedBadgeSvg",
     "pickContrastInk",
+    "planQr",
     "sanitizeHexColor",
     "sanitizeHostedOrigin",
     "selectQrPayload"
   ],
   "typeExports": [
     "EmbedGeneratorInput",
-    "GeneratedEmbeds"
+    "GeneratedEmbeds",
+    "QrPlan"
   ],
   "dependsOn": [
     "adapters",
@@ -56,12 +59,14 @@
   "determinism": [],
   "status": "experimental",
   "tests": [
+    "tests/privacy/docs-csp.test.mjs",
     "tests/privacy/generated-embeds.test.mjs",
     "tests/privacy/markdown-render.test.mjs",
     "tests/unit/profile-embed.test.mjs",
     "tests/unit/qr-roundtrip.test.mjs",
     "tests/unit/w2-embed-hardening.test.mjs",
-    "tests/unit/w2-qr-decode.test.mjs"
+    "tests/unit/w2-qr-decode.test.mjs",
+    "tests/unit/w2-qr-plan.test.mjs"
   ],
   "vectors": []
 }

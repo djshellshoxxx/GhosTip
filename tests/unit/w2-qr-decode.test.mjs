@@ -79,12 +79,14 @@ test('selectQrPayload: URI only when it is safe to hand to a wallet, otherwise t
   assert.deepEqual(selectQrPayload({ uri: '', copyFallbackRequired: false, recipient: 'r' }), { payload: 'r', addressOnly: true });
 });
 
+// A destination tag or a test network removes the QR altogether (planQr); the round trips below cover every case that still has one.
+const XRP_NO_TAG = { assetId: 'XRP', networkId: 'xrpl:mainnet', target: { address: XRP.target.address } };
+
 const CASES = [
   { label: 'BTC', ...BTC, uri: true },
   { label: 'ETH', ...ETH, uri: true },
   { label: 'SOL mainnet', ...SOL, uri: true },
-  { label: 'SOL devnet', ...SOL_DEVNET, uri: false },
-  { label: 'XRP', ...XRP, uri: false },
+  { label: 'XRP (no tag)', ...XRP_NO_TAG, uri: false },
   { label: 'USDT on TRON', ...TRX, uri: false },
 ];
 
@@ -123,7 +125,7 @@ for (const c of CASES) {
 }
 
 test('includeQr:false removes the QR and its caption from the card; the standalone page and poster always keep both', () => {
-  const e = generateAllEmbeds({ ...XRP, creatorName: 'Alice', includeQr: false });
+  const e = generateAllEmbeds({ ...XRP_NO_TAG, creatorName: 'Alice', includeQr: false });
   assert.equal(extractQrSvgs(e.styledHtmlCard).length, 0);
   assert.ok(!e.styledHtmlCard.includes('Address only:'));
   assert.equal(extractQrSvgs(e.standaloneHtmlFile).length, 1);
@@ -131,11 +133,23 @@ test('includeQr:false removes the QR and its caption from the card; the standalo
   assert.ok(e.printableQrPosterHtml.includes('Address only:'));
 });
 
-test('Solana devnet no longer emits a solana: URI QR that a mainnet wallet could read as a mainnet payment', () => {
+test('Solana devnet emits no QR at all (neither a solana: URI that a mainnet wallet could read as a mainnet payment nor a bare address)', () => {
   const e = generateAllEmbeds({ ...SOL_DEVNET, creatorName: 'Alice' });
-  const d = decodeQrSvg(e.qrSvg);
-  assert.equal(d.text, SOL_DEVNET.target.address);
-  assert.doesNotMatch(d.text, /^solana:/);
+  assert.equal(e.qrSvg, '');
   assert.equal(e.qrAddressOnly, true);
-  assert.doesNotMatch(e.styledHtmlCard, /href="solana:/, 'no wallet link either');
+  assert.equal(e.qrPlan.kind, 'none');
+  for (const f of ['styledHtmlCard', 'wordpressBlock', 'hugoJekyllSnippet', 'standaloneHtmlFile', 'printableQrPosterHtml']) {
+    assert.equal(extractQrSvgs(e[f]).length, 0, `${f}: no QR`);
+    assert.doesNotMatch(e[f], /solana:/, `${f}: no solana: URI anywhere`);
+    assert.ok(e[f].includes('No QR code for Solana Devnet.'), `${f}: says why`);
+  }
+});
+
+test('XRP with a destination tag emits no QR in any format (an address-only QR would silently drop the tag)', () => {
+  const e = generateAllEmbeds({ ...XRP, creatorName: 'Alice' });
+  assert.equal(e.qrSvg, '');
+  for (const f of ['styledHtmlCard', 'wordpressBlock', 'hugoJekyllSnippet', 'standaloneHtmlFile', 'printableQrPosterHtml']) {
+    assert.equal(extractQrSvgs(e[f]).length, 0, `${f}: no QR`);
+    assert.ok(e[f].includes('12345'), `${f}: the tag is still printed`);
+  }
 });
