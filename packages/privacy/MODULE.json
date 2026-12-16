@@ -4,20 +4,31 @@
   "description": "Privacy profile evaluation (fail-closed), transport endpoint policy for Tor v3 / I2P / localhost / clearnet, onion/I2P/IPFS CID validation, public URL sanitizer, BIP-340 Nostr profile/announcement events, GhostPay boundary stub and PIR interface descriptor.",
   "entry": "index.ts",
   "exports": [
+    "WebCryptoUnavailableError",
     "createGhostPayAdapterV1",
     "createSignedNostrAnnouncementEvent",
     "createSignedNostrProfileEvent",
     "deriveTorV3OnionFromPubkey",
+    "describeDegradation",
     "describePirDiscoveryInterface",
     "evaluatePrivacyProfile",
+    "explainVaultError",
+    "isQualifiedFheGate",
+    "isTrailingDotOverlayHost",
     "isValidI2pHost",
     "isValidTorV3OnionHost",
+    "probeCapabilities",
+    "requireSubtleCrypto",
     "sanitizeSafePublicUrl",
     "validateIpfsCid",
     "validateTransportEndpoint",
     "verifyNostrEvent"
   ],
   "typeExports": [
+    "CapabilityDegradation",
+    "CapabilityEnvironment",
+    "CapabilityReport",
+    "DegradedFeature",
     "EndpointValidationResult",
     "GhostPayAdapterV1",
     "NostrEvent",
@@ -25,6 +36,7 @@
     "PrivacyEvaluationInput",
     "PrivacyEvaluationResult",
     "PrivacyProfileLevel",
+    "StorageStatus",
     "TransportPolicyMode"
   ],
   "dependsOn": [
@@ -48,10 +60,12 @@
     }
   ],
   "errors": [
-    "evaluatePrivacyProfile and validateTransportEndpoint do not throw: they return {allowed:false, reason} for unknown networks, public-ledger assets under the anonymous profile, missing Tor/I2P transport, offline-only policy, invalid onion/I2P hosts, embedded credentials, unsupported schemes and policy-violating clearnet endpoints.",
-    "sanitizeSafePublicUrl throws for empty/oversized URLs, control or BiDi characters, dangerous or unsupported schemes, embedded credentials and invalid onion/I2P hosts.",
+    "evaluatePrivacyProfile and validateTransportEndpoint do not throw: they return {allowed:false, reason} for unknown networks, public-ledger assets under the anonymous profile, missing Tor/I2P transport, offline-only policy, unknown or misspelled transport policies (fail closed), invalid onion/I2P hosts, trailing-dot overlay hosts, embedded credentials, unsupported schemes and policy-violating clearnet endpoints.",
+    "evaluatePrivacyProfile ignores a caller-supplied qualifiedFheRuntime unless it is a frozen data-property FHE gate with qualified === true.",
+    "sanitizeSafePublicUrl throws for empty, oversized or over-length (>200 after normalisation, never truncated) URLs, control or BiDi characters, dangerous or unsupported schemes, embedded credentials, trailing-dot overlay hosts and invalid onion/I2P hosts.",
+    "probeCapabilities, describeDegradation and explainVaultError are total (never throw); requireSubtleCrypto throws exactly WebCryptoUnavailableError.",
     "deriveTorV3OnionFromPubkey throws for keys that are not 32-byte valid Ed25519 subgroup points.",
-    "createSignedNostr*Event throws for invalid private keys or empty announcement content.",
+    "createSignedNostr*Event throws for invalid private keys, empty announcement content or an invalid public URL.",
     "validateIpfsCid returns {valid:false, error} for malformed CIDs."
   ],
   "runtimeRequirements": [
@@ -66,7 +80,10 @@
   "status": "experimental",
   "tests": [
     "tests/unit/privacy-zk.test.mjs",
-    "tests/unit/receipts.test.mjs"
+    "tests/unit/receipts.test.mjs",
+    "tests/unit/w2-capabilities.test.mjs",
+    "tests/unit/w2-privacy-hardening.test.mjs",
+    "tests/unit/w2-transport-origin.test.mjs"
   ],
   "vectors": []
 }
