@@ -846,6 +846,51 @@ test('real repository: module graph is clean (no errors) on every run, and the b
   assert.ok(best < 4000, `best of three checks took ${best.toFixed(0)} ms (${timings.map((t) => t.toFixed(0)).join(', ')})`);
 });
 
+/** First ```mermaid fenced block of a Markdown document, as trimmed lines (null when there is none). */
+function mermaidBlockOf(markdown) {
+  const m = /```mermaid\r?\n([\s\S]*?)\r?\n```/.exec(markdown);
+  return m ? m[1].split(/\r?\n/).map((l) => l.trimEnd()) : null;
+}
+
+function diagramDiff(docLines, generatedLines) {
+  const out = [];
+  const n = Math.max(docLines.length, generatedLines.length);
+  for (let i = 0; i < n; i++) {
+    if (docLines[i] !== generatedLines[i]) out.push(`line ${i + 1}: doc ${JSON.stringify(docLines[i])} vs generator ${JSON.stringify(generatedLines[i])}`);
+  }
+  return out;
+}
+
+test('(SEAM-6) the drift detector reports a changed edge, a missing edge, an extra line and a missing block', () => {
+  const doc = '# t\n\n```mermaid\nflowchart LR\n  a["a"]\n  a --> b\n```\n';
+  const gen = ['flowchart LR', '  a["a"]', '  a --> b'];
+  assert.deepEqual(diagramDiff(mermaidBlockOf(doc), gen), []);
+  assert.equal(diagramDiff(mermaidBlockOf(doc.replace('a --> b', 'a -.->|types| b')), gen).length, 1, 'solid vs dotted edge is drift');
+  assert.equal(diagramDiff(mermaidBlockOf(doc.replace('  a --> b\n', '')), gen).length, 1, 'a dropped edge is drift');
+  assert.equal(diagramDiff(mermaidBlockOf(doc.replace('  a --> b', '  a --> b\n  b --> a')), gen).length, 1, 'an extra edge is drift');
+  assert.equal(mermaidBlockOf('no diagram here'), null);
+});
+
+test('(SEAM-6) docs/MODULES.md embeds exactly the diagram that `check-modules --mermaid` prints, and its edge count is current', async () => {
+  const md = readFileSync(join(REPO_ROOT, 'docs/MODULES.md'), 'utf8');
+  const docBlock = mermaidBlockOf(md);
+  assert.ok(docBlock, 'docs/MODULES.md must contain a ```mermaid block');
+  const generated = execFileSync(process.execPath, [join(REPO_ROOT, 'tools/check-modules.mjs'), '--mermaid'], { encoding: 'utf8' })
+    .split('\n')
+    .map((l) => l.trimEnd())
+    .filter((l, i, a) => !(i === a.length - 1 && l === ''));
+  const drift = diagramDiff(docBlock, generated);
+  assert.deepEqual(drift, [], `docs/MODULES.md section 3 is out of date; regenerate it with: node tools/check-modules.mjs --mermaid\n${drift.join('\n')}`);
+  const res = await checkModules({ root: REPO_ROOT });
+  const edges = Object.values(res.graph.modules).reduce((a, m) => a + m.dependsOn.length, 0);
+  const claim = /\((\d+) internal edges/.exec(md);
+  assert.ok(claim, 'docs/MODULES.md must state the internal edge count next to the diagram');
+  assert.equal(Number(claim[1]), edges, 'the edge count quoted in docs/MODULES.md is stale');
+  const dotted = docBlock.filter((l) => l.includes('-.->')).length;
+  const typeOnly = Object.values(res.graph.modules).reduce((a, m) => a + m.typeOnlyDependsOn.length, 0);
+  assert.equal(dotted, typeOnly, 'dotted (type-only) edges in the doc must match the graph');
+});
+
 test('real repository: every package directory has a manifest and the foundation modules are leaves/near-leaves', async () => {
   const res = await checkModules({ root: REPO_ROOT });
   const mods = res.graph.modules;
