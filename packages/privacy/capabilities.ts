@@ -64,8 +64,8 @@ export class WebCryptoUnavailableError extends Error {
 
 const WEBCRYPTO_MESSAGE =
   'Encryption (AES-256-GCM / PBKDF2) needs the browser WebCrypto API, which browsers only expose in a secure context. ' +
-  'This page is not one (for example a plain http:// I2P eepsite or LAN address). Open it over https://, localhost, ' +
-  'or a .onion address in Tor Browser, or generate the encrypted backup on a secure origin. Signing, QR codes and ' +
+  'This page is not one (for example a plain http:// I2P eepsite or LAN address). Open it over https:// or localhost ' +
+  '(Tor Browser may also treat a .onion address as secure), or generate the encrypted backup on a secure origin. Signing, QR codes and ' +
   'plain (unencrypted) public exports still work here.';
 
 function safeGet(obj: unknown, key: string): { ok: true; value: unknown } | { ok: false } {
