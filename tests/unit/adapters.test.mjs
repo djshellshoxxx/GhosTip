@@ -53,7 +53,8 @@ function makeValidXrpClassic(hash20) {
 
 function makeValidXrpXAddress(hash20, tag = null, testnet = false) {
   const payload = new Uint8Array(31);
-  payload[0] = 0x05;
+  // XLS-5d prefixes: mainnet 0x05 0x44 ("X..."), testnet 0x04 0x93 ("T...")
+  payload[0] = testnet ? 0x04 : 0x05;
   payload[1] = testnet ? 0x93 : 0x44;
   payload.set(hash20, 2);
   if (tag !== null) {

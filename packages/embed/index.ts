@@ -4,14 +4,14 @@ import { renderSVG } from 'uqr';
 import { getAsset, getNetwork, getSupportedPair } from '../registry/index.ts';
 import type { AssetId, ReceivingTarget } from '../registry/index.ts';
 import { parseDecimalToAtomic } from '../core/index.ts';
-import { createPaymentRequest, encodeRfc3986, validateDestination } from '../adapters/index.ts';
+import { createPaymentRequest, encodeRfc3986, toSafeUriLabel, validateDestination } from '../adapters/index.ts';
 import {
   encodeProfileToHash,
   verifySignedProfile,
   type CreatorTarget,
   type SignedCreatorProfile,
 } from '../profile/index.ts';
-import { isValidI2pHost, isValidTorV3OnionHost } from '../privacy/index.ts';
+import { isTrailingDotOverlayHost, isValidI2pHost, isValidTorV3OnionHost } from '../privacy/index.ts';
 
 export interface EmbedGeneratorInput {
   creatorName: string;
@@ -52,6 +52,16 @@ export interface GeneratedEmbeds {
 }
 
 const DEFAULT_HOSTED_ORIGIN = 'https://djshellshoxxx.github.io/GhosTip';
+
+// Every fetch directive that falls back to default-src is also spelled out so that a reader (and the W2 tests)
+// can see them. worker-src would otherwise fall back through child-src -> script-src, which is NOT 'none'
+// on documents that allow a hashed inline script. frame-ancestors / sandbox / report-uri are intentionally
+// absent: browsers ignore them in <meta> CSP (CSP3 section 3.3); hosts must send them as HTTP headers.
+const CSP_DENY_FETCH =
+  "default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; child-src 'none'; frame-src 'none'; " +
+  "worker-src 'none'; manifest-src 'none'; media-src 'none'; font-src 'none'; connect-src 'none'";
+const REFERRER_META = '<meta name="referrer" content="no-referrer">';
+const LINK_PRIVACY_ATTRS = 'rel="noopener noreferrer" referrerpolicy="no-referrer"';
 
 export function escapeHtml(raw: string): string {
   return String(raw ?? '').replace(/[&<>"']/g, (ch) => {
@@ -105,6 +115,16 @@ export function pickContrastInk(hexColor: string): '#071b16' | '#ffffff' {
   return contrastDark >= contrastWhite ? '#071b16' : '#ffffff';
 }
 
+/**
+ * URL-parser output still allows `!'()*[]` raw in a path. Inside the Markdown snippet `(...)` / `![..](..)` would
+ * let a crafted origin path end the link early and append an image (tracking-pixel) destination, so percent-encode them.
+ */
+function safeOriginPath(pathname: string): string {
+  return pathname
+    .replace(/\/+$/, '')
+    .replace(/[!'()*[\]]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'));
+}
+
 export function sanitizeHostedOrigin(raw: string | undefined): string {
   const s = String(raw ?? DEFAULT_HOSTED_ORIGIN).trim().replace(/\/+$/, '');
   if (!s) return DEFAULT_HOSTED_ORIGIN;
@@ -121,12 +141,15 @@ export function sanitizeHostedOrigin(raw: string | undefined): string {
   const proto = parsed.protocol.toLowerCase();
   const host = parsed.hostname.toLowerCase();
   const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+  if (isTrailingDotOverlayHost(host)) {
+    throw new Error('Trailing-dot .onion./.i2p. hostnames are not permitted in hostedOrigin; remove the trailing dot.');
+  }
   if (host.endsWith('.onion')) {
     if (!isValidTorV3OnionHost(host)) {
       throw new Error('Invalid Tor v3 .onion hostname in hostedOrigin.');
     }
     if (proto === 'http:' || proto === 'https:') {
-      return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+      return parsed.origin + safeOriginPath(parsed.pathname);
     }
   }
   if (host.endsWith('.i2p')) {
@@ -134,11 +157,11 @@ export function sanitizeHostedOrigin(raw: string | undefined): string {
       throw new Error('Invalid I2P .i2p hostname in hostedOrigin.');
     }
     if (proto === 'http:' || proto === 'https:') {
-      return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+      return parsed.origin + safeOriginPath(parsed.pathname);
     }
   }
   if (proto === 'https:' || (proto === 'http:' && isLocal)) {
-    return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+    return parsed.origin + safeOriginPath(parsed.pathname);
   }
   throw new Error(
     `Unsafe hostedOrigin protocol "${proto}". Only https://, localhost, valid Tor v3 .onion, or .i2p origins are permitted.`
@@ -162,7 +185,7 @@ export function generateSignedBadgeSvg(input: {
   verifiedSigned: boolean;
   accentColor?: string;
 }): string {
-  const name = escapeHtml(String(input.creatorName ?? 'Creator').trim().slice(0, 36));
+  const name = escapeHtml(Array.from(String(input.creatorName ?? 'Creator').trim()).slice(0, 36).join(''));
   const asset = escapeHtml(input.assetId);
   const network = escapeHtml(String(input.networkName ?? '').trim().slice(0, 28));
   const accent = sanitizeHexColor(input.accentColor, '#88ebbf');
@@ -183,7 +206,7 @@ export function generateSignedBadgeSvg(input: {
 }
 
 export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
-  const creatorName = String(input.creatorName ?? '').trim().slice(0, 80);
+  const creatorName = Array.from(String(input.creatorName ?? '').trim()).slice(0, 80).join('');
   if (!creatorName) throw new Error('Creator display name is required.');
   const bio = String(input.bio ?? '').trim().slice(0, 280);
 
@@ -213,7 +236,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
       memo: input.target.memo,
     },
     amountAtomic,
-    label: creatorName,
+    label: toSafeUriLabel(creatorName),
   });
 
   const hostedOrigin = sanitizeHostedOrigin(input.hostedOrigin);
@@ -252,7 +275,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
   // Mode 1: Universally compatible plain HTML button (zero JavaScript on host)
   const buttonHref = paymentReq.uri && !paymentReq.copyFallbackRequired ? paymentReq.uri : hostedCheckoutUrl;
   const plainHtmlButton =
-    `<a href="${escapeHtml(buttonHref)}" rel="noopener noreferrer" ` +
+    `<a href="${escapeHtml(buttonHref)}" ${LINK_PRIVACY_ATTRS} ` +
     `style="display:inline-block;padding:11px 18px;border-radius:9px;background:${accentColor};color:${buttonInk};font:700 15px/1.2 system-ui,-apple-system,sans-serif;text-decoration:none;border:1px solid #1d4037">` +
     `${buttonLabel}</a>`;
 
@@ -268,7 +291,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
     ? `<div style="margin:12px 0">${qrSvg}</div>`
     : '';
   const walletLinkBlock = paymentReq.uri && !paymentReq.copyFallbackRequired
-    ? `<p style="margin:12px 0 8px"><a href="${escapeHtml(paymentReq.uri)}" rel="noopener noreferrer" style="display:inline-block;padding:9px 14px;border-radius:8px;background:${accentColor};color:${buttonInk};font-weight:700;text-decoration:none">Open in ${safeAsset} Wallet</a></p>`
+    ? `<p style="margin:12px 0 8px"><a href="${escapeHtml(paymentReq.uri)}" ${LINK_PRIVACY_ATTRS} style="display:inline-block;padding:9px 14px;border-radius:8px;background:${accentColor};color:${buttonInk};font-weight:700;text-decoration:none">Open in ${safeAsset} Wallet</a></p>`
     : '';
 
   const styledHtmlCard =
@@ -408,9 +431,9 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
     `if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(a).then(function(){s.textContent='Address copied. Verify every character in your wallet.';},selFail);}` +
     `else{selFail();}});`;
   const scriptHashB64 = base64.encode(sha256(utf8.decode(inlineScript)));
+  // img-src data: is retained only so the `<link rel="icon" href="data:,">` favicon suppressor is not CSP-blocked.
   const standaloneCsp =
-    `default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; ` +
-    `style-src 'unsafe-inline'; img-src data:; connect-src 'none'; script-src 'sha256-${scriptHashB64}'`;
+    `${CSP_DENY_FETCH}; style-src 'unsafe-inline'; img-src data:; script-src 'sha256-${scriptHashB64}'`;
 
   const allTargets = input.signedProfile
     ? input.signedProfile.profile.targets
@@ -452,7 +475,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
           memo: t.memo,
         },
         amountAtomic: parseDecimalToAtomic(tDefaultDec, tPair.decimals),
-        label: creatorName,
+        label: toSafeUriLabel(creatorName),
       });
       const contractLine = tPair.contractOrMint
         ? `<p class="muted" style="margin:4px 0">Verified ${escapeHtml(tPair.namespace.toUpperCase())} contract: <code>${escapeHtml(tPair.contractOrMint)}</code></p>`
@@ -461,7 +484,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
         ? `<p class="muted" style="margin:4px 0"><strong>Required Destination Tag:</strong> <code>${escapeHtml(tTag)}</code></p>`
         : '';
       const uriLine = tReq.uri && !tReq.copyFallbackRequired
-        ? `<p style="margin:6px 0 0"><a href="${escapeHtml(tReq.uri)}" rel="noopener noreferrer" style="color:${fg};font-size:12px;font-weight:700;text-decoration:underline">Open in ${escapeHtml(t.assetId)} Wallet</a></p>`
+        ? `<p style="margin:6px 0 0"><a href="${escapeHtml(tReq.uri)}" ${LINK_PRIVACY_ATTRS} style="color:${fg};font-size:12px;font-weight:700;text-decoration:underline">Open in ${escapeHtml(t.assetId)} Wallet</a></p>`
         : '';
       extraBlocks.push(
         `<div style="margin-top:10px;padding-top:10px;border-top:1px solid ${border}">` +
@@ -483,6 +506,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+${REFERRER_META}
 <meta http-equiv="Content-Security-Policy" content="${standaloneCsp}">
 <link rel="icon" href="data:,">
 <title>Support ${safeName} (${safeAsset}) — GhosTip Standalone</title>
@@ -511,7 +535,7 @@ h1{font-size:22px;margin:0 0 6px}
   <p class="muted">Public receiving address:</p>
   <div id="addr" class="box">${safeAddr}</div>
   <button id="copy-btn" class="btn" type="button">Copy public address</button>
-  ${paymentReq.uri && !paymentReq.copyFallbackRequired ? `<a class="btn sec" href="${escapeHtml(paymentReq.uri)}" rel="noopener noreferrer">Open in ${safeAsset} Wallet</a>` : ''}
+  ${paymentReq.uri && !paymentReq.copyFallbackRequired ? `<a class="btn sec" href="${escapeHtml(paymentReq.uri)}" ${LINK_PRIVACY_ATTRS}>Open in ${safeAsset} Wallet</a>` : ''}
   <p id="copy-status" role="status" class="muted" aria-live="polite"></p>
   <noscript><p class="warn">JavaScript is disabled (e.g., Tor Browser Safest mode). Select and copy the address above or scan the QR code; all payment details remain usable without JavaScript.</p></noscript>
   ${extraTargetsHtml}
@@ -527,7 +551,8 @@ h1{font-size:22px;margin:0 0 6px}
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'">
+${REFERRER_META}
+<meta http-equiv="Content-Security-Policy" content="${CSP_DENY_FETCH}; style-src 'unsafe-inline'; img-src data:">
 <link rel="icon" href="data:,">
 <title>Printable Crypto Support Poster — ${safeName}</title>
 <style>

@@ -1,6 +1,7 @@
 import { SUPPORTED_PAIRS, validateAddressForPair, validateSolAddress } from '../../registry/index.ts';
 import type { AssetId, ReceivingTarget, ValidationResult } from '../../registry/index.ts';
 import {
+  cleanUriText,
   encodeQueryParams,
   requireValidPairAndTarget,
   type ChainAdapter,
@@ -99,16 +100,24 @@ export const solanaAdapter: ChainAdapter = {
   createPaymentRequest(params: CreateRequestParams): PaymentRequest {
     const { pair, net, validation, recipient, amountDecimal } = requireValidPairAndTarget(params);
     const isSpl = pair.namespace === 'spl';
+    const memo = cleanUriText(params.target.memo, 120, 'memo');
     const query = encodeQueryParams([
       ['amount', amountDecimal],
       ['spl-token', isSpl ? pair.contractOrMint : undefined],
-      ['label', params.label?.trim().slice(0, 64)],
-      ['message', params.message?.trim().slice(0, 120)],
-      ['memo', params.target.memo?.trim().slice(0, 120)],
+      ['label', cleanUriText(params.label, 64, 'label')],
+      ['message', cleanUriText(params.message, 120, 'message')],
+      ['memo', memo],
     ]);
-    const uri = `solana:${recipient}${query}`;
+    // Solana Pay transfer-request URIs have no cluster field: wallets resolve them on their own (normally mainnet-beta)
+    // cluster, so a devnet request must never be rendered as a URI that would be paid on mainnet.
+    const uri = net.testnet ? undefined : `solana:${recipient}${query}`;
 
     const warnings = [...validation.warnings];
+    if (net.testnet) {
+      warnings.push(
+        'Solana devnet: Solana Pay URIs cannot encode the cluster, so no solana: URI or QR is generated (a wallet would pay on mainnet-beta). Use the direct wallet action or copy-and-verify on devnet.'
+      );
+    }
     if (isSpl) {
       warnings.push(
         `SPL token mint ${pair.contractOrMint}: if the creator does not yet have an Associated Token Account (ATA), the sender wallet may require a small SOL rent-exemption deposit (~0.00204 SOL).`
@@ -126,9 +135,9 @@ export const solanaAdapter: ChainAdapter = {
       amountAtomic: params.amountAtomic.toString(),
       amountDecimal,
       contractOrMint: pair.contractOrMint,
-      memo: params.target.memo?.trim() || undefined,
+      memo: memo || undefined,
       uri,
-      copyFallbackRequired: false,
+      copyFallbackRequired: net.testnet,
       walletAction: {
         kind: 'solana-wallet-standard',
         recipient,

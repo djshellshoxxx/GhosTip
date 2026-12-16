@@ -52,6 +52,11 @@ export interface ReceivingTarget {
   address: string;
   destinationTag?: string;
   memo?: string;
+  /**
+   * XRPL only. Set when the recipient is an exchange/custodial deposit account that requires a
+   * destination tag; validation then fails closed if no tag (explicit or X-address-embedded) is present.
+   */
+  requireDestinationTag?: boolean;
 }
 
 export interface ValidationResult {

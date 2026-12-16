@@ -1,0 +1,69 @@
+{
+  "name": "adapters",
+  "version": "0.1.0",
+  "description": "Chain-family wallet adapters: destination validation, payment request and URI generation (BIP-21, EIP-681, Solana Pay, monero:), strict payment-URI parser, wallet capability detection and approval-free EIP-1193 / Solana / TronLink hand-off executors.",
+  "entry": "index.ts",
+  "exports": [
+    "createMaintainerPaymentRequest",
+    "createPaymentRequest",
+    "detectWalletCapabilities",
+    "encodeErc20TransferCalldata",
+    "encodeQueryParams",
+    "encodeRfc3986",
+    "evmAdapter",
+    "executeEip1193Payment",
+    "executeSolanaWalletPayment",
+    "executeTronLinkPayment",
+    "getAdapter",
+    "parsePaymentUri",
+    "requireValidPairAndTarget",
+    "solanaAdapter",
+    "tronAdapter",
+    "utxoAdapter",
+    "validateDestination",
+    "xmrAdapter",
+    "xrplAdapter"
+  ],
+  "typeExports": [
+    "ChainAdapter",
+    "CopyVerifyAction",
+    "CreateRequestParams",
+    "Eip1193Provider",
+    "EvmWalletTxAction",
+    "ParsedPaymentUri",
+    "PaymentRequest",
+    "SolanaWalletAction",
+    "SolanaWalletProvider",
+    "TronLinkProvider",
+    "TronWalletAction",
+    "UriWalletAction",
+    "WalletAction",
+    "WalletCapabilities"
+  ],
+  "dependsOn": [
+    "core",
+    "registry"
+  ],
+  "externalDeps": [],
+  "errors": [
+    "createPaymentRequest throws for non-allowlisted asset/network pairs, non-positive amounts, invalid destination addresses, UTXO amounts below the dust threshold and EVM networks without a numeric chainId.",
+    "parsePaymentUri never throws: it returns {valid:false, error} for empty input, control/BiDi characters, unsupported schemes, authority slashes, duplicate/empty/unsupported query parameters, BIP-70 r= and req-* parameters, EIP-681 functions other than transfer, data= calldata, unsupported chain ids, non-allowlisted ERC-20 contracts or SPL mints, malformed amounts and uint256 overflow.",
+    "executeEip1193Payment/executeSolanaWalletPayment/executeTronLinkPayment throw for missing providers, chain/cluster mismatch, non-allowlisted contracts or mints, approval/permit selectors, invalid recipients or amounts and malformed wallet responses.",
+    "getAdapter throws for unknown networks or assets with no registered adapter family.",
+    "encodeErc20TransferCalldata throws for invalid recipients and amounts outside 1..uint256 max."
+  ],
+  "runtimeRequirements": [
+    "ECMAScript 2022 runtime (native BigInt, Uint8Array)",
+    "Optional injected wallet providers (EIP-1193 ethereum, Solana wallet, TronLink): read from globalThis or the supplied globalObj/provider parameter only when wallet functions are called"
+  ],
+  "determinism": [],
+  "status": "experimental",
+  "tests": [
+    "tests/unit/adapters.test.mjs",
+    "tests/unit/qr-roundtrip.test.mjs",
+    "tests/contract/payment-uri.test.mjs"
+  ],
+  "vectors": [
+    "fixtures/vectors/payment-uri.json"
+  ]
+}

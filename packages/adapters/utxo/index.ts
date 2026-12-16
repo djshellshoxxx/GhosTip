@@ -1,6 +1,7 @@
 import { ASSET_DUST_MIN_ATOMIC, validateAddressForPair } from '../../registry/index.ts';
 import type { AssetId, ReceivingTarget, ValidationResult } from '../../registry/index.ts';
 import {
+  cleanUriText,
   encodeQueryParams,
   requireValidPairAndTarget,
   type ChainAdapter,
@@ -29,8 +30,8 @@ export const utxoAdapter: ChainAdapter = {
     const scheme = isDoge ? 'dogecoin' : 'bitcoin';
     const query = encodeQueryParams([
       ['amount', amountDecimal],
-      ['label', params.label?.trim().slice(0, 64)],
-      ['message', params.message?.trim().slice(0, 120)],
+      ['label', cleanUriText(params.label, 64, 'label')],
+      ['message', cleanUriText(params.message, 120, 'message')],
     ]);
     const uri = `${scheme}:${recipient}${query}`;
 
