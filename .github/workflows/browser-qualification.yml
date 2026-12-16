@@ -1,20 +1,21 @@
 name: GhosTip browser qualification
 
 # Slow gate: Chromium, Firefox and WebKit run the local mock-wallet journeys, the offline standalone download at 320 px,
-# the UI flow checks (creator and donor journeys, errors, insecure context, QR geometry, W5-11/W5-12) and the computed-style
-# accessibility audit (4 themes x 3 widths x index and widget). It runs in parallel with `verify` in pages.yml (no `needs:`
+# the UI flow checks (creator and donor journeys, errors, insecure context, QR geometry, W5-11/W5-12), the UI regression
+# checks for the round-3 review findings (run_ui_regressions.py) and the computed-style accessibility audit (4 themes x 3 widths
+# x index and widget). It runs in parallel with `verify` in pages.yml (no `needs:`
 # edge, so wall time is the maximum of the two, not the sum).
 #
 # Job layout (measured and estimated in docs/CI_PERFORMANCE.md, section 2.4):
 #   scope     classifies the change once (the only job that holds a token, read-only);
 #   journeys  run_playwright.py + run_mobile_standalone.py (these two scripts hard-code all three engines, so they cannot be
 #             split by browser) with all three browsers installed. On a pull_request this same job ALSO runs the Chromium legs of
-#             run_ui_flows.py, run_a11y_audit.py and the privacy browser tests, so the pull request gate is ONE runner: in two
+#             run_ui_flows.py, run_a11y_audit.py, run_ui_regressions.py and the privacy browser tests, so the pull request gate is ONE runner: in two
 #             measured runs the separate per-engine jobs waited 2 to 5 minutes for runners and the gate took 7.8 and 8.4 minutes
 #             instead of about 2;
-#   flows     matrix chromium | firefox | webkit: run_ui_flows.py + run_a11y_audit.py for ONE engine, installing only that engine
+#   flows     matrix chromium | firefox | webkit: run_ui_flows.py + run_a11y_audit.py + run_ui_regressions.py for ONE engine, installing only that engine
 #             (the chromium leg also runs the privacy browser tests). Runs on push to main and workflow_dispatch only, so Firefox
-#             and WebKit UI-flow and accessibility regressions are caught after merge, not on the pull request (the journeys
+#             and WebKit UI-flow, UI-regression and accessibility findings are caught after merge, not on the pull request (the journeys
 #             job still runs all three engines on every pull request);
 #   browsers  the aggregate. Its name, "Chromium, Firefox and WebKit (local fixtures)", is the required status check and must
 #             never change. It always runs (`if: always()`) and decides from the event: on a pull_request it needs
@@ -162,6 +163,18 @@ jobs:
           log="$RUNNER_TEMP/a11y-audit-$BROWSER.log"
           "$RUNNER_TEMP/ghostip-browser-venv/bin/python" tests/e2e/run_a11y_audit.py 2>&1 | tee "$log"
           grep -qxF "A11Y AUDIT PASSED (browsers run: $BROWSER)" "$log"
+      - name: Verify UI regressions (Chromium, pull request gate)
+        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && github.event_name == 'pull_request' }}
+        timeout-minutes: 6
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          BROWSER: chromium
+          GHOSTIP_FLOW_BROWSERS: chromium
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/ui-regressions-$BROWSER.log"
+          "$RUNNER_TEMP/ghostip-browser-venv/bin/python" tests/e2e/run_ui_regressions.py 2>&1 | tee "$log"
+          grep -qxF "UI REGRESSIONS PASSED (browsers run: $BROWSER)" "$log"
       - name: Verify privacy browser tests (Chromium, loopback only, pull request gate)
         if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && github.event_name == 'pull_request' }}
         timeout-minutes: 8
@@ -213,8 +226,8 @@ jobs:
           python3.12 -m venv "$RUNNER_TEMP/ghostip-browser-venv"
           "$RUNNER_TEMP/ghostip-browser-venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r tests/e2e/requirements-ci.txt
           "$RUNNER_TEMP/ghostip-browser-venv/bin/python" -m playwright install --with-deps "$BROWSER"
-      # run_ui_flows.py and run_a11y_audit.py print "SKIP [engine]" and still exit 0 when an engine cannot launch; the exact
-      # "PASSED (browsers run: <engine>)" line proves the engine really ran.
+      # run_ui_flows.py, run_a11y_audit.py and run_ui_regressions.py print "SKIP [engine]" when an engine cannot launch (the first two
+      # still exit 0); the exact "PASSED (browsers run: <engine>)" line proves the engine really ran.
       - name: Verify UI flows
         if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' }}
         timeout-minutes: 8
@@ -239,6 +252,18 @@ jobs:
           log="$RUNNER_TEMP/a11y-audit-$BROWSER.log"
           "$RUNNER_TEMP/ghostip-browser-venv/bin/python" tests/e2e/run_a11y_audit.py 2>&1 | tee "$log"
           grep -qxF "A11Y AUDIT PASSED (browsers run: $BROWSER)" "$log"
+      - name: Verify UI regressions
+        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' }}
+        timeout-minutes: 6
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          BROWSER: ${{ matrix.browser }}
+          GHOSTIP_FLOW_BROWSERS: ${{ matrix.browser }}
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/ui-regressions-$BROWSER.log"
+          "$RUNNER_TEMP/ghostip-browser-venv/bin/python" tests/e2e/run_ui_regressions.py 2>&1 | tee "$log"
+          grep -qxF "UI REGRESSIONS PASSED (browsers run: $BROWSER)" "$log"
       # tests/privacy/browser.test.mjs and hosting-headers.test.mjs drive Chromium through the node `playwright` package, which the
       # repository does not depend on, so pages.yml (`npm test`) skips them with a loud notice. GHOSTIP_REQUIRE_BROWSER_TESTS=1 turns that
       # skip into a failure. The package comes from the hash-verified wheel that installed the browsers above (its driver/package is

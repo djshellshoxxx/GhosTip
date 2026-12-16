@@ -234,8 +234,8 @@ const RULES = {
     for (const l of pips) if (!/--require-hashes --only-binary=:all: -r tests\/e2e\/requirements-ci\.txt/.test(l)) v.push(`hash-pinned playwright requirements missing: ${l.trim()}`);
     // journeys carries the whole pull request gate (all three engines for the journeys, Chromium for the rest); flows is the 3-engine matrix for main
     for (const [job, name, scripts] of [
-      [journeys, 'journeys', ['tests/e2e/run_playwright.py', 'tests/e2e/run_mobile_standalone.py', 'tests/e2e/run_ui_flows.py', 'tests/e2e/run_a11y_audit.py', 'npm run test:privacy-browser']],
-      [flows, 'flows', ['tests/e2e/run_ui_flows.py', 'tests/e2e/run_a11y_audit.py', 'npm run test:privacy-browser']],
+      [journeys, 'journeys', ['tests/e2e/run_playwright.py', 'tests/e2e/run_mobile_standalone.py', 'tests/e2e/run_ui_flows.py', 'tests/e2e/run_a11y_audit.py', 'tests/e2e/run_ui_regressions.py', 'npm run test:privacy-browser']],
+      [flows, 'flows', ['tests/e2e/run_ui_flows.py', 'tests/e2e/run_a11y_audit.py', 'tests/e2e/run_ui_regressions.py', 'npm run test:privacy-browser']],
     ]) {
       for (const sc of scripts) if (!job.body.includes(sc)) v.push(`${sc} missing from the ${name} job`);
     }
@@ -250,7 +250,7 @@ const RULES = {
         let expected;
         if (/tests\/e2e\/run_playwright\.py/.test(step)) expected = undefined;
         else if (/tests\/e2e\/run_mobile_standalone\.py/.test(step)) expected = STEP_GUARD;
-        else if (/tests\/e2e\/run_(?:ui_flows|a11y_audit)\.py|npm run test:privacy-browser/.test(step)) {
+        else if (/tests\/e2e\/run_(?:ui_flows|a11y_audit|ui_regressions)\.py|npm run test:privacy-browser/.test(step)) {
           const privacy = /npm run test:privacy-browser/.test(step);
           expected = name === 'journeys' ? PR_GUARD : privacy ? PRIVACY_GUARD : STEP_GUARD;
         }
@@ -357,7 +357,7 @@ const RULES = {
     for (const [jobName, browserValue] of [['flows', '${{ matrix.browser }}'], ['journeys', 'chromium']]) {
       const job = jobNamed(t, jobName);
       if (!job) { v.push(`${jobName} job missing`); continue; }
-      for (const [script, env, pass] of [['run_ui_flows.py', 'GHOSTIP_FLOW_BROWSERS', 'UI FLOWS PASSED (browsers run: '], ['run_a11y_audit.py', 'GHOSTIP_AUDIT_BROWSERS', 'A11Y AUDIT PASSED (browsers run: ']]) {
+      for (const [script, env, pass] of [['run_ui_flows.py', 'GHOSTIP_FLOW_BROWSERS', 'UI FLOWS PASSED (browsers run: '], ['run_a11y_audit.py', 'GHOSTIP_AUDIT_BROWSERS', 'A11Y AUDIT PASSED (browsers run: '], ['run_ui_regressions.py', 'GHOSTIP_FLOW_BROWSERS', 'UI REGRESSIONS PASSED (browsers run: ']]) {
         const steps = stepsOf(job.body).filter((x) => x.includes(`tests/e2e/${script}`));
         if (steps.length !== 1) { v.push(`${jobName} must have exactly one ${script} step, found ${steps.length}`); continue; }
         const step = steps[0];
@@ -544,6 +544,24 @@ const MUTANTS = [
   ['e2e-scripts-must-really-run', BROWSER, 'matrix UI flows PASSED-line check dropped', (s) => replaceNth(s, '          grep -qxF "UI FLOWS PASSED (browsers run: $BROWSER)" "$log"\n', '', 1)],
   ['e2e-scripts-must-really-run', BROWSER, 'matrix audit PASSED-line check expects a different text', (s) => replaceNth(s, 'A11Y AUDIT PASSED (browsers run: $BROWSER)', 'A11Y OK $BROWSER', 1)],
   ['e2e-scripts-must-really-run', BROWSER, 'matrix pipefail dropped so tee hides a failing script', (s) => replaceNth(s, '          set -euo pipefail\n          log="$RUNNER_TEMP/ui-flows-$BROWSER.log"', '          log="$RUNNER_TEMP/ui-flows-$BROWSER.log"', 1)],
+  // ---- UI regression suite (run_ui_regressions.py, round-3 review findings): Chromium on the pull request gate, every engine on main
+  ['browser-qualification-intact', BROWSER, 'PR gate drops the Chromium UI regressions', (s) => replaceNth(s, 'tests/e2e/run_ui_regressions.py 2>&1', 'tests/e2e/run_noop.py 2>&1', 0)],
+  ['browser-qualification-intact', BROWSER, 'main-only matrix drops the UI regressions', (s) => replaceNth(s, 'tests/e2e/run_ui_regressions.py 2>&1', 'tests/e2e/run_noop.py 2>&1', 1)],
+  ['browser-qualification-intact', BROWSER, 'PR gate UI regressions would run on every event (pull_request guard removed)', (s) => s.replace("      - name: Verify UI regressions (Chromium, pull request gate)\n        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && github.event_name == 'pull_request' }}", "      - name: Verify UI regressions (Chromium, pull request gate)\n        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' }}")],
+  ['browser-qualification-intact', BROWSER, 'PR gate UI regressions skipped after a failed earlier step (no !cancelled guard)', (s) => s.replace("      - name: Verify UI regressions (Chromium, pull request gate)\n        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && github.event_name == 'pull_request' }}\n", '      - name: Verify UI regressions (Chromium, pull request gate)\n')],
+  ['browser-qualification-intact', BROWSER, 'matrix UI regressions guard weakened to always()', (s) => s.replace("      - name: Verify UI regressions\n        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' }}", "      - name: Verify UI regressions\n        if: ${{ always() }}")],
+  ['browser-qualification-intact', BROWSER, 'PR gate UI regressions step loses its timeout', (s) => s.replace("      - name: Verify UI regressions (Chromium, pull request gate)\n        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && github.event_name == 'pull_request' }}\n        timeout-minutes: 6\n", "      - name: Verify UI regressions (Chromium, pull request gate)\n        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && github.event_name == 'pull_request' }}\n")],
+  ['browser-qualification-intact', BROWSER, 'matrix UI regressions step loses its timeout', (s) => s.replace("      - name: Verify UI regressions\n        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' }}\n        timeout-minutes: 6\n", "      - name: Verify UI regressions\n        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' }}\n")],
+  ['e2e-scripts-must-really-run', BROWSER, 'PR gate UI regressions not limited to Chromium', (s) => replaceNth(s, '          GHOSTIP_FLOW_BROWSERS: chromium\n', '', 1)],
+  ['e2e-scripts-must-really-run', BROWSER, 'PR gate UI regressions PASSED-line check dropped', (s) => replaceNth(s, '          grep -qxF "UI REGRESSIONS PASSED (browsers run: $BROWSER)" "$log"\n', '', 0)],
+  ['e2e-scripts-must-really-run', BROWSER, 'PR gate UI regressions PASSED-line check expects a different text', (s) => replaceNth(s, 'UI REGRESSIONS PASSED (browsers run: $BROWSER)', 'UI REGRESSIONS OK $BROWSER', 0)],
+  ['e2e-scripts-must-really-run', BROWSER, 'PR gate UI regressions pipefail dropped so tee hides a failing script', (s) => replaceNth(s, '          set -euo pipefail\n          log="$RUNNER_TEMP/ui-regressions-$BROWSER.log"', '          log="$RUNNER_TEMP/ui-regressions-$BROWSER.log"', 0)],
+  ['e2e-scripts-must-really-run', BROWSER, 'PR gate UI regressions output no longer captured', (s) => replaceNth(s, 'tests/e2e/run_ui_regressions.py 2>&1 | tee "$log"', 'tests/e2e/run_ui_regressions.py', 0)],
+  ['e2e-scripts-must-really-run', BROWSER, 'PR gate UI regressions BROWSER env names another engine', (s) => replaceNth(s, '          BROWSER: chromium\n          GHOSTIP_FLOW_BROWSERS: chromium\n        run: |\n          set -euo pipefail\n          log="$RUNNER_TEMP/ui-regressions', '          BROWSER: webkit\n          GHOSTIP_FLOW_BROWSERS: chromium\n        run: |\n          set -euo pipefail\n          log="$RUNNER_TEMP/ui-regressions', 0)],
+  ['e2e-scripts-must-really-run', BROWSER, 'matrix UI regressions not limited to the matrix browser', (s) => replaceNth(s, '          GHOSTIP_FLOW_BROWSERS: ${{ matrix.browser }}\n', '', 1)],
+  ['e2e-scripts-must-really-run', BROWSER, 'matrix UI regressions PASSED-line check dropped', (s) => replaceNth(s, '          grep -qxF "UI REGRESSIONS PASSED (browsers run: $BROWSER)" "$log"\n', '', 1)],
+  ['e2e-scripts-must-really-run', BROWSER, 'matrix UI regressions PASSED-line check expects a different text', (s) => replaceNth(s, 'UI REGRESSIONS PASSED (browsers run: $BROWSER)', 'UI REGRESSIONS OK $BROWSER', 1)],
+  ['e2e-scripts-must-really-run', BROWSER, 'matrix UI regressions pipefail dropped so tee hides a failing script', (s) => replaceNth(s, '          set -euo pipefail\n          log="$RUNNER_TEMP/ui-regressions-$BROWSER.log"', '          log="$RUNNER_TEMP/ui-regressions-$BROWSER.log"', 1)],
   // ---- privacy browser tests: PR gate (journeys) and chromium matrix leg
   ['privacy-browser-tests-run', BROWSER, 'PR gate privacy step removed', (s) => replaceNth(s, 'NODE_PATH="$shim" npm run test:privacy-browser', 'true', 0)],
   ['privacy-browser-tests-run', BROWSER, 'matrix privacy step removed', (s) => replaceNth(s, 'NODE_PATH="$shim" npm run test:privacy-browser', 'true', 1)],
