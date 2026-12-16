@@ -120,8 +120,9 @@
 
           <div id="studio-tag-wrap" class="hidden">
             <label for="studio-tag">XRP Destination Tag (optional uint32 for classic r-addresses)</label>
-            <input id="studio-tag" inputmode="numeric" autocomplete="off" maxlength="12" placeholder="e.g. 12345" aria-describedby="studio-tag-help">
+            <input id="studio-tag" inputmode="numeric" autocomplete="off" maxlength="12" placeholder="e.g. 12345" aria-describedby="studio-tag-help studio-tag-feedback">
             <p id="studio-tag-help" class="hint">Only needed if your wallet or exchange gave you a tag. Supporters must enter it too.</p>
+            <div id="studio-tag-feedback" data-status="debounce" class="muted small-text"></div>
             <label for="studio-require-tag" class="check">
               <input id="studio-require-tag" type="checkbox" aria-describedby="studio-require-tag-help">
               <span>This address belongs to an exchange or service that requires a destination tag</span>
@@ -138,7 +139,8 @@
               <div class="row">
                 <div class="grow">
                   <label for="studio-default-amount">Suggested Amount</label>
-                  <input id="studio-default-amount" inputmode="decimal" autocomplete="off" value="0.01">
+                  <input id="studio-default-amount" inputmode="decimal" autocomplete="off" value="0.01" aria-describedby="studio-amount-feedback">
+                  <div id="studio-amount-feedback" data-status="debounce" class="muted small-text"></div>
                 </div>
                 <div>
                   <label for="studio-accent">Accent Color</label>
@@ -149,8 +151,10 @@
               <label for="studio-bio">Short Description (optional)</label>
               <textarea id="studio-bio" rows="2" maxlength="280">Building open-source, privacy-respecting technology.</textarea>
 
-              <label for="studio-presets">Suggested Preset Amounts (comma-separated, optional)</label>
-              <input id="studio-presets" autocomplete="off" maxlength="80" placeholder="e.g. 0.005, 0.01, 0.05">
+              <label for="studio-presets">Suggested Preset Amounts (optional)</label>
+              <input id="studio-presets" autocomplete="off" maxlength="80" placeholder="e.g. 0.005, 0.01, 0.05" aria-describedby="studio-presets-help studio-presets-feedback">
+              <p id="studio-presets-help" class="hint">Up to six amounts with a dot for decimals, separated by a comma and a space or by semicolons. Example: 0.5, 1, 5</p>
+              <div id="studio-presets-feedback" data-status="debounce" class="muted small-text"></div>
 
               <label for="studio-origin">Hosted Origin (GitHub Pages, custom domain, .onion, .i2p)</label>
               <input id="studio-origin" autocomplete="off" spellcheck="false" aria-describedby="studio-origin-help studio-origin-note">
@@ -324,6 +328,7 @@
             <button id="solana-send-btn" class="button wide hidden" type="button">Authorize via Injected Solana Wallet</button>
             <button id="tronlink-send-btn" class="button wide hidden" type="button">Authorize via Injected TronLink Wallet</button>
             <button id="copy-checkout-addr-btn" class="button wide" type="button">Copy Verified Public Address</button>
+            <button id="copy-checkout-tag-btn" class="button wide hidden" type="button">Copy Destination Tag</button>
           </div>
           <div id="checkout-uri-box" class="mono-box hidden mt-10"></div>
           <div id="checkout-warnings" class="muted small-text hidden"></div>
@@ -377,12 +382,12 @@
           <input id="uri-verify-input" autocomplete="off" spellcheck="false" placeholder="bitcoin:... or ethereum:... or solana:...">
           <div class="row mt-8"><button id="uri-verify-btn" class="button small" type="button">Inspect Payment URI</button></div>
           <div id="uri-verify-summary" data-status class="muted small-text"></div>
-          <pre id="uri-verify-output" class="mono-box small-text scroll-out" tabindex="0" aria-label="Payment URI inspection result">Paste a cryptocurrency payment URI above to verify scheme, network, recipient, allowlisted token, and amount.</pre>
+          <pre id="uri-verify-output" class="mono-box small-text scroll-out" tabindex="0" role="group" aria-label="Payment URI inspection result">Paste a cryptocurrency payment URI above to verify scheme, network, recipient, allowlisted token, and amount.</pre>
         </article>
 
         <article class="card" aria-labelledby="accounting-h">
           <h3 id="accounting-h">Coin-Level Accounting &amp; Encrypted Backup</h3>
-          <div class="table-wrap">
+          <div class="table-wrap" role="region" aria-label="Recorded receipts (scrolls sideways on narrow screens)" tabindex="0">
             <table>
               <caption class="sr-only">Verified receipts by coin and network</caption>
               <thead>
@@ -461,7 +466,8 @@
             <button id="download-ics-btn" class="button small" type="button">Download Manual Renewal .ics</button>
             <button id="obs-alert-btn" class="button small" type="button">Build Localhost OBS Alert</button>
           </div>
-          <pre id="membership-output" class="mono-box small-text scroll-out" tabindex="0" aria-label="Membership tool output">Run any membership action above to inspect signed credentials or encrypted envelopes.</pre>
+          <p id="membership-output-result" data-status class="muted small-text"></p>
+          <pre id="membership-output" class="mono-box small-text scroll-out" tabindex="0" role="group" aria-label="Membership tool output">Run any membership action above to inspect signed credentials or encrypted envelopes.</pre>
         </article>
 
         <article class="card" aria-labelledby="campaign-h">
@@ -484,7 +490,8 @@
             <button id="run-bounty-btn" class="button small" type="button">Test Bounty Lifecycle</button>
             <button id="check-escrow-btn" class="button small" type="button">Inspect Escrow Policies</button>
           </div>
-          <pre id="campaign-output" class="mono-box small-text scroll-out" tabindex="0" aria-label="Campaign tool output">Inspect exact BigInt multi-creator splits, CLR Quadratic Funding, and non-custodial escrow policies.</pre>
+          <p id="campaign-output-result" data-status class="muted small-text"></p>
+          <pre id="campaign-output" class="mono-box small-text scroll-out" tabindex="0" role="group" aria-label="Campaign tool output">Inspect exact BigInt multi-creator splits, CLR Quadratic Funding, and non-custodial escrow policies.</pre>
         </article>
       </div>
         </div>
@@ -537,7 +544,8 @@
             <button id="gen-nostr-btn" class="button small" type="button">Sign Nostr NIP-01 Event</button>
             <button id="check-privacy-contracts-btn" class="button small" type="button">Inspect GhostPay v1 &amp; PIR</button>
           </div>
-          <pre id="privacy-output" class="mono-box small-text scroll-out" tabindex="0" aria-label="Privacy policy output">Select a privacy profile or endpoint to test fail-closed enforcement.</pre>
+          <p id="privacy-output-result" data-status class="muted small-text"></p>
+          <pre id="privacy-output" class="mono-box small-text scroll-out" tabindex="0" role="group" aria-label="Privacy policy output">Select a privacy profile or endpoint to test fail-closed enforcement.</pre>
         </article>
 
         <article class="card" aria-labelledby="zk-h">
@@ -559,7 +567,8 @@
             <button id="run-zk-vote-btn" class="button small" type="button">Prove &amp; Verify Anonymous Vote (LSAG)</button>
             <button id="check-fhe-gate-btn" class="button small" type="button">Check FHE Qualification Gate</button>
           </div>
-          <pre id="zk-output" class="mono-box small-text scroll-out" tabindex="0" aria-label="Zero-knowledge proof output">Click a ZK verification tool above to generate and independently verify a cryptographic proof.</pre>
+          <p id="zk-output-result" data-status class="muted small-text"></p>
+          <pre id="zk-output" class="mono-box small-text scroll-out" tabindex="0" role="group" aria-label="Zero-knowledge proof output">Click a ZK verification tool above to generate and independently verify a cryptographic proof.</pre>
         </article>
       </div>
         </div>

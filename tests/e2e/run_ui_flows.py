@@ -35,6 +35,7 @@ import socket
 import socketserver
 import sys
 import threading
+import urllib.parse
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -54,8 +55,10 @@ XRP = "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe"
 
 
 class DistHandler(http.server.SimpleHTTPRequestHandler):
+    """Serves the build directory (and nothing else) under /GhosTip/, like GitHub Pages does."""
+
     def translate_path(self, path):
-        clean = path.split("?", 1)[0].split("#", 1)[0]
+        clean = urllib.parse.unquote(path.split("?", 1)[0].split("#", 1)[0])
         if clean.startswith("/GhosTip/"):
             rel = clean[len("/GhosTip/"):]
         elif clean == "/GhosTip":
@@ -64,7 +67,11 @@ class DistHandler(http.server.SimpleHTTPRequestHandler):
             rel = clean.lstrip("/")
         if rel == "" or rel.endswith("/"):
             rel += "index.html"
-        return str((DIST / rel).resolve())
+        target = (DIST / rel).resolve()
+        # Confinement: a request such as /../../etc/passwd resolves outside the build directory. Never serve it.
+        if target != DIST and DIST not in target.parents:
+            return str(DIST / "__outside_the_build_directory__")
+        return str(target)
 
     def log_message(self, *a):
         pass
@@ -75,6 +82,16 @@ def serve(bind):
     httpd.daemon_threads = True
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     return httpd, httpd.server_address[1]
+
+
+def bind_for_insecure_origin(ip):
+    """The address the plain-http test origin listens on.
+
+    A page is only a NON-secure context when its host is not loopback, so the browser must reach the server through the
+    machine's own non-loopback address. Listening on exactly that address (not 0.0.0.0) keeps the throw-away server
+    off every other interface for the few seconds the suite runs.
+    """
+    return ip
 
 
 def non_loopback_ip():
@@ -144,14 +161,17 @@ QR_GEOMETRY = """
   const bw = (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0);
   // getBoundingClientRect is the border box in every engine (svg.clientWidth is unreliable in WebKit)
   const content = svg.getBoundingClientRect().width - padL - padR - bw;
-  // generateQrSvg draws 6 viewBox units per module (pixelSize 6) with a 2-module built-in border
+  // generateQrSvg draws 6 viewBox units per module (pixelSize 6) and its own white border of QR_QUIET_ZONE_MODULES modules.
+  // That border is read from the drawing itself: the first dark module (top-left finder) starts exactly at the border.
   const modulesTotal = vb.width / 6;
   const module = content / modulesTotal;
   const path = svg.querySelector('path');
   const rect = svg.querySelector('rect');
+  const first = path ? /^M(\d+(?:\.\d+)?),/.exec(path.getAttribute('d') || '') : null;
+  const builtIn = first ? parseFloat(first[1]) / 6 : 0;
   return {
     bg: cs.backgroundColor,
-    padL, module, quiet: 2 + padL / module,
+    padL, module, builtIn, quiet: builtIn + padL / module,
     fill: path ? getComputedStyle(path).fill : null,
     rectFill: rect ? getComputedStyle(rect).fill : null,
     forced: cs.forcedColorAdjust,
@@ -571,9 +591,9 @@ def run_browser(p, name, secure_base, insecure_base, emulated_insecure, rep):
 
     # R2: creator names reach the URI label sanitised; right-to-left names with ZWNJ must work, BiDi overrides must not throw
     for label, creator, expect_label in (
-        ("Persian name with ZWNJ", "سلام‌دنیا", True),
-        ("name with a BiDi override", "Zed‮evil", True),
-        ("name with emoji ZWJ sequence", "Ana \U0001F469‍\U0001F4BB", True),
+        ("Persian name with ZWNJ", "\u0633\u0644\u0627\u0645\u200c\u062f\u0646\u06cc\u0627", True),
+        ("name with a BiDi override", "Zed\u202eevil", True),
+        ("name with emoji ZWJ sequence", "Ana \U0001F469\u200d\U0001F4BB", True),
     ):
         ctx, page, errors = new_page()
         page.goto(f"{secure_base}/index.html", wait_until="networkidle")
@@ -586,7 +606,7 @@ def run_browser(p, name, secure_base, insecure_base, emulated_insecure, rep):
         page.wait_for_timeout(300)
         ok(f"[R2] {label}: checkout prepares", "Locked" in page.inner_text("#checkout-review-state"), page.inner_text("#checkout-status"))
         href = page.get_attribute("#open-wallet-uri-link", "href") or ""
-        ok(f"[R2] {label}: wallet link has a safe label", href.startswith("bitcoin:") and ("label=" in href) == expect_label and "%E2%80%AE" not in href and "‮" not in href, href[:120])
+        ok(f"[R2] {label}: wallet link has a safe label", href.startswith("bitcoin:") and ("label=" in href) == expect_label and "%E2%80%AE" not in href and "\u202e" not in href, href[:120])
         ok(f"[R2] {label}: no page errors", not errors, str(errors))
         ctx.close()
 
@@ -713,7 +733,7 @@ def main():
     ip = non_loopback_ip()
     insec = insec_port = None
     if ip:
-        insec, insec_port = serve("0.0.0.0")
+        insec, insec_port = serve(bind_for_insecure_origin(ip))
     secure_base = f"http://127.0.0.1:{sec_port}/GhosTip"
     insecure_base = f"http://{ip}:{insec_port}/GhosTip" if ip else None
     rep = Report()

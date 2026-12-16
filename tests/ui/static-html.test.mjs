@@ -153,3 +153,63 @@ test('index.html: status slots are mirrored by the announcer (data-status) and c
     assert.equal(e.attrs.role, undefined, `${id} must not also be a live region (double announcement)`);
   }
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// Round-3 review findings (F2, F3, F4, F6, PF-4)
+// ---------------------------------------------------------------------------------------------------------------
+
+test('F6: aria-label is only used where it is exposed (no role-less pre / div / span / p carrying one)', () => {
+  for (const [name, html] of Object.entries(PAGES)) {
+    const offenders = scan(body(html))
+      .filter((e) => e.attrs['aria-label'] !== undefined && !e.attrs.role && ['pre', 'div', 'span', 'p'].includes(e.tag))
+      .map((e) => `${name}: <${e.tag} id=${e.attrs.id ?? ''}>`);
+    assert.deepEqual(offenders, []);
+  }
+});
+
+test('F3: horizontally scrolling table wrappers are keyboard-focusable named regions', () => {
+  const wraps = scan(body(PAGES['index.html'])).filter((e) => /\btable-wrap\b/.test(e.attrs.class ?? ''));
+  assert.ok(wraps.length > 0, 'a table wrapper exists');
+  for (const w of wraps) {
+    assert.equal(w.attrs.tabindex, '0', 'tabindex=0');
+    assert.equal(w.attrs.role, 'region', 'role=region');
+    assert.ok((w.attrs['aria-label'] ?? '').length > 3, 'aria-label');
+  }
+});
+
+test('F2: every demo tool output has a visible result slot that the announcer mirrors, and is a labelled group', () => {
+  const els = scan(body(PAGES['index.html']));
+  const byId = new Map(els.filter((e) => e.attrs.id).map((e) => [e.attrs.id, e]));
+  for (const out of ['membership-output', 'campaign-output', 'privacy-output', 'zk-output', 'uri-verify-output']) {
+    const pre = byId.get(out);
+    assert.ok(pre, `${out} exists`);
+    assert.equal(pre.attrs.role, 'group', `${out} role=group`);
+    assert.ok(pre.attrs['aria-label'], `${out} has a name`);
+    assert.equal(pre.attrs.tabindex, '0', `${out} stays keyboard-scrollable`);
+  }
+  for (const out of ['membership-output', 'campaign-output', 'privacy-output', 'zk-output']) {
+    const slot = byId.get(`${out}-result`);
+    assert.ok(slot, `${out}-result exists`);
+    assert.notEqual(slot.attrs['data-status'], undefined, `${out}-result is a data-status slot`);
+    assert.equal(slot.attrs.role, undefined, `${out}-result has no competing live role`);
+    assert.ok(SOURCES['index.html'].includes(`'${out}'`) || SOURCES['index.html'].includes(`"${out}"`), `${out} is written by main.ts`);
+  }
+});
+
+test('F4: field-level message slots exist for the suggested amount, the destination tag and the presets', () => {
+  const els = scan(body(PAGES['index.html']));
+  const byId = new Map(els.filter((e) => e.attrs.id).map((e) => [e.attrs.id, e]));
+  for (const [field, slot] of [['studio-default-amount', 'studio-amount-feedback'], ['studio-tag', 'studio-tag-feedback'], ['studio-presets', 'studio-presets-feedback']]) {
+    const input = byId.get(field);
+    assert.ok(input, field);
+    assert.ok((input.attrs['aria-describedby'] ?? '').split(/\s+/).includes(slot), `${field} is described by ${slot}`);
+    assert.notEqual(byId.get(slot)?.attrs['data-status'], undefined, `${slot} is a data-status slot`);
+  }
+});
+
+test('PF-4: the checkout has a copy button for the destination tag next to the address button', () => {
+  const els = scan(body(PAGES['index.html']));
+  const btn = els.find((e) => e.attrs.id === 'copy-checkout-tag-btn');
+  assert.ok(btn, 'copy-checkout-tag-btn exists');
+  assert.ok(/\bhidden\b/.test(btn.attrs.class ?? ''), 'hidden until a tag is set');
+});
