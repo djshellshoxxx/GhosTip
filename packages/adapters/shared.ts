@@ -1,4 +1,5 @@
 import {
+  getMaxAtomicAmount,
   getNetwork,
   getSupportedPair,
   validateAddressForPair,
@@ -121,8 +122,12 @@ export function requireValidPairAndTarget(params: CreateRequestParams) {
   if (!pair || !net) {
     throw new Error(`Unsupported asset/network pair: ${params.assetId} on ${params.networkId}`);
   }
-  if (params.amountAtomic <= 0n) {
+  if (typeof params.amountAtomic !== 'bigint' || params.amountAtomic <= 0n) {
     throw new Error('Payment amount must be strictly positive.');
+  }
+  const maxAtomic = getMaxAtomicAmount(params.assetId, params.networkId);
+  if (maxAtomic === undefined || params.amountAtomic > maxAtomic) {
+    throw new Error(`Payment amount exceeds the maximum transferable on ${net.name} (${String(maxAtomic)} atomic units).`);
   }
   const validation = validateAddressForPair(params.assetId, params.networkId, params.target);
   if (!validation.valid) {

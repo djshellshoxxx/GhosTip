@@ -5,6 +5,7 @@ import {
   detectSecretInput,
   getAsset,
   getMaintainerEconomicAssessment,
+  getMaxAtomicAmount,
   getNetwork,
   getSupportedPair,
   validateAddressForPair,
@@ -77,7 +78,13 @@ export function detectSecretLeak(raw: string): { detected: boolean; reason?: str
 
 const MAX_DECIMAL_DIGITS = 30;
 
-export function parseDecimalToAtomic(raw: string, decimals: number): bigint {
+/**
+ * Parses a plain positive decimal string into atomic units without floats.
+ * Leading/trailing whitespace is trimmed (it cannot change the value); interior whitespace,
+ * signs, exponents, hex, separators, and non-ASCII digits are rejected. `maxAtomic` (optional)
+ * enforces the per-chain protocol maximum; use getMaxAtomicAmount(assetId, networkId).
+ */
+export function parseDecimalToAtomic(raw: string, decimals: number, maxAtomic?: bigint): bigint {
   if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) {
     throw new Error(`Invalid decimals: ${decimals}`);
   }
@@ -98,12 +105,18 @@ export function parseDecimalToAtomic(raw: string, decimals: number): bigint {
   if (atomic <= 0n) {
     throw new Error('Amount must be strictly greater than zero.');
   }
+  if (maxAtomic !== undefined && atomic > maxAtomic) {
+    throw new Error(`Amount exceeds the maximum transferable on this network (${maxAtomic.toString()} atomic units).`);
+  }
   return atomic;
 }
 
 export function formatAtomicToDecimal(atomic: bigint | string, decimals: number): string {
   if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) {
     throw new Error(`Invalid decimals: ${decimals}`);
+  }
+  if (typeof atomic === 'string' && !/^(?:0|[1-9]\d*)$/.test(atomic)) {
+    throw new Error('Atomic amount string must be a canonical non-negative base-10 integer.');
   }
   const val = typeof atomic === 'bigint' ? atomic : BigInt(atomic);
   if (val < 0n) throw new Error('Atomic amount cannot be negative.');
@@ -198,7 +211,11 @@ export function createDonationIntent(input: CreateIntentInput): DonationIntent {
     }
   }
 
-  const creatorAtomic = parseDecimalToAtomic(input.creatorAmountDecimal, pair.decimals);
+  const maxAtomic = getMaxAtomicAmount(input.assetId, input.networkId);
+  if (maxAtomic === undefined) {
+    throw new Error(`No amount bound defined for ${input.assetId} on ${input.networkId}.`);
+  }
+  const creatorAtomic = parseDecimalToAtomic(input.creatorAmountDecimal, pair.decimals, maxAtomic);
   const nowMs = input.nowMs ?? Date.now();
   const ttlMs = input.ttlMs ?? 30 * 60 * 1000;
   if (!Number.isSafeInteger(nowMs) || nowMs < 0) {
@@ -246,8 +263,18 @@ export function createDonationIntent(input: CreateIntentInput): DonationIntent {
     maintainerAtomic = 0n;
   }
 
+  // Never reduce the creator amount: if creator + maintainer would exceed the chain maximum, drop the maintainer add-on.
+  const exceedsChainMax = !belowDust && creatorAtomic + suggestedAtomic > maxAtomic;
+  if (exceedsChainMax) {
+    maintainerAvailable = false;
+    maintainerAuthorized = false;
+    maintainerAtomic = 0n;
+  }
+
   let reason: string;
-  if (belowDust) {
+  if (exceedsChainMax) {
+    reason = 'Creator amount is at the network maximum; maintainer support is disabled so the creator amount is never reduced or the transfer limit exceeded.';
+  } else if (belowDust) {
     const fmt = (v: bigint) => v.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
     const unitLabel = input.assetId === 'DOGE' ? 'koinu' : 'atomic units';
     reason = `${MAINTAINER_SUGGESTED_UNITS} ${asset.id} (${fmt(suggestedAtomic)} ${unitLabel}) is below the network dust limit (${fmt(dustFloor)} ${unitLabel} = ${formatAtomicToDecimal(dustFloor, pair.decimals)} ${asset.id}); maintainer support is safely disabled without blocking creator donations.`;

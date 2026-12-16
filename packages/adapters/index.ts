@@ -1,4 +1,4 @@
-import { NETWORKS, SUPPORTED_PAIRS, getNetwork, getSupportedPair } from '../registry/index.ts';
+import { NETWORKS, SUPPORTED_PAIRS, getMaxAtomicAmount, getNetwork, getSupportedPair } from '../registry/index.ts';
 import type { AssetId, ReceivingTarget, ValidationResult } from '../registry/index.ts';
 import { formatAtomicToDecimal, parseDecimalToAtomic, type DonationIntent } from '../core/index.ts';
 import { utxoAdapter } from './utxo/index.ts';
@@ -227,7 +227,7 @@ export function parsePaymentUri(rawUri: string): ParsedPaymentUri {
       const amtStr = params.get('amount');
       let amountAtomic: string | undefined;
       if (amtStr !== undefined) {
-        amountAtomic = parseDecimalToAtomic(amtStr, 8).toString();
+        amountAtomic = parseDecimalToAtomic(amtStr, 8, getMaxAtomicAmount(assetId, networkId)).toString();
       }
       return {
         valid: true,
@@ -259,7 +259,8 @@ export function parsePaymentUri(rawUri: string): ParsedPaymentUri {
         return { valid: false, scheme, error: check.error ?? 'Invalid Monero address in URI.' };
       }
       const amtStr = params.get('tx_amount');
-      const amountAtomic = amtStr !== undefined ? parseDecimalToAtomic(amtStr, 12).toString() : undefined;
+      const amountAtomic =
+        amtStr !== undefined ? parseDecimalToAtomic(amtStr, 12, getMaxAtomicAmount('XMR', networkId)).toString() : undefined;
       return {
         valid: true,
         scheme,
@@ -294,7 +295,8 @@ export function parsePaymentUri(rawUri: string): ParsedPaymentUri {
         return { valid: false, scheme, error: check.error ?? 'Invalid Solana address in URI.' };
       }
       const amtStr = params.get('amount');
-      const amountAtomic = amtStr !== undefined ? parseDecimalToAtomic(amtStr, decimals).toString() : undefined;
+      const amountAtomic =
+        amtStr !== undefined ? parseDecimalToAtomic(amtStr, decimals, getMaxAtomicAmount(assetId, mainnetId)).toString() : undefined;
       return {
         valid: true,
         scheme,
