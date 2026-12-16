@@ -6,6 +6,8 @@ import { base32, base32nopad, base58, hex, utf8 } from '@scure/base';
 import { getNetwork } from '../registry/index.ts';
 import type { AssetId } from '../registry/index.ts';
 
+export * from './capabilities.ts';
+
 export type PrivacyProfileLevel = 'standard' | 'enhanced' | 'anonymous' | 'confidential' | 'maximum';
 
 export type TransportPolicyMode = 'offline-only' | 'tor-only' | 'i2p-only' | 'tor-or-i2p' | 'user-rpc-opt-in';
@@ -118,6 +120,15 @@ export function isValidI2pHost(hostname: string): boolean {
     return true;
   }
   return labels.slice(0, -1).every((l) => DNS_LABEL_REGEX.test(l));
+}
+
+/**
+ * `abc.onion.` / `name.i2p.` (absolute FQDN form) never match `endsWith('.onion')`, so they would skip
+ * the v3-checksum / .i2p label validators and be treated as ordinary clearnet hosts (and then pass the
+ * `https:` clearnet rules). Overlay hostnames must be written without the trailing dot; callers reject this form.
+ */
+export function isTrailingDotOverlayHost(hostname: string): boolean {
+  return /\.(?:onion|i2p)\.+$/i.test(String(hostname ?? '').trim());
 }
 
 export function evaluatePrivacyProfile(input: PrivacyEvaluationInput): PrivacyEvaluationResult {
@@ -237,6 +248,14 @@ export function validateTransportEndpoint(
   }
 
   const host = parsed.hostname.toLowerCase();
+  if (isTrailingDotOverlayHost(host)) {
+    return {
+      allowed: false,
+      transport: 'invalid',
+      reason: 'Trailing-dot .onion./.i2p. hostnames bypass overlay-network validation and are rejected; remove the trailing dot.',
+      warnings,
+    };
+  }
   if (host.endsWith('.onion')) {
     if (!isValidTorV3OnionHost(host)) {
       return {
@@ -341,6 +360,9 @@ export function sanitizeSafePublicUrl(rawUrl: string): string {
   }
   const host = parsed.hostname.toLowerCase();
   const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+  if (isTrailingDotOverlayHost(host)) {
+    throw new Error('Trailing-dot .onion./.i2p. hostnames are not permitted in public URLs.');
+  }
   if (host.endsWith('.onion')) {
     if (!isValidTorV3OnionHost(host)) {
       throw new Error('Invalid Tor v3 .onion hostname in public URL.');
