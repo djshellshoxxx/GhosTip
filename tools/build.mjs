@@ -100,7 +100,7 @@ function buildDistAndSbom() {
   mkdirSync(join(distDir, 'assets'), { recursive: true });
   mkdirSync(join(distDir, 'docs'), { recursive: true });
 
-  const rootFiles = ['index.html', 'widget.html', '.nojekyll', 'README.md', 'SECURITY.md', 'CONTRIBUTING.md'];
+  const rootFiles = ['index.html', 'widget.html', '.nojekyll', 'README.md', 'SECURITY.md', 'CONTRIBUTING.md', 'THIRD_PARTY_NOTICES.md'];
   for (const f of rootFiles) {
     const src = join(ROOT, f);
     if (existsSync(src)) copyFileSync(src, join(distDir, f));

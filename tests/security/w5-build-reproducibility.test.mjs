@@ -9,7 +9,7 @@ import { join } from 'node:path';
 
 import { ROOT, read, walk } from './w5-helpers.mjs';
 
-const COPY_ITEMS = ['index.html', 'widget.html', '.nojekyll', 'README.md', 'SECURITY.md', 'CONTRIBUTING.md', 'package.json', 'package-lock.json', 'tsconfig.json', 'tools', 'apps', 'packages', 'assets', 'docs'];
+const COPY_ITEMS = ['index.html', 'widget.html', '.nojekyll', 'README.md', 'SECURITY.md', 'CONTRIBUTING.md', 'THIRD_PARTY_NOTICES.md', 'package.json', 'package-lock.json', 'tsconfig.json', 'tools', 'apps', 'packages', 'assets', 'docs'];
 
 function makeWorkdir(label, nested = '') {
   const base = mkdtempSync(join(tmpdir(), `ghostip-w5-${label}-`));

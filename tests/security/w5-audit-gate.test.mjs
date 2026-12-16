@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { ROOT } from './w5-helpers.mjs';
 
-const COPY = ['tools', 'packages', 'apps', 'assets', 'docs', '.build', 'dist', 'index.html', 'widget.html', '.nojekyll', 'README.md', 'SECURITY.md', 'CONTRIBUTING.md', 'package.json', 'package-lock.json', 'tsconfig.json'];
+const COPY = ['tools', 'packages', 'apps', 'assets', 'docs', '.build', 'dist', 'index.html', 'widget.html', '.nojekyll', 'README.md', 'SECURITY.md', 'CONTRIBUTING.md', 'THIRD_PARTY_NOTICES.md', 'package.json', 'package-lock.json', 'tsconfig.json'];
 
 function makeCopy() {
   const dir = mkdtempSync(join(tmpdir(), 'ghostip-audit-'));
