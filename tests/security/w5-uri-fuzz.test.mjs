@@ -10,6 +10,7 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { base58xmr, createBase58check } from '@scure/base';
 
 import { createPaymentRequest, parsePaymentUri, validateDestination } from '../../.build/esm/packages/adapters/index.js';
+import { getMaxAtomicAmount } from '../../.build/esm/packages/registry/index.js';
 import { getNetwork, getSupportedPair, SUPPORTED_PAIRS } from '../../.build/esm/packages/registry/index.js';
 import { BTC_ADDR, BTC_NET, ETH_ADDR, ETH_NET, SOL_ADDR, SOL_NET } from './w5-helpers.mjs';
 
@@ -44,8 +45,15 @@ const SEEDS = [
   { assetId: 'XMR', networkId: 'monero:mainnet', target: { address: makeXmr(18, 5, 6) } },
 ];
 
+// Amounts above the per-chain protocol maximum are rejected by design (W1), so the generators fold oversized draws
+// back into the valid range instead of letting fast-check explore an intentionally-throwing region.
+function fitAmount(seed, amount) {
+  const max = getMaxAtomicAmount(seed.assetId, seed.networkId);
+  if (max === undefined || amount <= max) return amount;
+  return max - (amount % 1_000_000n);
+}
 function seedRequest(seed, amount) {
-  return createPaymentRequest({ ...seed, amountAtomic: amount, label: 'Creator', message: 'thanks' });
+  return createPaymentRequest({ ...seed, amountAtomic: fitAmount(seed, amount), label: 'Creator', message: 'thanks' });
 }
 
 const ALLOWED_SCHEMES = new Set(['bitcoin', 'dogecoin', 'ethereum', 'monero', 'solana']);
@@ -85,7 +93,7 @@ test('W5 URI: every seed request roundtrips exactly (recipient, network, asset, 
       assert.equal(res.assetId, seed.assetId);
       assert.equal(res.networkId, seed.networkId);
       assert.equal(res.recipient, req.recipient);
-      assert.equal(res.amountAtomic, amt.toString());
+      assert.equal(res.amountAtomic, req.amountAtomic);
       assert.equal(res.contractOrMint, pair.contractOrMint);
     }),
     { numRuns: 200 }

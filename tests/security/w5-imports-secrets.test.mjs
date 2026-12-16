@@ -281,11 +281,18 @@ test('W5 STORAGE: no cookies, localStorage, sessionStorage, console logging, eva
     for (const [re, label] of banned) {
       if (re.test(src)) {
         if (label.startsWith('postMessage') && allowedPostMessage.has(rel(f))) continue;
+        // packages/privacy/capabilities.ts only feature-detects storage availability by NAME (see the dedicated test below).
+        if (label.startsWith('web storage') && rel(f) === 'packages/privacy/capabilities.ts') continue;
         hits.push(`${rel(f)}: ${label}`);
       }
     }
   }
   assert.deepEqual(hits, []);
+});
+
+test('W5 STORAGE: the capability probe never reads, writes or enumerates web storage contents', () => {
+  const src = read('packages/privacy/capabilities.ts').replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.doesNotMatch(src, /\.\s*(?:setItem|getItem|removeItem|clear|key)\s*\(|\.\s*length\b[^;]*Storage|document\.cookie/);
 });
 
 test('W5 STORAGE: the only persistence is the encrypted IndexedDB vault; its stored value is ciphertext with no plaintext markers', async () => {
