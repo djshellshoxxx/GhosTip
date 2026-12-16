@@ -17,7 +17,6 @@ import {
   computeMaintainerAtomicUnits,
   createDonationIntent,
   formatAtomicToDecimal,
-  parseDecimalToAtomic,
   transitionIntent,
   type DonationIntent,
 } from '../../packages/core/index.ts';
@@ -30,6 +29,7 @@ import {
   executeTronLinkPayment,
   getAdapter,
   parsePaymentUri,
+  toSafeUriLabel,
   validateDestination,
   type Eip1193Provider,
   type EvmWalletTxAction,
@@ -46,6 +46,7 @@ import {
   verifyChainEvidence,
   type ChainEvidence,
 } from '../../packages/receipts/index.ts';
+import { explainAmountProblem, parseAmountAtomic } from './amounts.ts';
 import {
   decodeProfileFromHash,
   encodeProfileToHash,
@@ -107,6 +108,8 @@ import {
   deriveTorV3OnionFromPubkey,
   describePirDiscoveryInterface,
   evaluatePrivacyProfile,
+  isValidI2pHost,
+  isValidTorV3OnionHost,
   validateTransportEndpoint,
   verifyNostrEvent,
   type PrivacyProfileLevel,
@@ -125,31 +128,30 @@ import {
   verifyConservation,
   verifyTierThreshold,
 } from '../../packages/zk/index.ts';
+import {
+  applyNetworkBadge,
+  copyShortcutHint,
+  copyWithFeedback,
+  keyFingerprint,
+  registerClipboard,
+  signatureAdvice,
+  detectCapabilities,
+  explainWalletError,
+  mountSafeSvg,
+  networkBadge,
+  renderReviewList,
+  setQrCaption,
+  setStatus,
+  watchStatusRegions,
+  type Capabilities,
+  type NetworkBadge,
+  type ReviewRow,
+} from './ui-helpers.ts';
 
 function $<T extends HTMLElement = HTMLElement>(id: string): T {
   const el = document.getElementById(id);
   if (!el) throw new Error(`Missing DOM element #${id}`);
   return el as T;
-}
-
-function mountSafeSvg(container: HTMLElement, svgMarkup: string): void {
-  container.replaceChildren();
-  const cleanMarkup = svgMarkup.replace(/\sstyle="[^"]*"/gi, '');
-  const doc = new DOMParser().parseFromString(cleanMarkup, 'image/svg+xml');
-  const root = doc.documentElement;
-  if (!root || root.nodeName.toLowerCase() !== 'svg') return;
-  root.removeAttribute('style');
-  for (const el of Array.from(root.querySelectorAll('*'))) {
-    if (el.tagName.toLowerCase() === 'script') {
-      el.remove();
-      continue;
-    }
-    el.removeAttribute('style');
-    for (const attr of Array.from(el.attributes)) {
-      if (attr.name.toLowerCase().startsWith('on')) el.removeAttribute(attr.name);
-    }
-  }
-  container.appendChild(document.importNode(root, true));
 }
 
 function downloadTextFile(filename: string, content: string, mime = 'text/plain;charset=utf-8'): void {
@@ -174,40 +176,106 @@ function fillSelect(sel: HTMLSelectElement, items: Array<{ value: string; label:
   }
 }
 
-async function copyTextWithRangeFallback(
-  text: string,
-  selectEl: HTMLElement,
-  statusEl: HTMLElement,
-  okMsg: string,
-  fallbackMsg: string
-): Promise<void> {
-  const selectFallback = () => {
-    try {
-      const range = document.createRange();
-      range.selectNodeContents(selectEl);
-      const sel = window.getSelection();
-      sel?.removeAllRanges();
-      sel?.addRange(range);
-    } catch {
-      // Ignore selection errors in restricted environments
-    }
-    statusEl.className = 'notice small-text';
-    statusEl.textContent = fallbackMsg;
-  };
+/** Opens any collapsed <details> that hides `el` (progressive disclosure) so it can be seen and focused. */
+function openAncestorDetails(el: Element | null): void {
+  for (let d = el?.closest('details'); d; d = d.parentElement?.closest('details') ?? null) {
+    d.open = true;
+  }
+}
 
-  if (navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      statusEl.className = 'banner-ok small-text';
-      statusEl.textContent = okMsg;
-      return;
-    } catch {
-      selectFallback();
-      return;
+function revealAndFocus(id: string, invalid = false): void {
+  const el = document.getElementById(id);
+  if (!el) return;
+  openAncestorDetails(el);
+  if (invalid) el.setAttribute('aria-invalid', 'true');
+  el.focus();
+}
+
+function networkBadgeFor(networkId: string): NetworkBadge {
+  return networkBadge(getNetwork(networkId)?.testnet === true);
+}
+
+function renderNetworkBadge(nameEl: HTMLElement, badgeEl: HTMLElement, networkId: string): void {
+  nameEl.textContent = getNetwork(networkId)?.name ?? networkId;
+  applyNetworkBadge(badgeEl, networkBadgeFor(networkId));
+}
+
+function describeAddressCoverage(address: string, assetId: AssetId, networkId: string): string[] {
+  if (address.length < 20 || /\s/.test(address)) return [];
+  const byNetwork = new Map<string, Set<string>>();
+  for (const id of ALL_ASSET_IDS) {
+    for (const p of listSupportedPairs(id)) {
+      if (id === assetId && p.networkId === networkId) continue;
+      if (validateDestination(id, p.networkId, { address }).valid) {
+        const set = byNetwork.get(p.networkId) ?? new Set<string>();
+        set.add(id);
+        byNetwork.set(p.networkId, set);
+      }
     }
   }
-  selectFallback();
+  const out = Array.from(byNetwork.entries()).map(
+    ([netId, coins]) => `${getNetwork(netId)?.name ?? netId} (${Array.from(coins).join(', ')})`
+  );
+  return out.length > 4 ? [...out.slice(0, 4), `${out.length - 4} more`] : out;
 }
+
+/** Human "what is wrong and what to do" text for a rejected destination address. */
+function explainAddressProblem(assetId: AssetId, networkId: string, address: string, raw: string | undefined): string {
+  const assetName = getAsset(assetId)?.name ?? assetId;
+  const netName = getNetwork(networkId)?.name ?? networkId;
+  const technical = raw ?? 'Address failed network or checksum validation.';
+  let msg: string;
+  if (/secret|seed|mnemonic|private key|nsec|recovery/i.test(technical)) {
+    msg = `${technical} Delete it now. Paste only the public address from your wallet's Receive screen.`;
+  } else if (/^this (?:is|looks like) /i.test(technical)) {
+    // Validator already names the foreign chain ("This is a Bitcoin mainnet SegWit address, not ..."): show it verbatim, first.
+    msg = `${technical} Check the Coin and Network above, or paste the ${assetName} address for ${netName}.`;
+  } else if (/network mismatch/i.test(technical)) {
+    msg = `This address belongs to a different network than ${netName}. Change "Network" above to match your wallet, or paste the ${assetName} address for ${netName}. (${technical})`;
+  } else if (/required/i.test(technical)) {
+    msg = 'Paste your public receiving address first.';
+  } else {
+    msg = `This is not a valid ${assetName} address for ${netName}. Copy it again from your wallet's Receive screen instead of typing it, and check the Coin and Network above. (${technical})`;
+  }
+  const others = describeAddressCoverage(address, assetId, networkId);
+  if (others.length > 0) {
+    msg += ` It is a valid address for ${others.join('; ')}. If that is what you want, change Coin or Network above.`;
+  }
+  return msg;
+}
+
+/** Destination tags exist only on the XRP Ledger; a leftover value in the hidden field must never leak into other coins. */
+function studioTagFor(assetId: string): string | undefined {
+  return assetId === 'XRP' ? $<HTMLInputElement>('studio-tag').value.trim() || undefined : undefined;
+}
+
+const targetKey = (assetId: string, networkId: string, address: string): string => `${assetId}|${networkId}|${address}`;
+
+/**
+ * W1 adds ReceivingTarget.requireDestinationTag (fail-closed for exchange/custodial XRP deposits). The flag is attached
+ * with a spread so this compiles against older packages too; older validators simply ignore it.
+ */
+function withRequireTag<T extends object>(target: T, required: boolean): T {
+  return required ? ({ ...target, requireDestinationTag: true } as T) : target;
+}
+
+function studioRequireTag(assetId: string): boolean {
+  return assetId === 'XRP' && $<HTMLInputElement>('studio-require-tag').checked;
+}
+
+/** Remembers (or forgets) that a receiving address needs a tag. Kept out of signed profile data and saved in the encrypted vault. */
+function rememberRequireTag(assetId: string, networkId: string, address: string, required: boolean): void {
+  const key = targetKey(assetId, networkId, address);
+  if (required) state.requireTagTargets.add(key);
+  else state.requireTagTargets.delete(key);
+}
+
+const isTagRequired = (assetId: string, networkId: string, address: string): boolean =>
+  state.requireTagTargets.has(targetKey(assetId, networkId, address));
+
+const NO_URI_NOTE = (networkName: string): string =>
+  `${networkName} has no wallet link (URI) that is safe to use, so there is nothing to tap or scan. ` +
+  `Copy the address, switch your wallet to ${networkName}, and type the amount yourself.`;
 
 function randomSecpScalarHex(): string {
   const buf = new Uint8Array(32);
@@ -236,6 +304,8 @@ interface PersistedVaultPayload {
   signedProfile: SignedCreatorProfile | null;
   profileTargets: CreatorTarget[];
   replayClaims: Array<[string, string]>;
+  /** Optional (older vaults lack it): XRP receiving addresses flagged "destination tag required". */
+  requireTagKeys?: string[];
 }
 
 interface AppState {
@@ -274,6 +344,8 @@ interface AppState {
   maintainerConfig: MaintainerConfig;
   receipts: ReceiptRecord[];
   replayGuard: ReplayGuard;
+  /** targetKey() values of XRP addresses flagged as "destination tag required". */
+  requireTagTargets: Set<string>;
 }
 
 const state: AppState = {
@@ -302,6 +374,7 @@ const state: AppState = {
   maintainerConfig: DEFAULT_MAINTAINER_CONFIG,
   receipts: [],
   replayGuard: new ReplayGuard(),
+  requireTagTargets: new Set<string>(),
 };
 
 function isTargetSignedVerified(
@@ -392,8 +465,14 @@ function updateStudioContractInfo(): void {
   if (assetId === 'XRP') {
     tagWrap.classList.remove('hidden');
   } else {
+    // Destination tags exist only on the XRP Ledger: a leftover value must never travel with another coin.
     tagWrap.classList.add('hidden');
+    const tagInput = $<HTMLInputElement>('studio-tag');
+    tagInput.value = '';
+    tagInput.removeAttribute('aria-invalid');
+    $<HTMLInputElement>('studio-require-tag').checked = false;
   }
+  renderNetworkBadge($('studio-net-name'), $('studio-network-badge'), networkId);
 
   const amtInput = $<HTMLInputElement>('studio-default-amount');
   if (amtInput.dataset.userEdited !== '1') {
@@ -401,29 +480,90 @@ function updateStudioContractInfo(): void {
   }
 }
 
+/**
+ * Address of the folder this page is served from. Widgets made here point back to the same Tor, I2P or https site
+ * instead of a fixed clearnet host. Plain-http clearnet hosts and file:// pages cannot be used in embeds, so they get
+ * "." (a relative link) and a visible explanation.
+ */
+function ownHostedBase(): string {
+  const { protocol, hostname, origin, pathname } = location;
+  const dir = pathname.replace(/[^/]*$/, '').replace(/\/+$/, '');
+  const overlay = /\.(?:onion|i2p)$/.test(hostname);
+  const local = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
+  if (protocol === 'https:' || (protocol === 'http:' && (overlay || local))) return origin + dir;
+  return '.';
+}
+
+/** Tells the creator, in plain words, where visitors of the generated widget will connect to. */
+/** This page's own folder URL, remembered at start-up (a plain variable: it must not depend on DOM dataset support). */
+let ownOriginBase = '';
+
+function updateOriginNote(): void {
+  const input = $<HTMLInputElement>('studio-origin');
+  const note = $('studio-origin-note');
+  const own = ownOriginBase;
+  const value = input.value.trim();
+  let text = '';
+  if (value === '' || value === '.') {
+    text =
+      value === ''
+        ? 'The field is empty, so the generator falls back to the public GitHub Pages address (https://djshellshoxxx.github.io/GhosTip). Visitors of your widget would then connect to GitHub, which learns their IP address. Enter your own address or use the Standalone file.'
+        : 'This page is not on an https, .onion or .i2p address, so embeds will use a relative link ("."). That only works if the widget sits on the same site as GhosTip. For other sites, enter the https, .onion or .i2p address where GhosTip is hosted, or use the Standalone HTML file, which needs no hosted page.';
+  } else if (value !== own) {
+    let host = value;
+    try {
+      host = new URL(value).hostname;
+    } catch {
+      host = value;
+    }
+    const overlay = /\.(?:onion|i2p)$/.test(host);
+    text =
+      `Embeds will load the checkout and widget from ${host}, not from this page. ` +
+      (overlay
+        ? 'That is a Tor or I2P address, so visitors stay on the overlay network.'
+        : 'Whoever runs that server, and anyone watching the connection, can see which visitors open your widget (their IP address and when). ') +
+      'Use the Standalone HTML file if you want a copy that loads nothing from any server.';
+  }
+  note.textContent = text;
+  note.classList.toggle('hidden', text === '');
+}
+
 function validateStudioAddressLive(): { valid: boolean; normalizedAddress?: string; destinationTag?: number } {
   const assetId = $<HTMLSelectElement>('studio-asset').value as AssetId;
   const networkId = $<HTMLSelectElement>('studio-network').value;
-  const address = $<HTMLInputElement>('studio-address').value.trim();
-  const destinationTag = $<HTMLInputElement>('studio-tag').value.trim() || undefined;
+  const addressInput = $<HTMLInputElement>('studio-address');
+  const tagInput = $<HTMLInputElement>('studio-tag');
+  const address = addressInput.value.trim();
+  const destinationTag = studioTagFor(assetId);
+  const requireTag = studioRequireTag(assetId);
   const fb = $('studio-addr-feedback');
+  addressInput.removeAttribute('aria-invalid');
+  tagInput.removeAttribute('aria-invalid');
 
   if (!address) {
-    fb.className = 'muted small-text';
-    fb.textContent = 'Paste a public receiving address for immediate cryptographic checksum and network validation.';
+    setStatus(fb, 'muted', 'Select a coin and paste a public address for an immediate checksum and network check.');
     return { valid: false };
   }
 
-  const res = validateDestination(assetId, networkId, { address, destinationTag });
+  const res = validateDestination(assetId, networkId, withRequireTag({ address, destinationTag }, requireTag));
   if (!res.valid) {
-    fb.className = 'banner-err small-text';
-    fb.textContent = res.error ?? t(state.locale, 'addressInvalid');
+    const tagProblem = assetId === 'XRP' && /destination tag/i.test(res.error ?? '');
+    (tagProblem ? tagInput : addressInput).setAttribute('aria-invalid', 'true');
+    setStatus(
+      fb,
+      'err',
+      tagProblem
+        ? `${res.error ?? 'Invalid destination tag.'} Enter the tag your exchange or wallet showed next to the address.`
+        : explainAddressProblem(assetId, networkId, address, res.error)
+    );
     return { valid: false };
   }
 
-  fb.className = 'banner-ok small-text';
-  const warnText = res.warnings.length > 0 ? ` Note: ${res.warnings[0]}` : '';
-  fb.textContent = `${t(state.locale, 'addressValid')} (${res.addressType ?? 'verified'}).${warnText}`;
+  const netName = getNetwork(networkId)?.name ?? networkId;
+  // The destination-tag warning matters most for XRP; show it ahead of other notes.
+  const orderedWarnings = [...res.warnings].sort((a, b) => Number(/destination tag/i.test(b)) - Number(/destination tag/i.test(a)));
+  const warnText = orderedWarnings.length > 0 ? ` Note: ${orderedWarnings.slice(0, 2).join(' Note: ')}` : '';
+  setStatus(fb, 'ok', `${t(state.locale, 'addressValid')} (${res.addressType ?? 'verified'}). It is a ${getAsset(assetId)?.name ?? assetId} address on ${netName}.${warnText}`);
   return {
     valid: true,
     normalizedAddress: res.normalizedAddress,
@@ -437,6 +577,7 @@ function renderActiveEmbedTab(): void {
     const isSelected = btn.dataset.embedTab === state.activeEmbedTab;
     btn.setAttribute('aria-selected', isSelected ? 'true' : 'false');
     btn.tabIndex = isSelected ? 0 : -1;
+    if (isSelected) $('embed-panel').setAttribute('aria-labelledby', btn.id);
   }
   if (!state.lastEmbeds) {
     out.value = '';
@@ -453,7 +594,8 @@ function handleGenerateWidget(): void {
   const assetId = $<HTMLSelectElement>('studio-asset').value as AssetId;
   const networkId = $<HTMLSelectElement>('studio-network').value;
   const address = $<HTMLInputElement>('studio-address').value.trim();
-  const destinationTag = $<HTMLInputElement>('studio-tag').value.trim() || undefined;
+  const destinationTag = studioTagFor(assetId);
+  const requireTag = studioRequireTag(assetId);
   const creatorName = $<HTMLInputElement>('studio-name').value.trim();
   const bio = $<HTMLTextAreaElement>('studio-bio').value.trim();
   const defaultAmountDecimal = $<HTMLInputElement>('studio-default-amount').value.trim();
@@ -464,11 +606,18 @@ function handleGenerateWidget(): void {
   const presets = parseStudioPresets();
 
   try {
-    const valCheck = validateDestination(assetId, networkId, { address, destinationTag });
+    const valCheck = validateDestination(assetId, networkId, withRequireTag({ address, destinationTag }, requireTag));
     if (!valCheck.valid || !valCheck.normalizedAddress) {
-      throw new Error(valCheck.error ?? 'Invalid receiving address.');
+      validateStudioAddressLive();
+      $<HTMLInputElement>('studio-address').focus();
+      throw new Error(
+        address
+          ? explainAddressProblem(assetId, networkId, address, valCheck.error)
+          : 'Paste your public receiving address first. The widget cannot be created without it.'
+      );
     }
     const normTag = valCheck.embeddedDestinationTag !== undefined ? String(valCheck.embeddedDestinationTag) : destinationTag;
+    rememberRequireTag(assetId, networkId, valCheck.normalizedAddress, requireTag);
     const useSigned = isTargetSignedVerified(
       { assetId, networkId, address: valCheck.normalizedAddress, destinationTag: normTag },
       creatorName,
@@ -489,7 +638,7 @@ function handleGenerateWidget(): void {
       bio,
       assetId,
       networkId,
-      target: { address: valCheck.normalizedAddress, destinationTag: normTag },
+      target: withRequireTag({ address: valCheck.normalizedAddress, destinationTag: normTag }, requireTag),
       defaultAmountDecimal,
       presets,
       accentColor,
@@ -497,26 +646,86 @@ function handleGenerateWidget(): void {
       hostedOrigin,
       includeQr: true,
       signedProfile: useSigned ? state.signedProfile! : undefined,
-      extraTargets,
+      extraTargets: extraTargets.map((t) => withRequireTag(t, isTagRequired(t.assetId, t.networkId, t.address))),
     });
     state.lastEmbeds = embeds;
     renderActiveEmbedTab();
-    mountSafeSvg(qrWrap, embeds.qrSvg);
+    if (embeds.walletUri === undefined && getNetwork(networkId)?.testnet) {
+      // A bare address QR on a test network would be read by wallets as a mainnet payee: show text instead.
+      qrWrap.replaceChildren();
+      const note = document.createElement('span');
+      note.className = 'muted small-text';
+      note.textContent = `No QR code for ${embeds.networkName}. ${NO_URI_NOTE(embeds.networkName)}`;
+      qrWrap.appendChild(note);
+      $('embed-qr-caption').replaceChildren();
+    } else {
+      mountSafeSvg(qrWrap, embeds.qrSvg);
+      qrWrap.querySelector('svg')?.setAttribute('aria-describedby', 'embed-qr-caption');
+      setQrCaption($('embed-qr-caption'), embeds.walletUri ?? embeds.normalizedAddress, {
+        addressOnly: embeds.walletUri === undefined,
+        destinationTag: embeds.destinationTag,
+      });
+    }
     warningsEl.replaceChildren();
     for (const w of embeds.warnings) {
       const p = document.createElement('p');
       p.textContent = `• ${w}`;
       warningsEl.appendChild(p);
     }
-    statusEl.className = 'banner-ok small-text';
-    statusEl.textContent =
+    const summaryRows: ReviewRow[] = [
+      { label: 'Coin', value: `${getAsset(assetId)?.name ?? assetId} (${embeds.assetId})` },
+      { label: 'Network', value: embeds.networkName, badge: networkBadgeFor(networkId) },
+      { label: 'Receiving address', value: embeds.normalizedAddress, code: true },
+    ];
+    if (embeds.destinationTag !== undefined) summaryRows.push({ label: 'Destination tag', value: String(embeds.destinationTag) });
+    if (embeds.contractOrMint) summaryRows.push({ label: 'Token contract', value: embeds.contractOrMint, code: true });
+    summaryRows.push({
+      label: 'Suggested amount',
+      value: `${defaultAmountDecimal || (getAsset(assetId)?.isStablecoin ? '10' : '0.01')} ${embeds.assetId}`,
+    });
+    summaryRows.push({
+      label: 'Profile',
+      value: useSigned ? 'Ed25519 signed' : 'Unsigned (works fine; supporters should confirm your address another way)',
+    });
+    const originInput = $<HTMLInputElement>('studio-origin');
+    if (originInput.value.trim() !== ownOriginBase) {
+      summaryRows.push({
+        label: 'Hosted page',
+        value: originInput.value.trim() || 'GitHub Pages (default)',
+        code: true,
+      });
+    }
+    renderReviewList(
+      $('embed-summary-list'),
+      summaryRows,
+      "Compare the network and address with your wallet's Receive screen. Money sent on the wrong network can be lost for good."
+    );
+    $('embed-summary').classList.remove('hidden');
+    $('embed-empty-hint').classList.add('hidden');
+    setStatus(
+      statusEl,
+      'ok',
       `Validated ${embeds.assetId} on ${embeds.networkName}. All 7 embed formats and offline SVG QR ready` +
-      (useSigned ? ' (Ed25519 Signed).' : ' (Unsigned Preview).');
+        (useSigned ? ' (Ed25519 Signed).' : ' (Unsigned Preview).') +
+        ' Review the summary, then copy your code.'
+    );
   } catch (err) {
     state.lastEmbeds = null;
     renderActiveEmbedTab();
-    statusEl.className = 'banner-err small-text';
-    statusEl.textContent = err instanceof Error ? err.message : 'Widget generation failed.';
+    $('embed-summary').classList.add('hidden');
+    $('embed-empty-hint').classList.remove('hidden');
+    const raw = err instanceof Error ? err.message : 'Widget generation failed.';
+    const failure = /amount|decimal|fractional/i.test(raw)
+      ? explainAmountProblem(
+          defaultAmountDecimal,
+          getSupportedPair(assetId, networkId)?.decimals ?? 8,
+          raw,
+          { assetId, networkId }
+        )
+      : raw;
+    setStatus(statusEl, 'err', failure);
+    if (/amount/i.test(raw)) revealAndFocus('studio-default-amount', true);
+    else if (/display name/i.test(failure)) revealAndFocus('studio-name', true);
   }
 }
 
@@ -564,7 +773,7 @@ function updateCheckoutSummary(): void {
 
   let creatorAtomic: bigint | null = null;
   try {
-    creatorAtomic = parseDecimalToAtomic(amtRaw, pair.decimals);
+    creatorAtomic = parseAmountAtomic(amtRaw, pair.decimals, assetId, networkId);
   } catch {
     creatorAtomic = null;
   }
@@ -574,24 +783,146 @@ function updateCheckoutSummary(): void {
   $('sum-maintainer').textContent = `${formatAtomicToDecimal(maintAtomic, pair.decimals)} ${assetId}`;
   $('sum-total').textContent = creatorAtomic !== null ? `${formatAtomicToDecimal(creatorAtomic + maintAtomic, pair.decimals)} ${assetId}` : '—';
 
-  const presetsEl = $('donate-presets');
-  presetsEl.replaceChildren();
-  const presets = asset.isStablecoin
-    ? ['5', '15', '50', '100']
-    : (assetId === 'DOGE' || assetId === 'XRP' || assetId === 'TRX')
-      ? ['1', '5', '25', '100']
-      : ['0.005', '0.01', '0.05', '0.1'];
-  for (const val of presets) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'button small';
-    btn.textContent = `${val} ${assetId}`;
-    btn.addEventListener('click', () => {
-      $<HTMLInputElement>('donate-amount').value = val;
-      updateCheckoutSummary();
-    });
-    presetsEl.appendChild(btn);
+  renderNetworkBadge($('donate-net-name'), $('donate-network-badge'), networkId);
+
+  const amountInput = $<HTMLInputElement>('donate-amount');
+  const amountFb = $('donate-amount-feedback');
+  if (creatorAtomic === null && amtRaw !== '') {
+    let technical = 'Enter a positive amount.';
+    try {
+      parseAmountAtomic(amtRaw, pair.decimals, assetId, networkId);
+    } catch (err) {
+      technical = err instanceof Error ? err.message : technical;
+    }
+    amountInput.setAttribute('aria-invalid', 'true');
+    setStatus(amountFb, 'err', explainAmountProblem(amtRaw, pair.decimals, technical, { assetId, networkId }));
+  } else if (creatorAtomic === null) {
+    amountInput.setAttribute('aria-invalid', 'true');
+    setStatus(amountFb, 'err', 'Enter how much you want to send, for example 0.01');
+  } else {
+    amountInput.removeAttribute('aria-invalid');
+    amountFb.className = 'muted small-text';
+    amountFb.textContent = '';
   }
+
+  // Rebuild presets only when the coin changes so a focused preset button is not destroyed by its own click.
+  const presetsEl = $('donate-presets');
+  if (presetsEl.dataset.forAsset !== assetId) {
+    presetsEl.dataset.forAsset = assetId;
+    presetsEl.replaceChildren();
+    const presets = asset.isStablecoin
+      ? ['5', '15', '50', '100']
+      : (assetId === 'DOGE' || assetId === 'XRP' || assetId === 'TRX')
+        ? ['1', '5', '25', '100']
+        : ['0.005', '0.01', '0.05', '0.1'];
+    for (const val of presets) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'button small';
+      btn.textContent = `${val} ${assetId}`;
+      btn.addEventListener('click', () => {
+        $<HTMLInputElement>('donate-amount').value = val;
+        onCheckoutInputsChanged();
+      });
+      presetsEl.appendChild(btn);
+    }
+  }
+  updateCheckoutReview();
+}
+
+/** Recipient the checkout would pay for the currently selected coin and network. */
+function resolveCheckoutRecipient(
+  assetId: AssetId,
+  networkId: string
+): { address: string; destinationTag: string | undefined; requireDestinationTag: boolean } {
+  // Only fall back to studio-address if studio currently targets the exact same asset+network
+  const studioMatches =
+    $<HTMLSelectElement>('studio-asset').value === assetId &&
+    $<HTMLSelectElement>('studio-network').value === networkId;
+  const usingActiveTarget = Boolean(state.activeCheckoutTarget.address);
+  const address = usingActiveTarget
+    ? state.activeCheckoutTarget.address
+    : (studioMatches ? $<HTMLInputElement>('studio-address').value.trim() : '');
+  const destinationTag =
+    assetId !== 'XRP'
+      ? undefined
+      : usingActiveTarget
+        ? state.activeCheckoutTarget.destinationTag
+        : (studioMatches ? studioTagFor(assetId) : undefined);
+  const requireDestinationTag = assetId === 'XRP' && Boolean(address) && (isTagRequired(assetId, networkId, address) || (studioMatches && studioRequireTag(assetId)));
+  return { address, destinationTag, requireDestinationTag };
+}
+
+/**
+ * "Review before you send": recipient, coin, network (with testnet badge), exact amount and fee note, read from the
+ * locked PaymentRequest once prepared, otherwise shown as a draft preview of the current selections.
+ */
+function updateCheckoutReview(): void {
+  const assetId = $<HTMLSelectElement>('donate-asset').value as AssetId;
+  const networkId = $<HTMLSelectElement>('donate-network').value;
+  const pair = getSupportedPair(assetId, networkId);
+  const net = getNetwork(networkId);
+  if (!pair || !net) return;
+
+  const locked = state.lastPaymentReq;
+  const lockedIntent = state.lastIntent;
+  const stateEl = $('checkout-review-state');
+  const rows: ReviewRow[] = [];
+  let atomicNote = '';
+
+  const recipient: { address: string; destinationTag: string | undefined } = locked
+    ? { address: locked.recipient, destinationTag: locked.destinationTag !== undefined ? String(locked.destinationTag) : undefined }
+    : resolveCheckoutRecipient(assetId, networkId);
+
+  let amountText: string;
+  if (locked) {
+    amountText = `${locked.amountDecimal} ${locked.assetId}`;
+    atomicNote = `Sent as exactly ${locked.amountAtomic} base units (${pair.decimals} decimal places).`;
+  } else {
+    try {
+      const atomic = parseAmountAtomic($<HTMLInputElement>('donate-amount').value.trim(), pair.decimals, assetId, networkId);
+      amountText = `${formatAtomicToDecimal(atomic, pair.decimals)} ${assetId}`;
+      atomicNote = `Will be sent as exactly ${atomic.toString()} base units (${pair.decimals} decimal places).`;
+    } catch {
+      amountText = 'Enter a valid amount above';
+    }
+  }
+
+  rows.push({ label: 'Creator receives', value: amountText });
+  rows.push({ label: 'Coin', value: `${getAsset(assetId)?.name ?? assetId} (${assetId})` });
+  rows.push({ label: 'Network', value: net.name, badge: networkBadgeFor(networkId) });
+  rows.push({
+    label: 'To (recipient)',
+    value: recipient.address || 'No creator address loaded yet. Paste one in step 1, then press "Load into Donor Checkout".',
+    code: Boolean(recipient.address),
+  });
+  if (recipient.destinationTag) rows.push({ label: 'Destination tag', value: recipient.destinationTag });
+  if (pair.contractOrMint) rows.push({ label: 'Token contract', value: pair.contractOrMint, code: true });
+  const maintCheckbox = $<HTMLInputElement>('maintainer-checkbox');
+  const maintIncluded = locked && lockedIntent
+    ? lockedIntent.maintainerSupport.authorized
+    : maintCheckbox.checked && !maintCheckbox.disabled;
+  rows.push({
+    label: 'Maintainer support',
+    value: maintIncluded ? `Included: +${MAINTAINER_SUGGESTED_UNITS} ${assetId} as a separate transfer` : 'Not included',
+  });
+  rows.push({ label: 'Network fee', value: 'Not included. Your wallet shows the exact fee before you confirm.' });
+  renderReviewList($('checkout-review-list'), rows, atomicNote || undefined);
+
+  if (locked) {
+    setStatus(stateEl, 'muted', 'Locked. This is exactly what will be handed to your wallet. If anything looks wrong, change it above and prepare again.');
+  } else {
+    setStatus(stateEl, 'muted', 'Draft. Press "Prepare Verified Payment Request" to lock these details, then confirm them again in your wallet.');
+  }
+}
+
+/** Any edit to amount or maintainer choice invalidates a previously prepared request (prevents a stale amount being sent). */
+function onCheckoutInputsChanged(): void {
+  if (state.lastPaymentReq) {
+    clearCheckoutPaymentState();
+    setStatus($('checkout-status'), 'info', 'You changed the amount or options, so the earlier request was cleared. Press "Prepare Verified Payment Request" again.');
+  }
+  updateCheckoutSummary();
 }
 
 function clearCheckoutPaymentState(): void {
@@ -607,6 +938,7 @@ function clearCheckoutPaymentState(): void {
   maintPanel.replaceChildren();
   maintPanel.classList.add('hidden');
   $('checkout-qr-box').replaceChildren();
+  $('checkout-qr-caption').replaceChildren();
   const statusEl = $('checkout-status');
   statusEl.textContent = '';
   statusEl.className = 'muted small-text';
@@ -616,6 +948,7 @@ function clearCheckoutPaymentState(): void {
   $('eip1193-send-btn').classList.add('hidden');
   $('solana-send-btn').classList.add('hidden');
   $('tronlink-send-btn').classList.add('hidden');
+  updateCheckoutReview();
 }
 
 function updateCheckoutTagDisplay(tag: string | undefined): void {
@@ -677,10 +1010,26 @@ function loadCheckoutTarget(opts: AppState['activeCheckoutTarget']): void {
   state.activeCheckoutTarget = opts;
   $('checkout-creator-name').textContent = opts.name;
   $('checkout-creator-bio').textContent = opts.bio;
-  $('checkout-sig-pill').textContent = opts.signedVerified ? 'ED25519 VERIFIED' : 'UNSIGNED PREVIEW';
+  const signerKey = opts.signedVerified ? state.signedProfile?.publicKeyHex : undefined;
+  const fingerprint = signerKey ? keyFingerprint(signerKey) : '';
+  $('checkout-sig-pill').textContent = opts.signedVerified
+    ? fingerprint
+      ? `ED25519 VERIFIED · KEY ${fingerprint}`
+      : 'ED25519 VERIFIED'
+    : 'UNSIGNED PREVIEW';
   $('checkout-sig-status').textContent = opts.signedVerified
-    ? 'Cryptographic Ed25519 signature verified locally against the creator public key.'
+    ? fingerprint
+      ? signatureAdvice(fingerprint)
+      : 'Ed25519 signature verified locally, but the signer key could not be read. Verify the creator address through an independent channel.'
     : 'Unsigned creator target. Verify the address through an independent channel before sending.';
+  const keyWrap = $('checkout-sig-key-wrap');
+  if (signerKey) {
+    $<HTMLInputElement>('checkout-sig-key').value = signerKey;
+    keyWrap.classList.remove('hidden');
+  } else {
+    $<HTMLInputElement>('checkout-sig-key').value = '';
+    keyWrap.classList.add('hidden');
+  }
 
   $<HTMLSelectElement>('donate-asset').value = opts.assetId;
   populateNetworksForAsset(opts.assetId, $<HTMLSelectElement>('donate-network'));
@@ -786,12 +1135,12 @@ function renderMaintainerPaymentPanel(
   copyBtn.className = 'button small';
   copyBtn.textContent = 'Copy Maintainer Address';
   copyBtn.addEventListener('click', async () => {
-    await copyTextWithRangeFallback(
+    await copyWithFeedback(
       maintReq.recipient,
       addrWrap,
       maintStatus,
       'Maintainer receiving address copied. Double-check every character in your wallet.',
-      'Clipboard unavailable; maintainer address selected above for manual Ctrl+C / Cmd+C.'
+      'maintainer address'
     );
   });
   actions.appendChild(copyBtn);
@@ -837,8 +1186,7 @@ function renderMaintainerPaymentPanel(
           maintStatus.className = 'banner-ok small-text';
           maintStatus.textContent = `Maintainer support signed & broadcast tx ${res.txHash}. Creator donation remains separate.`;
         } catch (err) {
-          maintStatus.className = 'banner-err small-text';
-          maintStatus.textContent = err instanceof Error ? err.message : 'Maintainer wallet authorization cancelled or failed.';
+          setStatus(maintStatus, 'err', explainWalletError(err, maintReq.networkName, 'Maintainer wallet authorization cancelled or failed. Nothing was sent.'));
         } finally {
           state.sendingMaintainerTx = false;
         }
@@ -881,8 +1229,7 @@ function renderMaintainerPaymentPanel(
           maintStatus.className = 'banner-ok small-text';
           maintStatus.textContent = `Maintainer support signed & broadcast tx ${res.signature}. Creator donation remains separate.`;
         } catch (err) {
-          maintStatus.className = 'banner-err small-text';
-          maintStatus.textContent = err instanceof Error ? err.message : 'Maintainer Solana authorization cancelled or failed.';
+          setStatus(maintStatus, 'err', explainWalletError(err, maintReq.networkName, 'Maintainer Solana authorization cancelled or failed. Nothing was sent.'));
         } finally {
           state.sendingMaintainerTx = false;
         }
@@ -925,8 +1272,7 @@ function renderMaintainerPaymentPanel(
           maintStatus.className = 'banner-ok small-text';
           maintStatus.textContent = `Maintainer support signed & broadcast tx ${res.txHash}. Creator donation remains separate.`;
         } catch (err) {
-          maintStatus.className = 'banner-err small-text';
-          maintStatus.textContent = err instanceof Error ? err.message : 'Maintainer TronLink authorization cancelled or failed.';
+          setStatus(maintStatus, 'err', explainWalletError(err, maintReq.networkName, 'Maintainer TronLink authorization cancelled or failed. Nothing was sent.'));
         } finally {
           state.sendingMaintainerTx = false;
         }
@@ -952,22 +1298,15 @@ function handleBuildPaymentRequest(): void {
   const assetId = $<HTMLSelectElement>('donate-asset').value as AssetId;
   const networkId = $<HTMLSelectElement>('donate-network').value;
   const amountDec = $<HTMLInputElement>('donate-amount').value.trim();
-
-  // Only fall back to studio-address if studio currently targets the exact same asset+network
-  const studioMatches =
-    $<HTMLSelectElement>('studio-asset').value === assetId &&
-    $<HTMLSelectElement>('studio-network').value === networkId;
-  const usingActiveTarget = Boolean(state.activeCheckoutTarget.address);
-  const address = usingActiveTarget
-    ? state.activeCheckoutTarget.address
-    : (studioMatches ? $<HTMLInputElement>('studio-address').value.trim() : '');
-  const destinationTag = usingActiveTarget
-    ? state.activeCheckoutTarget.destinationTag
-    : (studioMatches ? $<HTMLInputElement>('studio-tag').value.trim() || undefined : undefined);
+  const { address, destinationTag, requireDestinationTag } = resolveCheckoutRecipient(assetId, networkId);
 
   if (!address) {
-    statusEl.className = 'banner-err small-text';
-    statusEl.textContent = `Paste a valid ${assetId} receiving address in Creator Studio first, then click Load into Donor Checkout.`;
+    setStatus(
+      statusEl,
+      'err',
+      `There is no ${assetId} receiving address to pay yet. Paste the creator's public ${assetId} address in "Create widget" above, then press "Load into Donor Checkout".`
+    );
+    revealAndFocus('studio-address');
     return;
   }
 
@@ -976,7 +1315,7 @@ function handleBuildPaymentRequest(): void {
     const intent = createDonationIntent({
       assetId,
       networkId,
-      creatorRecipient: { address, destinationTag },
+      creatorRecipient: withRequireTag({ address, destinationTag }, requireDestinationTag),
       creatorAmountDecimal: amountDec,
       includeMaintainerSupport: maintChecked,
       maintainerExplicitConsent: maintChecked,
@@ -987,15 +1326,32 @@ function handleBuildPaymentRequest(): void {
       networkId,
       target: intent.creatorRecipient,
       amountAtomic: BigInt(intent.creatorAmountAtomic),
-      label: state.activeCheckoutTarget.name,
+      label: toSafeUriLabel(state.activeCheckoutTarget.name),
     });
     const maintReq = createMaintainerPaymentRequest(intent);
 
     state.lastIntent = intent;
     state.lastPaymentReq = req;
+    $<HTMLInputElement>('donate-amount').removeAttribute('aria-invalid');
     $('checkout-address-display').textContent = req.recipient;
     updateCheckoutTagDisplay(req.destinationTag !== undefined ? String(req.destinationTag) : undefined);
-    mountSafeSvg(qrBox, generateQrSvg(req.uri ?? req.recipient, `${assetId} payment QR for ${req.networkName}`));
+    const testnetNet = getNetwork(networkId)?.testnet === true;
+    if (!req.uri && testnetNet) {
+      // No URI on a test network: a bare-address QR would be read as a mainnet payee, so show text, not a QR.
+      qrBox.replaceChildren();
+      const note = document.createElement('span');
+      note.className = 'muted small-text';
+      note.textContent = `No QR code for ${req.networkName}.`;
+      qrBox.appendChild(note);
+      $('checkout-qr-caption').replaceChildren();
+    } else {
+      mountSafeSvg(qrBox, generateQrSvg(req.uri ?? req.recipient, `${assetId} payment QR for ${req.networkName}`));
+      qrBox.querySelector('svg')?.setAttribute('aria-describedby', 'checkout-qr-caption');
+      setQrCaption($('checkout-qr-caption'), req.uri ?? req.recipient, {
+        addressOnly: !req.uri || req.copyFallbackRequired,
+        destinationTag: req.destinationTag,
+      });
+    }
 
     warningsBox.replaceChildren();
     const uniqueWarnings = Array.from(new Set([...intent.warnings, ...req.warnings].filter(Boolean)));
@@ -1018,7 +1374,9 @@ function handleBuildPaymentRequest(): void {
       uriBox.classList.remove('hidden');
     } else {
       uriLink.classList.add('hidden');
-      uriBox.textContent = `Copy-and-Verify: ${req.recipient}${req.destinationTag !== undefined ? ` | Destination Tag: ${req.destinationTag}` : ''} | Amount: ${req.amountDecimal} ${assetId}`;
+      uriBox.textContent =
+        (!req.uri ? `${NO_URI_NOTE(req.networkName)}\n` : '') +
+        `Copy-and-Verify: ${req.recipient}${req.destinationTag !== undefined ? ` | Destination Tag: ${req.destinationTag}` : ''} | Amount: ${req.amountDecimal} ${assetId}`;
       uriBox.classList.remove('hidden');
     }
 
@@ -1027,12 +1385,24 @@ function handleBuildPaymentRequest(): void {
     solBtn.classList.toggle('hidden', !(req.walletAction.kind === 'solana-wallet-standard' && caps.supportsDirectSend));
     trxBtn.classList.toggle('hidden', !(req.walletAction.kind === 'tronlink' && caps.supportsDirectSend));
     renderMaintainerPaymentPanel(intent, maintReq, caps.supportsDirectSend);
+    updateCheckoutReview();
 
-    statusEl.className = 'banner-ok small-text';
-    statusEl.textContent = `Payment intent ${intent.intentId} prepared (${req.amountDecimal} ${assetId} on ${req.networkName}). Confirm recipient in your wallet before signing.`;
+    setStatus(
+      statusEl,
+      'ok',
+      `Payment intent ${intent.intentId} prepared (${req.amountDecimal} ${assetId} on ${req.networkName}${getNetwork(networkId)?.testnet ? ', TESTNET' : ''}). ` +
+        (req.uri ? 'Confirm recipient in your wallet before signing.' : 'This network has no wallet link: copy the address manually, then confirm the recipient in your wallet before signing.')
+    );
   } catch (err) {
-    statusEl.className = 'banner-err small-text';
-    statusEl.textContent = err instanceof Error ? err.message : 'Could not build payment request.';
+    const msg = err instanceof Error ? err.message : 'Could not build payment request.';
+    setStatus(statusEl, 'err', msg);
+    if (/amount|decimal|fractional/i.test(msg)) {
+      const decimals = getSupportedPair(assetId, networkId)?.decimals ?? 8;
+      setStatus(statusEl, 'err', explainAmountProblem(amountDec, decimals, msg, { assetId, networkId }));
+      const amountInput = $<HTMLInputElement>('donate-amount');
+      amountInput.setAttribute('aria-invalid', 'true');
+      amountInput.focus();
+    }
   }
 }
 
@@ -1150,36 +1520,135 @@ function applyImportedProfile(prof: CreatorProfile, verified: boolean): void {
   }
 }
 
-function hydrateFromUrl(): void {
+function showLinkLoaded(name: string, assetId: AssetId, networkId: string, ignoredTag?: string): void {
+  const banner = $('link-loaded');
+  banner.replaceChildren();
+  banner.className = 'notice';
+  const net = getNetwork(networkId);
+  banner.appendChild(
+    document.createTextNode(
+      `You opened a payment link for ${name}: ${getAsset(assetId)?.name ?? assetId} on ${net?.name ?? networkId}${net?.testnet ? ' (TESTNET, no real value)' : ''}. ` +
+        (ignoredTag !== undefined
+          ? `The link also carried a destination tag (${ignoredTag.slice(0, 20)}), but ${getAsset(assetId)?.name ?? assetId} does not use tags, so it was ignored. Check the address with the creator if you expected a tag. `
+          : '')
+    )
+  );
+  const a = document.createElement('a');
+  a.href = '#donate';
+  a.textContent = 'Go to checkout';
+  banner.appendChild(a);
+}
+
+/** A payment link that cannot be used is reported visibly (and announced), never silently dropped. */
+function showLinkProblem(message: string): void {
+  setStatus($('link-loaded'), 'err', message);
+}
+
+/** Plain-language result of the payment URI inspector, including the "network was guessed" and parser warnings. */
+type UriInspection = ReturnType<typeof parsePaymentUri> & { networkAssumed?: boolean; warnings?: string[] };
+
+function renderUriInspection(el: HTMLElement, res: UriInspection): void {
+  const parts: string[] = [];
+  if (!res.valid) {
+    setStatus(el, 'err', `Not safe to open. ${res.error ?? 'The payment link could not be understood.'}`);
+    return;
+  }
+  const netName = res.networkId ? (getNetwork(res.networkId)?.name ?? res.networkId) : 'an unknown network';
+  parts.push(
+    `Understood: ${res.assetId ?? 'coin'} on ${netName}${res.networkId && getNetwork(res.networkId)?.testnet ? ' (TESTNET, no real value)' : ''}` +
+      (res.amountDecimal ? `, amount ${res.amountDecimal} ${res.assetId ?? ''}`.trimEnd() : ', no amount set')
+  );
+  const extra = res.warnings ?? [];
+  if (res.networkAssumed) {
+    parts.push(
+      `The link does not name a network, so ${netName} was assumed. Open your wallet and check which network it is on before you send.`
+    );
+  }
+  for (const w of extra) {
+    if (!(res.networkAssumed && /ASSUMED/.test(w))) parts.push(w);
+  }
+  setStatus(el, res.networkAssumed || extra.length > 0 ? 'info' : 'ok', parts.join(' '));
+}
+
+/** Opens the collapsed advanced section (or details ancestor) that a #hash / nav link points at. */
+function openDisclosureForHash(): void {
+  const raw = location.hash.slice(1);
+  if (!raw || raw.includes('=')) return;
+  let id = raw;
+  try {
+    id = decodeURIComponent(raw);
+  } catch {
+    // keep raw
+  }
+  const target = document.getElementById(id);
+  if (!target) return;
+  openAncestorDetails(target);
+  const own = target.matches('section') ? target.querySelector<HTMLDetailsElement>(':scope > details.disclosure') : null;
+  if (own) own.open = true;
+}
+
+/**
+ * Payment-link parameters from `?asset=..&to=..` (legacy) and `#asset=..&to=..` (preferred: a fragment is never sent
+ * to the web server, so the address stays between the donor and the page). The fragment wins when both are present.
+ * `#profile=` / `#p=` fragments are a different format handled separately.
+ */
+function readLinkParams(): URLSearchParams {
   const params = new URLSearchParams(location.search);
+  const hash = location.hash.slice(1);
+  if (hash.includes('=') && !/^(?:profile|p)=/.test(hash)) {
+    for (const [k, v] of new URLSearchParams(hash)) params.set(k, v);
+  }
+  return params;
+}
+
+function hydrateFromUrl(): void {
+  const params = readLinkParams();
   const qAsset = params.get('asset') as AssetId | null;
   const qNetwork = params.get('network');
   const qTo = params.get('to');
-  const qTag = params.get('tag') || undefined;
+  const rawTag = params.get('tag') || undefined;
+  // Destination tags exist only on the XRP Ledger. For any other coin the tag is dropped, and the donor is told.
+  const qTag = qAsset === 'XRP' ? rawTag : undefined;
+  const ignoredTag = rawTag !== undefined && qAsset !== 'XRP' ? rawTag : undefined;
   const qAmount = params.get('amount');
   const qName = params.get('name');
 
-  if (qAsset && qNetwork && qTo) {
-    const check = validateDestination(qAsset, qNetwork, { address: qTo, destinationTag: qTag });
-    if (check.valid && check.normalizedAddress) {
-      $<HTMLSelectElement>('studio-asset').value = qAsset;
-      populateNetworksForAsset(qAsset, $<HTMLSelectElement>('studio-network'));
-      $<HTMLSelectElement>('studio-network').value = qNetwork;
-      $<HTMLInputElement>('studio-address').value = check.normalizedAddress;
-      if (qTag) $<HTMLInputElement>('studio-tag').value = qTag;
-      if (qName) $<HTMLInputElement>('studio-name').value = qName.slice(0, 80);
-      if (qAmount) $<HTMLInputElement>('donate-amount').value = qAmount;
-      updateStudioContractInfo();
-      validateStudioAddressLive();
-      loadCheckoutTarget({
-        name: (qName || 'Creator').slice(0, 80),
-        bio: 'Loaded from verified payment link parameters.',
-        assetId: qAsset,
-        networkId: qNetwork,
-        address: check.normalizedAddress,
-        destinationTag: check.embeddedDestinationTag !== undefined ? String(check.embeddedDestinationTag) : qTag,
-        signedVerified: false,
-      });
+  if (qAsset || qNetwork || qTo) {
+    if (!(qAsset && qNetwork && qTo)) {
+      showLinkProblem('The payment link is incomplete (it needs a coin, a network and an address), so nothing was loaded. Ask the creator for a fresh link.');
+    } else {
+      let check: ReturnType<typeof validateDestination>;
+      try {
+        check = validateDestination(qAsset, qNetwork, { address: qTo, destinationTag: qTag });
+      } catch {
+        check = { valid: false, error: `Unsupported coin or network (${String(qAsset).slice(0, 12)} on ${String(qNetwork).slice(0, 40)}).`, warnings: [] };
+      }
+      if (check.valid && check.normalizedAddress) {
+        $<HTMLSelectElement>('studio-asset').value = qAsset;
+        populateNetworksForAsset(qAsset, $<HTMLSelectElement>('studio-network'));
+        $<HTMLSelectElement>('studio-network').value = qNetwork;
+        $<HTMLInputElement>('studio-address').value = check.normalizedAddress;
+        $<HTMLInputElement>('studio-tag').value = qTag ?? '';
+        if (qName) $<HTMLInputElement>('studio-name').value = qName.slice(0, 80);
+        if (qAmount) $<HTMLInputElement>('donate-amount').value = qAmount;
+        updateStudioContractInfo();
+        if (qTag) $<HTMLInputElement>('studio-tag').value = qTag;
+        validateStudioAddressLive();
+        loadCheckoutTarget({
+          name: (qName || 'Creator').slice(0, 80),
+          bio: 'Loaded from verified payment link parameters.',
+          assetId: qAsset,
+          networkId: qNetwork,
+          address: check.normalizedAddress,
+          destinationTag: check.embeddedDestinationTag !== undefined ? String(check.embeddedDestinationTag) : qTag,
+          signedVerified: false,
+        });
+        showLinkLoaded((qName || 'Creator').slice(0, 80), qAsset, qNetwork, ignoredTag);
+      } else {
+        showLinkProblem(
+          `This payment link could not be used, so nothing was loaded: ${explainAddressProblem(qAsset, qNetwork, qTo, check.error)} Ask the creator for a fresh link.`
+        );
+      }
     }
   }
 
@@ -1198,9 +1667,15 @@ function hydrateFromUrl(): void {
         prof = decoded as CreatorProfile;
       }
       applyImportedProfile(prof, verified);
+      const first = prof.targets[0];
+      if (first) showLinkLoaded(prof.name, first.assetId, first.networkId);
     } catch (err) {
-      $('profile-crypto-status').textContent =
-        'Ignored invalid/tampered URL profile fragment: ' + (err instanceof Error ? err.message : 'invalid');
+      setStatus(
+        $('profile-crypto-status'),
+        'err',
+        'Ignored invalid/tampered URL profile fragment: ' + (err instanceof Error ? err.message : 'invalid')
+      );
+      openAncestorDetails($('profile-crypto-status'));
     }
   }
 }
@@ -1212,6 +1687,7 @@ function buildVaultPayload(): PersistedVaultPayload {
     signedProfile: state.signedProfile,
     profileTargets: state.profileTargets,
     replayClaims: state.replayGuard.exportEntries(),
+    requireTagKeys: Array.from(state.requireTagTargets),
   };
 }
 
@@ -1222,6 +1698,9 @@ function restoreVaultPayload(dec: Partial<PersistedVaultPayload>): void {
   }
   if (Array.isArray(dec.replayClaims)) {
     state.replayGuard.importEntries(dec.replayClaims);
+  }
+  if (Array.isArray(dec.requireTagKeys)) {
+    state.requireTagTargets = new Set(dec.requireTagKeys.filter((k): k is string => typeof k === 'string' && k.length < 300));
   }
   if (dec.signedProfile && dec.signedProfile.schema === 'ghostip.signed-profile.v1') {
     const check = verifySignedProfile(dec.signedProfile);
@@ -1235,7 +1714,75 @@ function restoreVaultPayload(dec: Partial<PersistedVaultPayload>): void {
   }
 }
 
+function applyEnvironmentNotices(caps: Capabilities): void {
+  const notice = $('env-notice');
+  const limits: string[] = [];
+  if (!caps.clipboardApi) limits.push('the Copy buttons may only highlight the text for you to copy yourself');
+  if (!caps.subtleCrypto) limits.push('the encrypted vault, encrypted backup and encrypted newsletter tools are switched off');
+  if (!caps.indexedDb) limits.push('browser-vault storage is unavailable');
+  if (limits.length > 0) {
+    notice.textContent =
+      (caps.secureContext
+        ? 'Your browser has turned off some features for this page (for example in a private window). '
+        : 'This page is not in a secure context (https), which is normal on I2P and some .onion setups. ') +
+      `Creating and copying a widget still works. What changes: ${limits.join('; ')}. ` +
+      `To copy by hand, ${copyShortcutHint()}.`;
+    notice.classList.remove('hidden');
+  }
+  if (!caps.subtleCrypto || !caps.indexedDb) {
+    const vaultNote = $('vault-env-note');
+    vaultNote.textContent = !caps.subtleCrypto
+      ? 'Encrypted storage needs your browser\'s WebCrypto, which browsers only turn on in a secure context (an https page, localhost, or a .onion address in Tor Browser). This page is not one, which is normal on I2P. Open GhosTip over https or from a local copy of the files to use the vault. Your widget, QR code and checkout are not affected.'
+      : 'This browser has blocked local storage for this page, so the browser vault cannot be used. Your widget, QR code and checkout are not affected.';
+    vaultNote.classList.remove('hidden');
+    // Buttons stay clickable (pressing one explains what is wrong, in the status line); focusing one reads the reason first.
+    const affected = ['save-idb-vault-btn', 'load-idb-vault-btn'];
+    if (!caps.indexedDb) affected.push('clear-idb-vault-btn');
+    if (!caps.subtleCrypto) affected.push('export-encrypted-vault-btn', 'import-encrypted-vault-input');
+    for (const id of affected) describeBy($(id), 'vault-env-note');
+  }
+  if (!caps.subtleCrypto) describeBy($('encrypt-newsletter-btn'), 'vault-env-note');
+}
+
+function describeBy(el: HTMLElement, id: string): void {
+  const ids = new Set((el.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean));
+  ids.add(id);
+  el.setAttribute('aria-describedby', Array.from(ids).join(' '));
+}
+
+/**
+ * Calm, actionable text when the browser itself (not the user's data) is the problem: WebCrypto hidden on a
+ * non-secure page, or storage blocked. Returns null when the error is something else (wrong passphrase, etc.).
+ */
+function explainStorageError(err: unknown): string | null {
+  const msg = err instanceof Error ? err.message : '';
+  const caps = detectCapabilities();
+  if (!caps.subtleCrypto || /subtle|importKey|deriveKey/i.test(msg)) {
+    return 'Encrypted storage needs a secure context (an https page, localhost, or a .onion address in Tor Browser). This page is not one, which is normal on I2P, so the browser hides its encryption tools. Nothing was saved and nothing was stored unencrypted. Your widget, QR code and checkout still work. To use the vault, open GhosTip over https or from a local copy of the files.';
+  }
+  if (!caps.indexedDb || /indexeddb|quota|securityerror|blocked|storage/i.test(msg)) {
+    return 'Your browser blocked storage for this page (this is common in private windows). Nothing was saved. Try "Download Encrypted Backup" instead, or allow site storage and try again.';
+  }
+  return null;
+}
+
+/** True (after explaining why) when a vault action cannot run in this browser. */
+function vaultBlocked(status: HTMLElement, needs: { crypto?: boolean; idb?: boolean }): boolean {
+  const caps = detectCapabilities();
+  if ((needs.crypto && !caps.subtleCrypto) || (needs.idb && !caps.indexedDb)) {
+    setStatus(status, 'info', explainStorageError(null) ?? 'This browser cannot run this action.');
+    return true;
+  }
+  return false;
+}
+
 function init(): void {
+  watchStatusRegions();
+  registerClipboard({
+    available: () => typeof navigator.clipboard?.writeText === 'function',
+    write: (text) => navigator.clipboard.writeText(text),
+  });
+  const caps = detectCapabilities();
   const studioAsset = $<HTMLSelectElement>('studio-asset');
   const studioNetwork = $<HTMLSelectElement>('studio-network');
   const donateAsset = $<HTMLSelectElement>('donate-asset');
@@ -1251,6 +1798,12 @@ function init(): void {
   populateNetworksForAsset('BTC', donateNetwork);
   updateStudioContractInfo();
   updateCheckoutSummary();
+  applyEnvironmentNotices(caps);
+  const originInput = $<HTMLInputElement>('studio-origin');
+  ownOriginBase = ownHostedBase();
+  originInput.value = ownOriginBase;
+  originInput.addEventListener('input', updateOriginNote);
+  updateOriginNote();
 
   // Initialize Privacy Lab default endpoint with a real cryptographic Tor v3 .onion address
   const sampleOnionKp = generateCreatorKeypair();
@@ -1277,14 +1830,20 @@ function init(): void {
   });
   $<HTMLInputElement>('studio-address').addEventListener('input', validateStudioAddressLive);
   $<HTMLInputElement>('studio-tag').addEventListener('input', validateStudioAddressLive);
+  $<HTMLInputElement>('studio-require-tag').addEventListener('change', validateStudioAddressLive);
   $<HTMLInputElement>('studio-default-amount').addEventListener('input', (e) => {
     (e.target as HTMLInputElement).dataset.userEdited = '1';
+    (e.target as HTMLInputElement).removeAttribute('aria-invalid');
+  });
+  $<HTMLInputElement>('studio-name').addEventListener('input', (e) => {
+    (e.target as HTMLInputElement).removeAttribute('aria-invalid');
   });
 
   $('add-target-btn').addEventListener('click', () => {
     const check = validateStudioAddressLive();
     if (!check.valid || !check.normalizedAddress) {
-      $('profile-crypto-status').textContent = 'Validate a public receiving address before adding it to your multi-asset profile.';
+      setStatus($('profile-crypto-status'), 'err', 'Validate a public receiving address in the field above before adding it to your multi-asset profile.');
+      $<HTMLInputElement>('studio-address').focus();
       return;
     }
     const assetId = studioAsset.value as AssetId;
@@ -1293,6 +1852,7 @@ function init(): void {
     const exists = state.profileTargets.some(
       (t) => t.assetId === assetId && t.networkId === networkId && t.address === check.normalizedAddress && t.destinationTag === tagStr
     );
+    rememberRequireTag(assetId, networkId, check.normalizedAddress, studioRequireTag(assetId));
     if (!exists) {
       state.profileTargets.push({
         assetId,
@@ -1302,18 +1862,27 @@ function init(): void {
       });
       renderStudioTargetsList();
     }
-    $('profile-crypto-status').textContent = `Multi-asset profile now has ${state.profileTargets.length} validated receiving address(es).`;
+    setStatus($('profile-crypto-status'), 'ok', `Multi-asset profile now has ${state.profileTargets.length} validated receiving address(es).`);
   });
 
   $('generate-widget-btn').addEventListener('click', handleGenerateWidget);
   $('apply-checkout-btn').addEventListener('click', () => {
     const check = validateStudioAddressLive();
-    if (!check.valid || !check.normalizedAddress) return;
+    if (!check.valid || !check.normalizedAddress) {
+      setStatus(
+        $('checkout-status'),
+        'err',
+        'Fix the receiving address in "Create widget" before loading it into the checkout. The problem is described under the address field.'
+      );
+      $<HTMLInputElement>('studio-address').focus();
+      return;
+    }
     const assetId = studioAsset.value as AssetId;
     const networkId = studioNetwork.value;
     const name = $<HTMLInputElement>('studio-name').value.trim() || 'Independent Creator';
     const bio = $<HTMLTextAreaElement>('studio-bio').value.trim();
     const destinationTag = check.destinationTag !== undefined ? String(check.destinationTag) : undefined;
+    rememberRequireTag(assetId, networkId, check.normalizedAddress, studioRequireTag(assetId));
     const verified = isTargetSignedVerified(
       { assetId, networkId, address: check.normalizedAddress, destinationTag },
       name,
@@ -1364,42 +1933,38 @@ function init(): void {
     const out = $<HTMLTextAreaElement>('embed-code-output');
     const status = $('embed-status');
     if (!out.value) {
-      status.textContent = 'Generate a validated widget first.';
+      setStatus(status, 'err', 'There is no code to copy yet. Paste a valid address and press "Generate Widget" first.');
+      $<HTMLInputElement>('studio-address').focus();
       return;
     }
-    try {
-      await navigator.clipboard.writeText(out.value);
-      status.className = 'banner-ok small-text';
-      status.textContent = 'Embed code copied to clipboard.';
-    } catch {
-      out.focus();
-      out.select();
-      status.textContent = 'Clipboard blocked; code is selected for manual Ctrl+C / Cmd+C.';
-    }
+    await copyWithFeedback(out.value, out, status, 'Embed code copied to clipboard. Paste it into your website.', 'code');
   });
 
   $('download-standalone-btn').addEventListener('click', () => {
     if (!state.lastEmbeds) {
-      $('embed-status').textContent = 'Generate a validated widget first.';
+      setStatus($('embed-status'), 'err', 'Generate a validated widget first.');
+      $<HTMLInputElement>('studio-address').focus();
       return;
     }
     downloadTextFile('ghostip-standalone-widget.html', state.lastEmbeds.standaloneHtmlFile, 'text/html;charset=utf-8');
-    $('embed-status').textContent = 'Downloaded standalone self-contained HTML widget (zero external resources).';
+    setStatus($('embed-status'), 'ok', 'Downloaded standalone self-contained HTML widget (zero external resources).');
   });
 
   $('download-poster-btn').addEventListener('click', () => {
     if (!state.lastEmbeds) {
-      $('embed-status').textContent = 'Generate a validated widget first.';
+      setStatus($('embed-status'), 'err', 'Generate a validated widget first.');
+      $<HTMLInputElement>('studio-address').focus();
       return;
     }
     downloadTextFile('ghostip-qr-poster.html', state.lastEmbeds.printableQrPosterHtml, 'text/html;charset=utf-8');
-    $('embed-status').textContent = 'Downloaded printable offline QR poster HTML.';
+    setStatus($('embed-status'), 'ok', 'Downloaded printable offline QR poster HTML.');
   });
 
   $('download-badge-btn').addEventListener('click', () => {
     const check = validateStudioAddressLive();
     if (!check.valid || !check.normalizedAddress) {
-      $('embed-status').textContent = 'Validate a receiving address first to generate a creator badge SVG.';
+      setStatus($('embed-status'), 'err', 'Validate a receiving address first to generate a creator badge SVG.');
+      $<HTMLInputElement>('studio-address').focus();
       return;
     }
     const assetId = studioAsset.value as AssetId;
@@ -1421,24 +1986,28 @@ function init(): void {
       accentColor: $<HTMLInputElement>('studio-accent').value,
     });
     downloadTextFile('ghostip-creator-badge.svg', svg, 'image/svg+xml;charset=utf-8');
-    $('embed-status').className = 'banner-ok small-text';
-    $('embed-status').textContent = `Downloaded ${verifiedSigned ? 'Ed25519 signed' : 'unsigned'} creator SVG badge.`;
+    setStatus($('embed-status'), 'ok', `Downloaded ${verifiedSigned ? 'Ed25519 signed' : 'unsigned'} creator SVG badge.`);
   });
 
   // Signed creator profiles & key rotation
   $('gen-keypair-btn').addEventListener('click', () => {
     state.creatorKeypair = generateCreatorKeypair();
-    $('profile-crypto-status').textContent =
-      `Generated Ed25519 identity keypair in memory. Public key: ${state.creatorKeypair.publicKeyHex.slice(0, 20)}... (private key is never exported to public profiles).`;
+    setStatus(
+      $('profile-crypto-status'),
+      'ok',
+      `Generated Ed25519 identity keypair in memory. Public key: ${state.creatorKeypair.publicKeyHex.slice(0, 20)}... (private key is never exported to public profiles).`
+    );
   });
 
   $('sign-profile-btn').addEventListener('click', () => {
     const check = validateStudioAddressLive();
     if (!check.valid || !check.normalizedAddress) {
-      $('profile-crypto-status').textContent = 'Enter a valid public receiving address before signing your profile.';
+      setStatus($('profile-crypto-status'), 'err', 'Enter a valid public receiving address before signing your profile.');
+      $<HTMLInputElement>('studio-address').focus();
       return;
     }
     if (!state.creatorKeypair) state.creatorKeypair = generateCreatorKeypair();
+    rememberRequireTag(studioAsset.value, studioNetwork.value, check.normalizedAddress, studioRequireTag(studioAsset.value));
     try {
       const currentTarget: CreatorTarget = {
         assetId: studioAsset.value as AssetId,
@@ -1470,16 +2039,19 @@ function init(): void {
       state.signedProfile = signCreatorProfile(profile, state.creatorKeypair.privateKeyHex);
       const verification = verifySignedProfile(state.signedProfile);
       downloadTextFile('ghostip-signed-profile.v1.json', JSON.stringify(state.signedProfile, null, 2), 'application/json');
-      $('profile-crypto-status').textContent =
-        `Signed & verified profile (${mergedTargets.length} target(s), digest ${verification.profileDigestHex?.slice(0, 16)}...). Downloaded public signed JSON.`;
+      setStatus(
+        $('profile-crypto-status'),
+        'ok',
+        `Signed & verified profile (${mergedTargets.length} target(s), digest ${verification.profileDigestHex?.slice(0, 16)}...). Downloaded public signed JSON.`
+      );
     } catch (err) {
-      $('profile-crypto-status').textContent = err instanceof Error ? err.message : 'Profile signing failed.';
+      setStatus($('profile-crypto-status'), 'err', err instanceof Error ? err.message : 'Profile signing failed.');
     }
   });
 
   $('rotate-key-btn').addEventListener('click', () => {
     if (!state.signedProfile || !state.creatorKeypair) {
-      $('profile-crypto-status').textContent = 'Sign a profile first before rotating its Ed25519 key.';
+      setStatus($('profile-crypto-status'), 'err', 'Sign a profile first before rotating its Ed25519 key.');
       return;
     }
     const nextKp = generateCreatorKeypair();
@@ -1492,8 +2064,11 @@ function init(): void {
     );
     state.creatorKeypair = nextKp;
     const v = verifySignedProfile(state.signedProfile);
-    $('profile-crypto-status').textContent =
-      `Key rotated (${v.rotationCount} rotation certs verified). Genesis key ${v.genesisPublicKeyHex?.slice(0, 12)}... -> Active ${v.activePublicKeyHex?.slice(0, 12)}...`;
+    setStatus(
+      $('profile-crypto-status'),
+      'ok',
+      `Key rotated (${v.rotationCount} rotation certs verified). Genesis key ${v.genesisPublicKeyHex?.slice(0, 12)}... -> Active ${v.activePublicKeyHex?.slice(0, 12)}...`
+    );
   });
 
   $('share-hash-btn').addEventListener('click', async () => {
@@ -1502,7 +2077,10 @@ function init(): void {
         ? (state.signedProfile as unknown as Record<string, unknown>)
         : (() => {
             const check = validateStudioAddressLive();
-            if (!check.valid || !check.normalizedAddress) throw new Error('Validate an address first.');
+            if (!check.valid || !check.normalizedAddress) {
+              $<HTMLInputElement>('studio-address').focus();
+              throw new Error('Validate a public receiving address above before creating a share link.');
+            }
             return {
               schema: 'ghostip.profile.v1',
               name: $<HTMLInputElement>('studio-name').value.trim(),
@@ -1525,10 +2103,19 @@ function init(): void {
       const encoded = encodeProfileToHash(payload);
       const baseUrl = location.href.split('#')[0]!.split('?')[0]!;
       const url = `${baseUrl}#profile=${encoded}`;
-      await navigator.clipboard.writeText(url).catch(() => {});
-      $('profile-crypto-status').textContent = `Shareable profile link ready (${url.length} chars, private keys excluded).`;
+      // Show the link in a read-only field so it can always be copied by hand, then try to copy it automatically.
+      const linkField = $<HTMLInputElement>('share-link-output');
+      linkField.value = url;
+      linkField.classList.remove('hidden');
+      await copyWithFeedback(
+        url,
+        linkField,
+        $('profile-crypto-status'),
+        `Share link ready and copied (${url.length} characters, private keys excluded). It is also shown in the field below.`,
+        'share link'
+      );
     } catch (err) {
-      $('profile-crypto-status').textContent = err instanceof Error ? err.message : 'Could not create share link.';
+      setStatus($('profile-crypto-status'), 'err', err instanceof Error ? err.message : 'Could not create share link.');
     }
   });
 
@@ -1564,11 +2151,15 @@ function init(): void {
       if (prof.targets?.[0]) {
         handleGenerateWidget();
       }
-      $('profile-crypto-status').textContent = verified
-        ? `Imported & cryptographically verified Ed25519 signed profile (${prof.targets.length} target(s)).`
-        : `Imported unsigned profile JSON (${prof.targets.length} target(s)).`;
+      setStatus(
+        $('profile-crypto-status'),
+        verified ? 'ok' : 'info',
+        verified
+          ? `Imported & cryptographically verified Ed25519 signed profile (${prof.targets.length} target(s)).`
+          : `Imported unsigned profile JSON (${prof.targets.length} target(s)).`
+      );
     } catch (err) {
-      $('profile-crypto-status').textContent = err instanceof Error ? err.message : 'Profile import failed.';
+      setStatus($('profile-crypto-status'), 'err', err instanceof Error ? err.message : 'Profile import failed.');
     }
   });
 
@@ -1578,8 +2169,8 @@ function init(): void {
     syncCheckoutTargetFromDropdown();
   });
   donateNetwork.addEventListener('change', syncCheckoutTargetFromDropdown);
-  $<HTMLInputElement>('donate-amount').addEventListener('input', updateCheckoutSummary);
-  $<HTMLInputElement>('maintainer-checkbox').addEventListener('change', updateCheckoutSummary);
+  $<HTMLInputElement>('donate-amount').addEventListener('input', onCheckoutInputsChanged);
+  $<HTMLInputElement>('maintainer-checkbox').addEventListener('change', onCheckoutInputsChanged);
   $('build-request-btn').addEventListener('click', handleBuildPaymentRequest);
 
   $('eip1193-send-btn').addEventListener('click', async () => {
@@ -1599,8 +2190,7 @@ function init(): void {
       status.className = 'banner-ok small-text';
       status.textContent = `Wallet signed & broadcast tx ${res.txHash}. Verify confirmations with chain evidence before treating as finalized.`;
     } catch (err) {
-      status.className = 'banner-err small-text';
-      status.textContent = err instanceof Error ? err.message : 'Wallet authorization cancelled or failed.';
+      setStatus(status, 'err', explainWalletError(err, req.networkName, 'Wallet authorization cancelled or failed. Nothing was sent.'));
     } finally {
       state.sendingWalletTx = false;
     }
@@ -1629,8 +2219,7 @@ function init(): void {
       status.className = 'banner-ok small-text';
       status.textContent = `Solana wallet signed & broadcast tx ${res.signature}. Verify finalized commitment before recording receipt.`;
     } catch (err) {
-      status.className = 'banner-err small-text';
-      status.textContent = err instanceof Error ? err.message : 'Solana wallet authorization cancelled or failed.';
+      setStatus(status, 'err', explainWalletError(err, req.networkName, 'Solana wallet authorization cancelled or failed. Nothing was sent.'));
     } finally {
       state.sendingWalletTx = false;
     }
@@ -1659,8 +2248,7 @@ function init(): void {
       status.className = 'banner-ok small-text';
       status.textContent = `TronLink wallet signed & broadcast tx ${res.txHash}. Verify solidity finality before recording receipt.`;
     } catch (err) {
-      status.className = 'banner-err small-text';
-      status.textContent = err instanceof Error ? err.message : 'TronLink authorization cancelled or failed.';
+      setStatus(status, 'err', explainWalletError(err, req.networkName, 'TronLink authorization cancelled or failed. Nothing was sent.'));
     } finally {
       state.sendingWalletTx = false;
     }
@@ -1673,12 +2261,12 @@ function init(): void {
       status.textContent = 'No validated address loaded.';
       return;
     }
-    await copyTextWithRangeFallback(
+    await copyWithFeedback(
       addr,
       $('checkout-address-display'),
       status,
       'Verified receiving address copied. Double-check every character in your wallet.',
-      'Clipboard unavailable; address selected above for manual Ctrl+C / Cmd+C.'
+      'address'
     );
   });
 
@@ -1810,10 +2398,17 @@ function init(): void {
     status.textContent = 'Reset to disabled default maintainer config (enabled: false, recipients: {}).';
   });
 
+  $('copy-sig-key-btn').addEventListener('click', async () => {
+    const field = $<HTMLInputElement>('checkout-sig-key');
+    if (!field.value) return;
+    await copyWithFeedback(field.value, field, $('checkout-sig-key-status'), 'Signer key copied. Compare it with the key the creator gives you.', 'signer key');
+  });
+
   $('uri-verify-btn').addEventListener('click', () => {
     const raw = $<HTMLInputElement>('uri-verify-input').value;
     const res = parsePaymentUri(raw);
     $('uri-verify-output').textContent = JSON.stringify(res, null, 2);
+    renderUriInspection($('uri-verify-summary'), res);
   });
 
   $('export-csv-btn').addEventListener('click', () => {
@@ -1829,26 +2424,30 @@ function init(): void {
   $('save-idb-vault-btn').addEventListener('click', async () => {
     const pass = $<HTMLInputElement>('vault-passphrase').value;
     const status = $('vault-status');
+    if (vaultBlocked(status, { crypto: true, idb: true })) return;
     try {
       const vault = new EncryptedLocalVault<PersistedVaultPayload>(createIndexedDbVaultStorage());
       const expectedRev = state.vaultRevision ?? (await vault.peekRevision());
       const res = await vault.save(buildVaultPayload(), pass, expectedRev);
       state.vaultRevision = res.revision;
       status.className = 'banner-ok small-text';
-      status.textContent = `Saved encrypted browser vault (revision ${res.revision}, AES-256-GCM + PBKDF2-310k).`;
+      status.textContent = `Saved encrypted browser vault (revision ${res.revision}, AES-256-GCM + PBKDF2-600k).`;
     } catch (err) {
-      status.className = 'banner-err small-text';
-      status.textContent = err instanceof VaultConflictError
-        ? err.message
-        : err instanceof Error
+      setStatus(
+        status,
+        'err',
+        err instanceof VaultConflictError
           ? err.message
-          : 'Failed to save encrypted browser vault.';
+          : (explainStorageError(err) ?? (err instanceof Error ? err.message : 'Failed to save encrypted browser vault.'))
+      );
+      if (/passphrase/i.test(err instanceof Error ? err.message : '')) $<HTMLInputElement>('vault-passphrase').focus();
     }
   });
 
   $('load-idb-vault-btn').addEventListener('click', async () => {
     const pass = $<HTMLInputElement>('vault-passphrase').value;
     const status = $('vault-status');
+    if (vaultBlocked(status, { crypto: true, idb: true })) return;
     try {
       const vault = new EncryptedLocalVault<PersistedVaultPayload>(createIndexedDbVaultStorage());
       const loaded = await vault.load(pass);
@@ -1862,13 +2461,18 @@ function init(): void {
       status.className = 'banner-ok small-text';
       status.textContent = `Unlocked browser vault revision ${loaded.revision}: restored ${state.receipts.length} receipt(s).`;
     } catch (err) {
-      status.className = 'banner-err small-text';
-      status.textContent = 'Vault unlock failed (wrong passphrase or corrupt vault): ' + (err instanceof Error ? err.message : '');
+      setStatus(
+        status,
+        'err',
+        explainStorageError(err) ??
+          'Vault unlock failed (wrong passphrase or corrupt vault): ' + (err instanceof Error ? err.message : '')
+      );
     }
   });
 
   $('clear-idb-vault-btn').addEventListener('click', async () => {
     const status = $('vault-status');
+    if (vaultBlocked(status, { idb: true })) return;
     try {
       const vault = new EncryptedLocalVault<PersistedVaultPayload>(createIndexedDbVaultStorage());
       await vault.clear();
@@ -1876,22 +2480,22 @@ function init(): void {
       status.className = 'notice small-text';
       status.textContent = 'Cleared encrypted IndexedDB browser vault.';
     } catch (err) {
-      status.className = 'banner-err small-text';
-      status.textContent = err instanceof Error ? err.message : 'Failed to clear browser vault.';
+      setStatus(status, 'err', explainStorageError(err) ?? (err instanceof Error ? err.message : 'Failed to clear browser vault.'));
     }
   });
 
   $('export-encrypted-vault-btn').addEventListener('click', async () => {
     const pass = $<HTMLInputElement>('vault-passphrase').value;
     const status = $('vault-status');
+    if (vaultBlocked(status, { crypto: true })) return;
     try {
       const enc = await encryptDashboardState(buildVaultPayload(), pass);
       downloadTextFile('ghostip-encrypted-vault.v1.json', JSON.stringify(enc, null, 2), 'application/json');
       status.className = 'banner-ok small-text';
       status.textContent = 'Downloaded AES-256-GCM encrypted local backup.';
     } catch (err) {
-      status.className = 'banner-err small-text';
-      status.textContent = err instanceof Error ? err.message : 'Encryption failed.';
+      setStatus(status, 'err', explainStorageError(err) ?? (err instanceof Error ? err.message : 'Encryption failed.'));
+      if (/passphrase/i.test(err instanceof Error ? err.message : '')) $<HTMLInputElement>('vault-passphrase').focus();
     }
   });
 
@@ -1900,6 +2504,7 @@ function init(): void {
     const pass = $<HTMLInputElement>('vault-passphrase').value;
     const status = $('vault-status');
     if (!file) return;
+    if (vaultBlocked(status, { crypto: true })) return;
     try {
       const blob = JSON.parse(await file.text()) as EncryptedDashboardBlob;
       const dec = await decryptDashboardState<Partial<PersistedVaultPayload>>(blob, pass);
@@ -1907,8 +2512,11 @@ function init(): void {
       status.className = 'banner-ok small-text';
       status.textContent = `Restored ${state.receipts.length} receipts from encrypted backup.`;
     } catch (err) {
-      status.className = 'banner-err small-text';
-      status.textContent = 'Decryption failed (wrong passphrase or tampered backup): ' + (err instanceof Error ? err.message : '');
+      setStatus(
+        status,
+        'err',
+        explainStorageError(err) ?? 'Decryption failed (wrong passphrase or tampered backup): ' + (err instanceof Error ? err.message : '')
+      );
     }
   });
 
@@ -1975,6 +2583,10 @@ function init(): void {
   });
 
   $('encrypt-newsletter-btn').addEventListener('click', async () => {
+    if (!detectCapabilities().subtleCrypto) {
+      $('membership-output').textContent = explainStorageError(null) ?? '';
+      return;
+    }
     try {
       const supporterKp = generateMessagingKeypair();
       const plaintext = $<HTMLTextAreaElement>('newsletter-secret').value;
@@ -1986,7 +2598,7 @@ function init(): void {
         2
       );
     } catch (err) {
-      $('membership-output').textContent = err instanceof Error ? err.message : 'Newsletter encryption failed.';
+      $('membership-output').textContent = explainStorageError(err) ?? (err instanceof Error ? err.message : 'Newsletter encryption failed.');
     }
   });
 
@@ -2128,21 +2740,32 @@ function init(): void {
     const endpoint = $<HTMLInputElement>('priv-endpoint-input').value.trim();
     const assetId = studioAsset.value as AssetId;
     const networkId = studioNetwork.value;
+    const hostedOnTorOrI2p = isValidTorV3OnionHost(location.hostname) || isValidI2pHost(location.hostname);
     const evalRes = evaluatePrivacyProfile({
       profile,
       assetId,
       networkId,
-      hostedOnTorOrI2p: mode === 'tor-only' || mode === 'i2p-only',
+      // Derived from the page's real address. The Transport Policy menu only describes which RPC endpoints the lab
+      // would accept; it cannot make a clearnet page anonymous.
+      hostedOnTorOrI2p,
     });
     const endpointRes = validateTransportEndpoint(endpoint, mode);
-    $('privacy-output').textContent = JSON.stringify({ privacyProfile: evalRes, endpointPolicy: endpointRes }, null, 2);
+    $('privacy-output').textContent = JSON.stringify(
+      {
+        pageHost: { hostname: location.hostname, onionOrI2p: hostedOnTorOrI2p },
+        privacyProfile: evalRes,
+        endpointPolicy: endpointRes,
+      },
+      null,
+      2
+    );
   });
 
   $('gen-nostr-btn').addEventListener('click', () => {
     const { event } = createSignedNostrProfileEvent({
       name: $<HTMLInputElement>('studio-name').value.trim() || 'Independent Creator',
       about: $<HTMLTextAreaElement>('studio-bio').value.trim(),
-      ghostipUrl: $<HTMLInputElement>('studio-origin').value.trim() || 'https://djshellshoxxx.github.io/GhosTip',
+      ghostipUrl: $<HTMLInputElement>('studio-origin').value.trim() || ownHostedBase(),
     });
     const verified = verifyNostrEvent(event);
     $('privacy-output').textContent = JSON.stringify({ bip340SchnorrVerified: verified, event }, null, 2);
@@ -2268,6 +2891,11 @@ function init(): void {
   });
 
   hydrateFromUrl();
+  window.addEventListener('hashchange', () => {
+    openDisclosureForHash();
+    if (location.hash.includes('=')) hydrateFromUrl();
+  });
+  openDisclosureForHash();
 }
 
 init();

@@ -21,6 +21,15 @@ GitHub Pages does not allow custom HTTP response headers, so `<meta http-equiv="
 - On `widget.html` (intentionally embeddable in creator websites):
   - Same directives except `frame-ancestors https: http://*.onion http://*.i2p http://localhost:* http://127.0.0.1:*` (or restrict to your exact creator origin).
 
+## Trust Limits (read before relying on a "verified" badge)
+
+- **"ED25519 VERIFIED" proves integrity, not identity.** Anyone can generate a key and self-sign a profile that verifies. Compare the signer key (or, after key rotation, the pinned `genesisPublicKeyHex`) with one you obtained from the creator over an independent channel. Open item W5-12 in `docs/SECURITY_AUDIT_REPORT.md` tracks showing the signer fingerprint in the checkout and widget UI.
+- **Small-order Ed25519 keys** are currently accepted by profile, credential and ballot verifiers (W5-06). A verifier should only trust a key it already pinned.
+- **Solana addresses have no checksum.** A mistyped character can still be a valid address; verify the whole address out of band.
+- **Memo fields are not secret-scanned** on the profile and embed paths (W5-04). Never put a seed phrase, private key or other secret in any field.
+- **The `<meta>` CSP cannot set `frame-ancestors`, `Referrer-Policy` or `X-Content-Type-Options`.** Send them as real response headers when self-hosting. Trusted Types (`require-trusted-types-for 'script'`) is a recommended additional directive for hosts that can send headers.
+- **Supply chain:** `npm ci --ignore-scripts` is the supported install (only the dev-only `esbuild` has an install script and it is not needed to build). CI actions are first-party and pinned to commit SHAs.
+
 ## Production Mainnet Readiness Gate
 
 Do not deploy unapproved smart contracts or authorize high-value mainnet release without:

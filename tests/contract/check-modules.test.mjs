@@ -832,12 +832,18 @@ test('(D1) package.json "test" glob covers tests/contract, and a workflow runs t
 // Real repository contract
 // ---------------------------------------------------------------------------
 
-test('real repository: module graph is clean (no errors) and the check stays fast', async () => {
-  const t0 = performance.now();
-  const res = await checkModules({ root: REPO_ROOT });
-  const ms = performance.now() - t0;
-  assert.deepEqual(res.errors, [], res.errors.map((e) => `${e.code} ${e.module}: ${e.message}`).join('\n'));
-  assert.ok(ms < 10000, `check took ${ms.toFixed(0)} ms`);
+test('real repository: module graph is clean (no errors) on every run, and the best of three runs is fast', async () => {
+  // Correctness is asserted on all three runs; only the timing uses the minimum, so a loaded CI machine cannot make
+  // the test flaky while a genuinely slow checker (seconds, not hundreds of milliseconds) still fails it.
+  const timings = [];
+  for (let i = 0; i < 3; i++) {
+    const t0 = performance.now();
+    const res = await checkModules({ root: REPO_ROOT });
+    timings.push(performance.now() - t0);
+    assert.deepEqual(res.errors, [], res.errors.map((e) => `${e.code} ${e.module}: ${e.message}`).join('\n'));
+  }
+  const best = Math.min(...timings);
+  assert.ok(best < 4000, `best of three checks took ${best.toFixed(0)} ms (${timings.map((t) => t.toFixed(0)).join(', ')})`);
 });
 
 test('real repository: every package directory has a manifest and the foundation modules are leaves/near-leaves', async () => {

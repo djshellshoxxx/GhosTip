@@ -9,7 +9,7 @@ GhosTip separates cryptographic roles so compromising one credential does not co
 | Blockchain Spending Keys / Seeds | External wallet (hardware/desktop/mobile) | Spending received crypto funds | **NEVER entered into GhosTip** (enforced by anti-secret input guard) |
 | Creator Identity Keypair | Ed25519 (`packages/profile`) | Signs public `ghostip.signed-profile.v1` JSON & membership credentials | Ephemeral browser session or creator's offline encrypted backup |
 | Private Messaging Keypair | X25519 (`packages/memberships`) | ECDH key agreement for encrypted supporter newsletters/downloads | Creator/supporter local private storage only; never in public Pages artifacts |
-| Local Vault Passphrase | PBKDF2-SHA256 (310,000 iters) + AES-256-GCM | Encrypts local dashboard/receipt JSON backups | Memorized / offline password manager |
+| Local Vault Passphrase | PBKDF2-SHA256 (600,000 iters for new backups; 310,000-iteration backups still open) + AES-256-GCM | Encrypts local dashboard/receipt JSON backups | Memorized / offline password manager |
 
 ## 2. Backing Up Your Local Dashboard & Receipts
 

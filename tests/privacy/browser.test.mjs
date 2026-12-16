@@ -114,6 +114,8 @@ async function newPage(contextOptions = {}, { hooks = true, extraInit } = {}) {
     }
     return route.continue();
   });
+  // Progressive disclosure: advanced panels start collapsed; open them so tests can drive their controls.
+  await context.addInitScript("document.addEventListener('DOMContentLoaded', () => document.querySelectorAll('details').forEach((d) => { d.open = true; }));");
   if (hooks) await context.addInitScript(FP_HOOKS);
   if (extraInit) await context.addInitScript(extraInit);
   const page = await context.newPage();

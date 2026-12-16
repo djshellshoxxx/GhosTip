@@ -7,18 +7,12 @@
 //     "remove <KCF> from known-failures.mjs and docs/MODULES.md section 8".
 //   * The set of entries must equal the "Failing vectors" listed under each KCF heading in
 //     docs/MODULES.md section 8, and every KCF heading must have at least one entry.
-export const KNOWN_FAILURES = Object.freeze([
-  Object.freeze({
-    kcf: 'KCF-3',
-    check: 'address',
-    id: 'addr.type-confusion.001',
-    pair: 'XRP@xrpl:mainnet',
-    todo: 'KCF-3: validateXrpAddress throws TypeError (target.address.trim) for a non-string address instead of returning { valid: false }',
-  }),
-]);
+// Currently empty: KCF-1, KCF-2 and KCF-3 were fixed (docs/MODULES.md section 8). Entry shape:
+//   { kcf: 'KCF-4', check: 'address', id: 'addr.foo.001', pair: 'BTC@bip122:...', todo: 'KCF-4: what fails' }
+export const KNOWN_FAILURES = Object.freeze([]);
 
-/** @returns {{todo: string} | {}} node:test options for a vector. */
-export function todoOptions(check, id, pair) {
-  const hit = KNOWN_FAILURES.find((k) => k.check === check && k.id === id && (k.pair ?? '') === (pair ?? ''));
+/** @returns {{todo: string} | {}} node:test options for a vector (todo only when the exact vector is registered). */
+export function todoOptions(check, id, pair, registry = KNOWN_FAILURES) {
+  const hit = registry.find((k) => k.check === check && k.id === id && (k.pair ?? '') === (pair ?? ''));
   return hit ? { todo: hit.todo } : {};
 }

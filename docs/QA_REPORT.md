@@ -122,3 +122,36 @@ Measured via `tools/benchmark.mjs` on Node `v22.23.5` (`linux/x64`), modeling a 
 - **Benchmark Heap Delta:** `2.631 MB` (`9.289 MB` -> `11.920 MB`).
 
 
+
+---
+
+## 7. Wave 6 independent QA (Worker 5)
+
+Sections 1 to 6 describe Waves 1 to 5 and were not re-measured. This section records only what Worker 5 observed on branch
+`worktree-agent-a4ef38a469d53089f` (Node `v22.23.5`, 4 CPU cores, no browsers installed, **no GitHub runner used**).
+
+| Gate | Command | Result |
+|---|---|---|
+| Typecheck | `npm run typecheck` | 0 errors |
+| Build | `npm run build` | `assets/*.js` unchanged after rebuild (`git status` clean) |
+| Combined tests | `npm test` | **358 tests: 345 pass, 0 fail, 13 `todo`** (was 131/131). Wall time about 19 to 30 s on a shared 4-core sandbox (14 s when idle, up to 53 s under heavy load) and 38 to 53 s while other workers loaded the host (load average 17 to 19); the Wave 5 report measured 44.56 s on its own machine |
+| Static gates | `npm run audit:static` | 7 / 7 PASS, hardened (see `docs/SECURITY_AUDIT_REPORT.md` section 6.5) |
+| Flake check | each new test file run 12 times, `w5-uri-fuzz` 15 times, full `npm test` 4 times | 0 flaky failures after the fix below |
+
+`todo` tests are open defects owned by other workers; they print as `not ok ... # TODO` and do not fail the run:
+W5-01, W5-02, W5-03 (W2 embed), W5-04, W5-04b, W5-05, W5-06, W5-06b, W5-06c, W5-08 (W1), W5-10 (W2), W5-11, W5-12 (W3). W5-07 (build) is fixed. Repro and severity are in the audit report.
+
+New suites (227 tests): `w5-embed-injection` 13, `w5-uri-fuzz` 6, `w5-signature-verification` 12, `w5-imports-secrets` 14,
+`w5-config-integrity` 11, `w5-build-reproducibility` 8, `w5-audit-gate` 103, `w5-ci-workflow-policy` 60.
+
+QA finding in my own test: the first version of the URI mutation property sampled randomly and failed once in about 7 runs
+(BTC `amount=10` mutated to `1.0`, a valid re-amounted URI, not a redirect). It now checks every seed x mutation x magnitude
+exhaustively plus the sampled property, and amount-token edits must only stay plain decimal. Recorded as a test defect, not a product defect.
+
+Reproducibility: `dist/SHA256SUMS` was byte-identical across baseline, `TZ=Pacific/Kiritimati`, `tr_TR.UTF-8`, `de_DE.UTF-8` with
+New York time, `umask 077` and `000`, `SOURCE_DATE_EPOCH=0` with 2001 mtimes, and a copy at a non-ASCII deep path. One hazard
+(W5-07) was fixed: `tools/build.mjs` now cleans `dist/` and `.build/` first.
+
+**Not run by Worker 5:** Chromium, Firefox and WebKit journeys, the 320 px standalone smoke, live Tor/I2P, and every GitHub Actions
+workflow. The edited workflows were checked statically only (YAML parse, `needs:` graph, policy tests). See `docs/CI_PERFORMANCE.md`
+for the measured before-times and the checklist the lead must confirm on a real run.

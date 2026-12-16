@@ -1,4 +1,5 @@
 import { base64 } from '@scure/base';
+import { requireSubtleCrypto } from '../receipts/index.ts';
 
 export interface EncryptedDashboardBlob {
   schema: 'ghostip.encrypted-dashboard.v1';
@@ -38,19 +39,24 @@ export class VaultConflictError extends Error {
   }
 }
 
-const DASHBOARD_KDF_ITERATIONS = 310_000;
+/**
+ * PBKDF2-HMAC-SHA256 work factor for NEW vault blobs (OWASP Password Storage Cheat Sheet recommends 600,000).
+ * Every blob stores its own count; decryption accepts [MIN, MAX], so blobs written with the previous 310,000 still open.
+ */
+const DASHBOARD_KDF_ITERATIONS = 600_000;
 const MIN_KDF_ITERATIONS = 100_000;
 const MAX_KDF_ITERATIONS = 2_000_000;
 
 async function deriveDashboardKey(passphrase: string, salt: Uint8Array, iterations: number): Promise<CryptoKey> {
-  const baseKey = await globalThis.crypto.subtle.importKey(
+  const subtle = requireSubtleCrypto();
+  const baseKey = await subtle.importKey(
     'raw',
     new TextEncoder().encode(passphrase),
     'PBKDF2',
     false,
     ['deriveKey']
   );
-  return globalThis.crypto.subtle.deriveKey(
+  return subtle.deriveKey(
     { name: 'PBKDF2', salt: salt as BufferSource, iterations, hash: 'SHA-256' },
     baseKey,
     { name: 'AES-GCM', length: 256 },
@@ -63,13 +69,14 @@ export async function encryptDashboardState<T>(state: T, passphrase: string): Pr
   if (typeof passphrase !== 'string' || passphrase.length < 8) {
     throw new Error('Passphrase must be at least 8 characters.');
   }
+  const subtle = requireSubtleCrypto();
   const salt = new Uint8Array(16);
   const iv = new Uint8Array(12);
   globalThis.crypto.getRandomValues(salt);
   globalThis.crypto.getRandomValues(iv);
   const key = await deriveDashboardKey(passphrase, salt, DASHBOARD_KDF_ITERATIONS);
   const pt = new TextEncoder().encode(JSON.stringify(state));
-  const ct = await globalThis.crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, pt);
+  const ct = await subtle.encrypt({ name: 'AES-GCM', iv }, key, pt);
   return {
     schema: 'ghostip.encrypted-dashboard.v1',
     cipher: 'AES-256-GCM',
@@ -100,8 +107,9 @@ export async function decryptDashboardState<T = unknown>(
   if (salt.length !== 16 || iv.length !== 12 || ct.length < 16) {
     throw new Error('Malformed AES-GCM salt, IV, or ciphertext length.');
   }
+  const subtle = requireSubtleCrypto();
   const key = await deriveDashboardKey(passphrase, salt, blob.iterations);
-  const pt = await globalThis.crypto.subtle.decrypt(
+  const pt = await subtle.decrypt(
     { name: 'AES-GCM', iv: iv as BufferSource },
     key,
     ct as BufferSource

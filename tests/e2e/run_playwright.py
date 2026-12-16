@@ -37,6 +37,11 @@ def start_server(handler_cls):
     return httpd, port
 
 
+def expand_all_disclosures(page):
+    """Advanced tools and optional studio fields live in collapsed <details> (progressive disclosure)."""
+    page.evaluate("document.querySelectorAll('details').forEach(d => { d.open = true; })")
+
+
 def block_unexpected(context, allowed_origins, unexpected):
 
     def guard(route):
@@ -103,6 +108,20 @@ def run_suite_for_browser(p, browser_name: str, app_port: int, host_dir: Path, h
         assert page.locator("main#main").count() == 1, f"[{browser_name}] missing main landmark"
         desktop_overflow = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
         assert desktop_overflow <= 12, f"[{browser_name}] 1280px desktop horizontal overflow: {desktop_overflow}px"
+
+        # 1b. Progressive disclosure: simple studio + donor checkout visible, advanced tools collapsed by default
+        for essential in ["#studio-asset", "#studio-network", "#studio-address", "#studio-name", "#generate-widget-btn",
+                          "#copy-embed-btn", "#donate-asset", "#donate-amount", "#build-request-btn"]:
+            expect(page.locator(essential)).to_be_visible()
+        for advanced_id in ["dashboard-details", "ecosystem-details", "privacy-details", "studio-options", "studio-advanced"]:
+            assert page.locator(f"#{advanced_id}").get_attribute("open") is None, f"[{browser_name}] #{advanced_id} must start collapsed"
+        for hidden_ctl in ["#vault-passphrase", "#run-zk-threshold-btn", "#issue-cred-btn", "#studio-origin", "#sign-profile-btn"]:
+            assert not page.locator(hidden_ctl).is_visible(), f"[{browser_name}] advanced control {hidden_ctl} visible before disclosure"
+        # In-page navigation to an advanced section opens its disclosure
+        page.click("nav a[href='#privacy-lab']")
+        expect(page.locator("#run-zk-threshold-btn")).to_be_visible()
+        page.evaluate("document.getElementById('privacy-details').open = false")
+        expand_all_disclosures(page)
 
         # 2. All 4 themes & all 5 locales (including <html lang> + translated headings)
         for theme_val in ["midnight-cipher", "emerald-vault", "high-contrast", "paper-light"]:
@@ -309,6 +328,7 @@ def run_suite_for_browser(p, browser_name: str, app_port: int, host_dir: Path, h
 
         # Reload completely & unlock from IndexedDB
         page.reload(wait_until="networkidle")
+        expand_all_disclosures(page)
         assert "No verified receipts" in page.locator("#accounting-tbody").inner_text()
         page.fill("#vault-passphrase", vault_pass)
         page.click("#load-idb-vault-btn")
@@ -420,6 +440,7 @@ def run_suite_for_browser(p, browser_name: str, app_port: int, host_dir: Path, h
         )
         assert page.evaluate(no_registrations), f"[{browser_name}] Unexpected service worker at the embed host"
         page.goto(f"{base_url}/index.html", wait_until="networkidle")
+        expand_all_disclosures(page)
         assert page.evaluate(no_registrations), f"[{browser_name}] Unexpected service worker at the app origin"
 
         # Check paper-light theme on hosted iframe widget
