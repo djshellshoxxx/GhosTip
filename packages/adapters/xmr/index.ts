@@ -1,6 +1,7 @@
 import { validateAddressForPair } from '../../registry/index.ts';
 import type { AssetId, ReceivingTarget, ValidationResult } from '../../registry/index.ts';
 import {
+  cleanUriText,
   encodeQueryParams,
   requireValidPairAndTarget,
   type ChainAdapter,
@@ -20,8 +21,8 @@ export const xmrAdapter: ChainAdapter = {
     const { net, validation, recipient, amountDecimal } = requireValidPairAndTarget(params);
     const query = encodeQueryParams([
       ['tx_amount', amountDecimal],
-      ['recipient_name', params.label?.trim().slice(0, 64)],
-      ['tx_description', params.message?.trim().slice(0, 120)],
+      ['recipient_name', cleanUriText(params.label, 64, 'label')],
+      ['tx_description', cleanUriText(params.message, 120, 'message')],
     ]);
     const uri = `monero:${recipient}${query}`;
 

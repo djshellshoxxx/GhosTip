@@ -102,6 +102,31 @@ export interface ChainAdapter {
   describePrivacyLimits(assetId: AssetId): string[];
 }
 
+/**
+ * Characters that must never appear in payment URI text fields (label/message/memo) or decoded query data:
+ * C0/C1 controls, soft hyphen, bidi/zero-width/invisible format characters, line/paragraph separators,
+ * and unpaired UTF-16 surrogates (which make encodeURIComponent throw).
+ */
+export const URI_TEXT_FORBIDDEN =
+  /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+
+/**
+ * Validates and bounds free-text URI fields. Rejects (never silently strips) spoofing/control characters and
+ * truncates at a Unicode code point boundary so the result is always safely percent-encodable.
+ */
+export function cleanUriText(value: string | undefined, maxCodePoints: number, field: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string') {
+    throw new Error(`Payment URI ${field} must be a string.`);
+  }
+  if (URI_TEXT_FORBIDDEN.test(value)) {
+    throw new Error(`Payment URI ${field} contains disallowed control, BiDi, zero-width, or malformed Unicode characters.`);
+  }
+  const trimmed = value.trim();
+  const points = Array.from(trimmed);
+  return points.length > maxCodePoints ? points.slice(0, maxCodePoints).join('') : trimmed;
+}
+
 export function encodeRfc3986(value: string): string {
   return encodeURIComponent(value).replace(/[!'()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
 }
