@@ -139,9 +139,10 @@ async function studioFlow(page) {
   await page.click('#gen-keypair-btn');
   const dl = page.waitForEvent('download', { timeout: 5000 }).catch(() => null);
   await page.click('#sign-profile-btn');
-  await dl;
+  const download = await dl;
   await page.click('#share-hash-btn');
   await page.waitForTimeout(150);
+  return { signedProfileDownloaded: Boolean(download) };
 }
 
 const TOP_LEVEL_ALLOWED = new Set(['/', '/index.html', '/widget.html', '/assets/site.css', '/assets/ghostip-app.js', '/assets/ghostip-widget.js']);
@@ -359,7 +360,8 @@ describe('browser privacy (Chromium, loopback only)', { skip: skipReason }, () =
       }));
       assert.deepEqual(env, { secure: false, subtle: 'undefined', uuid: 'undefined', clip: 'undefined', rv: 'function' }, base);
 
-      await studioFlow(page); // includes Copy buttons, signing (pure-JS Ed25519 needs only getRandomValues), share-link
+      const flow = await studioFlow(page); // includes Copy buttons, signing (pure-JS Ed25519 needs only getRandomValues), share-link
+      assert.equal(flow.signedProfileDownloaded, true, 'Ed25519 profile signing works without WebCrypto (pure JS + getRandomValues)');
       assert.ok((await page.inputValue('#embed-code-output')).length > 40, 'embed generation works without WebCrypto');
       assert.match(await page.textContent('#embed-status'), /Clipboard blocked|selected/i, 'copy degrades to selection with a message');
       assert.match(await page.textContent('#checkout-status') + (await page.textContent('#profile-crypto-status')), /\S/);
