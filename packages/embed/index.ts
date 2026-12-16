@@ -11,7 +11,7 @@ import {
   type CreatorTarget,
   type SignedCreatorProfile,
 } from '../profile/index.ts';
-import { isValidI2pHost, isValidTorV3OnionHost } from '../privacy/index.ts';
+import { isTrailingDotOverlayHost, isValidI2pHost, isValidTorV3OnionHost } from '../privacy/index.ts';
 
 export interface EmbedGeneratorInput {
   creatorName: string;
@@ -131,6 +131,9 @@ export function sanitizeHostedOrigin(raw: string | undefined): string {
   const proto = parsed.protocol.toLowerCase();
   const host = parsed.hostname.toLowerCase();
   const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+  if (isTrailingDotOverlayHost(host)) {
+    throw new Error('Trailing-dot .onion./.i2p. hostnames are not permitted in hostedOrigin; remove the trailing dot.');
+  }
   if (host.endsWith('.onion')) {
     if (!isValidTorV3OnionHost(host)) {
       throw new Error('Invalid Tor v3 .onion hostname in hostedOrigin.');
