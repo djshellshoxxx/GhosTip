@@ -21,6 +21,9 @@ const linesOf = (t) => t.split('\n');
 const REQUIRED_CHECK = 'Chromium, Firefox and WebKit (local fixtures)';
 const STEP_GUARD = "${{ !cancelled() && steps.setup_browsers.conclusion == 'success' }}";
 const PRIVACY_GUARD = "${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && matrix.browser == 'chromium' }}";
+const PR_GUARD = "${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && github.event_name == 'pull_request' }}";
+const JOURNEYS_IF = "needs.scope.outputs.code == 'true'";
+const FLOWS_IF = "needs.scope.outputs.code == 'true' && github.event_name != 'pull_request'";
 
 /** Top-level jobs: the fixed two-space indentation under `jobs:`. */
 function jobsOf(text) {
@@ -37,6 +40,18 @@ function jobsOf(text) {
   return out.map((j) => ({ name: j.name, body: j.lines.join('\n') }));
 }
 
+const condOf = (step) => /^ {8}if:\s*(.+?)\s*$/m.exec(step)?.[1];
+const jobIf = (job) => /^ {4}if:\s*(.+?)\s*$/m.exec(job.body)?.[1];
+const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** Replace the n-th (0-based) occurrence of `needle`; the two browser jobs repeat several steps, so mutants must pick a job. */
+const replaceNth = (s, needle, repl, n) => {
+  let i = -1;
+  for (let k = 0; k <= n; k++) {
+    i = s.indexOf(needle, i + 1);
+    if (i < 0) return s;
+  }
+  return s.slice(0, i) + repl + s.slice(i + needle.length);
+};
 const jobNamed = (t, name) => jobsOf(t[BROWSER]).find((j) => j.name === name);
 const displayName = (job) => /^ {4}name:\s*(.+?)\s*$/m.exec(job.body)?.[1];
 
@@ -217,24 +232,30 @@ const RULES = {
     const pips = linesOf(b).filter((l) => /-m pip install/.test(l));
     if (pips.length !== 2) v.push(`expected exactly two pip install lines (journeys, flows), found ${pips.length}`);
     for (const l of pips) if (!/--require-hashes --only-binary=:all: -r tests\/e2e\/requirements-ci\.txt/.test(l)) v.push(`hash-pinned playwright requirements missing: ${l.trim()}`);
-    for (const [job, name, scripts] of [[journeys, 'journeys', ['run_playwright.py', 'run_mobile_standalone.py']], [flows, 'flows', ['run_ui_flows.py', 'run_a11y_audit.py']]]) {
-      for (const sc of scripts) if (!job.body.includes(`tests/e2e/${sc}`)) v.push(`${sc} missing from the ${name} job`);
+    // journeys carries the whole pull request gate (all three engines for the journeys, Chromium for the rest); flows is the 3-engine matrix for main
+    for (const [job, name, scripts] of [
+      [journeys, 'journeys', ['tests/e2e/run_playwright.py', 'tests/e2e/run_mobile_standalone.py', 'tests/e2e/run_ui_flows.py', 'tests/e2e/run_a11y_audit.py', 'npm run test:privacy-browser']],
+      [flows, 'flows', ['tests/e2e/run_ui_flows.py', 'tests/e2e/run_a11y_audit.py', 'npm run test:privacy-browser']],
+    ]) {
+      for (const sc of scripts) if (!job.body.includes(sc)) v.push(`${sc} missing from the ${name} job`);
     }
     if (/paths-ignore|^\s{2,4}paths:/m.test(b)) v.push('workflow-level path filter would leave required checks pending');
     if (!/workflow_dispatch:/.test(b)) v.push('workflow_dispatch missing');
     if (!/^ {2}pull_request:\s*\n {4}branches:\s*\[main\]\s*$/m.test(b)) v.push('pull_request trigger must keep branches: [main]');
     if (!/^ {2}push:\s*\n {4}branches:\s*\[main\]\s*$/m.test(b)) v.push('push trigger must keep branches: [main]');
-    // Step conditions: only the guard that lets a later script run after an earlier one failed, and only on the scripts that need it.
-    for (const job of [journeys, flows]) {
+    // Step conditions. Nothing but these guards, and each script step must carry the one that fits its job.
+    for (const [job, name] of [[journeys, 'journeys'], [flows, 'flows']]) {
       for (const step of stepsOf(job.body)) {
-        const cond = /^ {8}if:\s*(.+?)\s*$/m.exec(step)?.[1];
-        const runsE2e = /tests\/e2e\/run_/.exec(step)?.[0];
-        const first = /run_playwright\.py/.test(step);
-        const privacy = /npm run test:privacy-browser/.test(step);
-        if (cond !== undefined && cond !== STEP_GUARD && !(privacy && cond === PRIVACY_GUARD)) v.push(`unexpected step condition: ${cond}`);
-        if (runsE2e && !first && cond !== STEP_GUARD) v.push(`an e2e script step must carry the guard "${STEP_GUARD}": ${/name:\s*(.+)/.exec(step)?.[1]}`);
-        if (first && cond !== undefined) v.push('the first journey step must run on plain success()');
-        if (runsE2e && !/^ {8}timeout-minutes:\s*\d+\s*$/m.test(step)) v.push(`an e2e script step needs its own timeout-minutes: ${/name:\s*(.+)/.exec(step)?.[1]}`);
+        const label = /name:\s*(.+)/.exec(step)?.[1];
+        let expected;
+        if (/tests\/e2e\/run_playwright\.py/.test(step)) expected = undefined;
+        else if (/tests\/e2e\/run_mobile_standalone\.py/.test(step)) expected = STEP_GUARD;
+        else if (/tests\/e2e\/run_(?:ui_flows|a11y_audit)\.py|npm run test:privacy-browser/.test(step)) {
+          const privacy = /npm run test:privacy-browser/.test(step);
+          expected = name === 'journeys' ? PR_GUARD : privacy ? PRIVACY_GUARD : STEP_GUARD;
+        }
+        if (condOf(step) !== expected) v.push(`${name}: step "${label}" must have condition ${expected === undefined ? 'none (plain success())' : expected}, got ${condOf(step)}`);
+        if (/tests\/e2e\/run_|npm run test:privacy-browser/.test(step) && !/^ {8}timeout-minutes:\s*\d+\s*$/m.test(step)) v.push(`${name}: step "${label}" needs its own timeout-minutes`);
       }
     }
     return v;
@@ -250,10 +271,9 @@ const RULES = {
     const agg = jobNamed(t, 'browsers');
     if (!scope || !journeys || !flows || !agg) return v;
     if (/^ {4}needs:/m.test(scope.body)) v.push('scope must not depend on another job');
-    for (const [n, j] of [['journeys', journeys], ['flows', flows]]) {
-      if (!/^ {4}needs:\s*scope\s*$/m.test(j.body)) v.push(`${n} must need scope`);
-      if (!/^ {4}if:\s*needs\.scope\.outputs\.code == 'true'\s*$/m.test(j.body)) v.push(`${n} must run only when the scope job says code=true`);
-    }
+    for (const [n, j] of [['journeys', journeys], ['flows', flows]]) if (!/^ {4}needs:\s*scope\s*$/m.test(j.body)) v.push(`${n} must need scope`);
+    if (jobIf(journeys) !== JOURNEYS_IF) v.push(`journeys must run on every event whenever scope says code=true (the pull request gate lives there): if: ${JOURNEYS_IF}; got ${jobIf(journeys)}`);
+    if (jobIf(flows) !== FLOWS_IF) v.push(`the 3-engine flows matrix must run only off pull requests: if: ${FLOWS_IF}; got ${jobIf(flows)}`);
     if (!/^ {6}fail-fast:\s*false\s*$/m.test(flows.body)) v.push('flows matrix must set fail-fast: false (every engine reports)');
     const list = /^ {8}browser:\s*\[([^\]]*)\]\s*$/m.exec(flows.body)?.[1].split(',').map((x) => x.trim()).sort();
     if (JSON.stringify(list) !== JSON.stringify(['chromium', 'firefox', 'webkit'])) v.push(`flows matrix must be exactly chromium, firefox, webkit; got ${list}`);
@@ -262,7 +282,8 @@ const RULES = {
     const needs = /^ {4}needs:\s*\[([^\]]*)\]\s*$/m.exec(agg.body)?.[1].split(',').map((x) => x.trim()).sort();
     if (JSON.stringify(needs) !== JSON.stringify(['flows', 'journeys', 'scope'])) v.push(`the aggregate must need scope, journeys and flows; got ${needs}`);
     if (!/^ {4}if:\s*always\(\)\s*$/m.test(agg.body)) v.push('the aggregate must run with `if: always()` (a skipped required check counts as passing)');
-    for (const need of ['needs.scope.result', 'needs.scope.outputs.code', 'needs.journeys.result', 'needs.flows.result']) if (!agg.body.includes(need)) v.push(`the aggregate must read ${need}`);
+    for (const need of ['needs.scope.result', 'needs.scope.outputs.code', 'needs.journeys.result', 'needs.flows.result', 'github.event_name']) if (!agg.body.includes(need)) v.push(`the aggregate must read ${need}`);
+    if (!/^ {10}EVENT:\s*\$\{\{ github\.event_name \}\}\s*$/m.test(agg.body)) v.push('the aggregate must receive the event through env EVENT');
     return v;
   },
 
@@ -273,67 +294,101 @@ const RULES = {
     const m = step ? /^ {8}run: \|\n((?: {10}.*\n?| *\n)+)/m.exec(step) : null;
     if (!m) return ['aggregate run block not found'];
     const script = m[1].split('\n').map((l) => l.slice(10)).join('\n');
-    // [SCOPE, CODE, JOURNEYS, FLOWS, expected exit status]
+    // [EVENT, SCOPE, CODE, JOURNEYS, FLOWS, expected exit status]
+    const PR = 'pull_request';
     const table = [
-      ['success', 'true', 'success', 'success', 0],
-      ['success', 'true', 'success', 'failure', 1],
-      ['success', 'true', 'failure', 'success', 1],
-      ['success', 'true', 'success', 'cancelled', 1],
-      ['success', 'true', 'cancelled', 'success', 1],
-      ['success', 'true', 'skipped', 'success', 1],
-      ['success', 'true', 'success', 'skipped', 1],
-      ['success', 'true', '', 'success', 1],
-      ['success', 'false', 'skipped', 'skipped', 0],
-      ['success', 'false', 'success', 'success', 1],
-      ['success', 'false', 'skipped', 'failure', 1],
-      ['success', 'false', 'failure', 'skipped', 1],
-      ['success', 'false', 'skipped', 'success', 1],
-      ['failure', '', 'skipped', 'skipped', 1],
-      ['failure', 'false', 'skipped', 'skipped', 1],
-      ['cancelled', 'true', 'success', 'success', 1],
-      ['skipped', 'true', 'success', 'success', 1],
-      ['success', '', 'skipped', 'skipped', 1],
-      ['success', 'maybe', 'success', 'success', 1],
-      ['success', 'TRUE', 'success', 'success', 1],
+      // pull request gate: journeys carries the Chromium legs, the 3-engine matrix must have been skipped
+      [PR, 'success', 'true', 'success', 'skipped', 0],
+      [PR, 'success', 'true', 'success', 'success', 1],
+      [PR, 'success', 'true', 'success', 'failure', 1],
+      [PR, 'success', 'true', 'success', 'cancelled', 1],
+      [PR, 'success', 'true', 'failure', 'skipped', 1],
+      [PR, 'success', 'true', 'cancelled', 'skipped', 1],
+      [PR, 'success', 'true', 'skipped', 'skipped', 1],
+      [PR, 'success', 'true', '', 'skipped', 1],
+      [PR, 'success', 'true', 'skipped', 'success', 1],
+      // Markdown-only pull request: both skipped, and only then
+      [PR, 'success', 'false', 'skipped', 'skipped', 0],
+      [PR, 'success', 'false', 'success', 'skipped', 1],
+      [PR, 'success', 'false', 'skipped', 'success', 1],
+      [PR, 'success', 'false', 'success', 'success', 1],
+      [PR, 'success', 'false', 'failure', 'skipped', 1],
+      // scope itself
+      [PR, 'failure', '', 'skipped', 'skipped', 1],
+      [PR, 'failure', 'false', 'skipped', 'skipped', 1],
+      [PR, 'cancelled', 'true', 'success', 'skipped', 1],
+      [PR, 'skipped', 'true', 'success', 'skipped', 1],
+      [PR, 'success', '', 'skipped', 'skipped', 1],
+      [PR, 'success', 'maybe', 'success', 'skipped', 1],
+      [PR, 'success', 'TRUE', 'success', 'skipped', 1],
+      // push to main: the 3-engine matrix is part of the qualification and must have succeeded
+      ['push', 'success', 'true', 'success', 'success', 0],
+      ['push', 'success', 'true', 'success', 'skipped', 1],
+      ['push', 'success', 'true', 'skipped', 'success', 1],
+      ['push', 'success', 'true', 'success', 'failure', 1],
+      ['push', 'success', 'true', 'success', 'cancelled', 1],
+      ['push', 'success', 'true', 'failure', 'success', 1],
+      ['push', 'success', 'true', 'cancelled', 'success', 1],
+      ['push', 'success', 'true', '', 'success', 1],
+      ['push', 'success', 'false', 'skipped', 'skipped', 1],
+      ['push', 'failure', '', 'skipped', 'skipped', 1],
+      ['push', 'success', '', 'success', 'success', 1],
+      ['push', 'success', 'TRUE', 'success', 'success', 1],
+      ['workflow_dispatch', 'success', 'true', 'success', 'success', 0],
+      ['workflow_dispatch', 'success', 'true', 'success', 'skipped', 1],
+      ['workflow_dispatch', 'success', 'true', 'failure', 'success', 1],
+      ['workflow_dispatch', 'success', 'false', 'skipped', 'skipped', 1],
+      // events the workflow does not subscribe to must never read as green
+      ['', 'success', 'true', 'success', 'success', 1],
+      ['schedule', 'success', 'true', 'success', 'success', 1],
+      ['pull_request_target', 'success', 'true', 'success', 'skipped', 1],
     ];
-    for (const [scope, code, journeys, flows, want] of table) {
-      const r = spawnSync('bash', ['-e', '-c', script], { env: { PATH: process.env.PATH, SCOPE: scope, CODE: code, JOURNEYS: journeys, FLOWS: flows }, encoding: 'utf8' });
-      if (r.status !== want) v.push(`aggregate gave exit ${r.status}, wanted ${want}, for scope=${scope} code=${code} journeys=${journeys} flows=${flows}`);
+    for (const [event, scope, code, journeys, flows, want] of table) {
+      const r = spawnSync('bash', ['-e', '-c', script], { env: { PATH: process.env.PATH, EVENT: event, SCOPE: scope, CODE: code, JOURNEYS: journeys, FLOWS: flows }, encoding: 'utf8' });
+      if (r.status !== want) v.push(`aggregate gave exit ${r.status}, wanted ${want}, for event=${event} scope=${scope} code=${code} journeys=${journeys} flows=${flows}`);
     }
     return v;
   },
 
   'e2e-scripts-must-really-run': (t) => {
     const v = [];
-    const flows = jobNamed(t, 'flows');
-    if (!flows) return ['flows job missing'];
     const py = (n) => readFileSync(join(ROOT, 'tests', 'e2e', n), 'utf8');
-    for (const [script, env, pass] of [['run_ui_flows.py', 'GHOSTIP_FLOW_BROWSERS', 'UI FLOWS PASSED (browsers run: '], ['run_a11y_audit.py', 'GHOSTIP_AUDIT_BROWSERS', 'A11Y AUDIT PASSED (browsers run: ']]) {
-      const step = stepsOf(flows.body).find((x) => x.includes(`tests/e2e/${script}`));
-      if (!step) { v.push(`${script} step missing`); continue; }
-      if (!new RegExp(`^ {10}${env}:\\s*\\$\\{\\{ matrix\\.browser \\}\\}\\s*$`, 'm').test(step)) v.push(`${script} must be limited to the matrix browser through ${env}`);
-      if (!/^ {10}set -euo pipefail\s*$/m.test(step)) v.push(`${script} step must run with set -euo pipefail`);
-      if (!/2>&1 \| tee "\$log"/.test(step)) v.push(`${script} output must be captured with tee`);
-      if (!step.includes(`grep -qxF "${pass}$BROWSER)" "$log"`)) v.push(`${script} must be followed by the exact PASSED line check for the matrix browser`);
-      // the workflow only works if the scripts print exactly that line
-      if (!py(script).includes(pass)) v.push(`${script} no longer prints "${pass}..."; update the workflow check together with the script`);
-      if (!/SKIP \[/.test(py(script))) v.push(`${script} no longer skips unavailable engines; revisit the exact-line guard`);
+    // flows: one engine per matrix leg; journeys: the pull request gate runs Chromium only (all three engines are installed there)
+    for (const [jobName, browserValue] of [['flows', '${{ matrix.browser }}'], ['journeys', 'chromium']]) {
+      const job = jobNamed(t, jobName);
+      if (!job) { v.push(`${jobName} job missing`); continue; }
+      for (const [script, env, pass] of [['run_ui_flows.py', 'GHOSTIP_FLOW_BROWSERS', 'UI FLOWS PASSED (browsers run: '], ['run_a11y_audit.py', 'GHOSTIP_AUDIT_BROWSERS', 'A11Y AUDIT PASSED (browsers run: ']]) {
+        const steps = stepsOf(job.body).filter((x) => x.includes(`tests/e2e/${script}`));
+        if (steps.length !== 1) { v.push(`${jobName} must have exactly one ${script} step, found ${steps.length}`); continue; }
+        const step = steps[0];
+        if (!new RegExp(`^ {10}${env}:\\s*${esc(browserValue)}\\s*$`, 'm').test(step)) v.push(`${jobName}: ${script} must be limited to ${browserValue} through ${env}`);
+        if (!new RegExp(`^ {10}BROWSER:\\s*${esc(browserValue)}\\s*$`, 'm').test(step)) v.push(`${jobName}: ${script} must pass BROWSER: ${browserValue} for the PASSED-line check`);
+        if (!/^ {10}set -euo pipefail\s*$/m.test(step)) v.push(`${jobName}: ${script} step must run with set -euo pipefail`);
+        if (!/2>&1 \| tee "\$log"/.test(step)) v.push(`${jobName}: ${script} output must be captured with tee`);
+        if (!step.includes(`grep -qxF "${pass}$BROWSER)" "$log"`)) v.push(`${jobName}: ${script} must be followed by the exact PASSED line check for $BROWSER`);
+        // the workflow only works if the scripts print exactly that line
+        if (!py(script).includes(pass)) v.push(`${script} no longer prints "${pass}..."; update the workflow check together with the script`);
+        if (!/SKIP \[/.test(py(script))) v.push(`${script} no longer skips unavailable engines; revisit the exact-line guard`);
+      }
     }
     return v;
   },
 
   'privacy-browser-tests-run': (t) => {
     const v = [];
-    const flows = jobNamed(t, 'flows');
-    if (!flows) return ['flows job missing'];
-    const step = stepsOf(flows.body).find((x) => /npm run test:privacy-browser/.test(x));
-    if (!step) return ['no step runs `npm run test:privacy-browser` (tests/privacy/browser.test.mjs would never run in CI: pages.yml skips it)'];
-    const cond = /^ {8}if:\s*(.+?)\s*$/m.exec(step)?.[1];
-    if (cond !== PRIVACY_GUARD) v.push(`the privacy browser step must run only on the chromium leg, after a successful install: got ${cond}`);
-    if (!/^ {8}timeout-minutes:\s*\d+\s*$/m.test(step)) v.push('the privacy browser step needs its own timeout-minutes');
-    if (!/^ {10}GHOSTIP_REQUIRE_BROWSER_TESTS:\s*'1'\s*$/m.test(step)) v.push("GHOSTIP_REQUIRE_BROWSER_TESTS: '1' must be set so a missing browser fails instead of skipping");
-    if (!/NODE_PATH="\$shim" npm run test:privacy-browser/.test(step) || !/playwright\.__file__/.test(step) || !/"driver" \/ "package"/.test(step)) v.push("the node `playwright` package must come from the hash-verified wheel's driver/package through NODE_PATH");
-    if (/\bnpm (?:install|i|add)\b|\bnpx\b|\bpnpm\b|\byarn\b/.test(step)) v.push('the privacy browser step must not download an unpinned package');
+    // pull request gate (journeys, all events with a pull_request) and the chromium leg of the main-only matrix
+    for (const [jobName, guard] of [['journeys', PR_GUARD], ['flows', PRIVACY_GUARD]]) {
+      const job = jobNamed(t, jobName);
+      if (!job) { v.push(`${jobName} job missing`); continue; }
+      const steps = stepsOf(job.body).filter((x) => /npm run test:privacy-browser/.test(x));
+      if (steps.length !== 1) { v.push(`${jobName} must have exactly one step running \`npm run test:privacy-browser\` (tests/privacy/browser.test.mjs would otherwise never run in CI: pages.yml skips it), found ${steps.length}`); continue; }
+      const step = steps[0];
+      if (condOf(step) !== guard) v.push(`${jobName}: the privacy browser step must carry ${guard}; got ${condOf(step)}`);
+      if (!/^ {8}timeout-minutes:\s*\d+\s*$/m.test(step)) v.push(`${jobName}: the privacy browser step needs its own timeout-minutes`);
+      if (!/^ {10}GHOSTIP_REQUIRE_BROWSER_TESTS:\s*'1'\s*$/m.test(step)) v.push(`${jobName}: GHOSTIP_REQUIRE_BROWSER_TESTS: '1' must be set so a missing browser fails instead of skipping`);
+      if (!/NODE_PATH="\$shim" npm run test:privacy-browser/.test(step) || !/playwright\.__file__/.test(step) || !/"driver" \/ "package"/.test(step)) v.push(`${jobName}: the node \`playwright\` package must come from the hash-verified wheel's driver/package through NODE_PATH`);
+      if (/\bnpm (?:install|i|add)\b|\bnpx\b|\bpnpm\b|\byarn\b/.test(step)) v.push(`${jobName}: the privacy browser step must not download an unpinned package`);
+    }
     // the script it runs must still require a browser and cover both browser-level privacy suites
     const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
     const script = pkg.scripts?.['test:privacy-browser'] ?? '';
@@ -452,23 +507,57 @@ const MUTANTS = [
   ['browser-aggregate-required-check', BROWSER, 'webkit leg dropped from the matrix', (s) => s.replace('browser: [chromium, firefox, webkit]', 'browser: [chromium, firefox]')],
   ['browser-aggregate-required-check', BROWSER, 'a failing leg cancels the others (fail-fast)', (s) => s.replace('      fail-fast: false\n', '      fail-fast: true\n')],
   ['browser-aggregate-required-check', BROWSER, 'extra unreviewed job', (s) => `${s}  extra:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    steps:\n      - run: echo hi\n`],
-  ['browser-aggregate-fails-closed', BROWSER, 'skipped counts as a pass when code=true', (s) => s.replace('if [ "$JOURNEYS" = "success" ] && [ "$FLOWS" = "success" ]; then', 'if [ "$JOURNEYS" != "failure" ] && [ "$FLOWS" != "failure" ]; then')],
-  ['browser-aggregate-fails-closed', BROWSER, 'flows result ignored when code=true', (s) => s.replace('if [ "$JOURNEYS" = "success" ] && [ "$FLOWS" = "success" ]; then', 'if [ "$JOURNEYS" = "success" ]; then')],
+  // ---- pull request gate: the journeys job also runs the Chromium legs; the 3-engine matrix is for main only
+  ['browser-qualification-intact', BROWSER, 'PR gate drops the Chromium UI flows', (s) => replaceNth(s, 'tests/e2e/run_ui_flows.py 2>&1', 'tests/e2e/run_noop.py 2>&1', 0)],
+  ['browser-qualification-intact', BROWSER, 'PR gate drops the Chromium accessibility audit', (s) => replaceNth(s, 'tests/e2e/run_a11y_audit.py 2>&1', 'tests/e2e/run_noop.py 2>&1', 0)],
+  ['browser-qualification-intact', BROWSER, 'main-only matrix drops the UI flows', (s) => replaceNth(s, 'tests/e2e/run_ui_flows.py 2>&1', 'tests/e2e/run_noop.py 2>&1', 1)],
+  ['browser-qualification-intact', BROWSER, 'main-only matrix drops the accessibility audit', (s) => replaceNth(s, 'tests/e2e/run_a11y_audit.py 2>&1', 'tests/e2e/run_noop.py 2>&1', 1)],
+  ['browser-qualification-intact', BROWSER, 'PR gate UI flows would also run on push (guard weakened to !cancelled())', (s) => s.replace("      - name: Verify UI flows (Chromium, pull request gate)\n        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && github.event_name == 'pull_request' }}", "      - name: Verify UI flows (Chromium, pull request gate)\n        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' }}")],
+  ['browser-qualification-intact', BROWSER, 'PR gate accessibility audit would run only after a green earlier step (guard removed)', (s) => s.replace("      - name: Verify accessibility audit (Chromium, pull request gate)\n        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && github.event_name == 'pull_request' }}\n", '      - name: Verify accessibility audit (Chromium, pull request gate)\n')],
+  ['browser-qualification-intact', BROWSER, 'PR gate UI flows step loses its timeout', (s) => s.replace("(Chromium, pull request gate)\n        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && github.event_name == 'pull_request' }}\n        timeout-minutes: 8\n        env:\n          PYTHONDONTWRITEBYTECODE: '1'\n          BROWSER: chromium\n          GHOSTIP_FLOW_BROWSERS", "(Chromium, pull request gate)\n        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && github.event_name == 'pull_request' }}\n        env:\n          PYTHONDONTWRITEBYTECODE: '1'\n          BROWSER: chromium\n          GHOSTIP_FLOW_BROWSERS")],
+  ['browser-qualification-intact', BROWSER, 'privacy step on the PR gate would run on every event', (s) => s.replace("(Chromium, loopback only, pull request gate)\n        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && github.event_name == 'pull_request' }}", "(Chromium, loopback only, pull request gate)\n        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' }}")],
+  ['browser-aggregate-required-check', BROWSER, 'flows matrix runs on pull_request again', (s) => s.replace(" && github.event_name != 'pull_request'\n    runs-on", '\n    runs-on')],
+  ['browser-aggregate-required-check', BROWSER, 'flows matrix runs only on pull_request', (s) => s.replace("github.event_name != 'pull_request'\n    runs-on", "github.event_name == 'pull_request'\n    runs-on")],
+  ['browser-aggregate-required-check', BROWSER, 'journeys no longer runs on pull_request', (s) => s.replace("    needs: scope\n    if: needs.scope.outputs.code == 'true'\n    runs-on", "    needs: scope\n    if: needs.scope.outputs.code == 'true' && github.event_name != 'pull_request'\n    runs-on")],
+  ['browser-aggregate-required-check', BROWSER, 'EVENT no longer given to the aggregate', (s) => s.replace('          EVENT: ${{ github.event_name }}\n', '          EVENT: pull_request\n')],
+  // ---- aggregate behaviour, executed
+  ['browser-aggregate-fails-closed', BROWSER, 'skipped counts as a pass when code=true (non-PR branch)', (s) => s.replace('if [ "$JOURNEYS" = "success" ] && [ "$FLOWS" = "success" ]; then', 'if [ "$JOURNEYS" != "failure" ] && [ "$FLOWS" != "failure" ]; then')],
+  ['browser-aggregate-fails-closed', BROWSER, 'aggregate accepts flows=success-or-skipped blindly', (s) => s.replace('if [ "$JOURNEYS" = "success" ] && [ "$FLOWS" = "success" ]; then', 'if [ "$JOURNEYS" = "success" ] && { [ "$FLOWS" = "success" ] || [ "$FLOWS" = "skipped" ]; }; then')],
+  ['browser-aggregate-fails-closed', BROWSER, 'flows result ignored off pull requests', (s) => s.replace('if [ "$JOURNEYS" = "success" ] && [ "$FLOWS" = "success" ]; then', 'if [ "$JOURNEYS" = "success" ]; then')],
+  ['browser-aggregate-fails-closed', BROWSER, 'a pull request may pass with the matrix having run and failed (flows != failure)', (s) => s.replace('if [ "$JOURNEYS" = "success" ] && [ "$FLOWS" = "skipped" ]; then', 'if [ "$JOURNEYS" = "success" ] && [ "$FLOWS" != "failure" ]; then')],
+  ['browser-aggregate-fails-closed', BROWSER, 'a pull request may pass without journeys having succeeded', (s) => s.replace('if [ "$JOURNEYS" = "success" ] && [ "$FLOWS" = "skipped" ]; then', 'if [ "$FLOWS" = "skipped" ]; then')],
+  ['browser-aggregate-fails-closed', BROWSER, 'EVENT ignored: every event treated as push', (s) => s.replace('if [ "$EVENT" = "pull_request" ]; then\n                # Pull request gate', 'if false; then\n                # Pull request gate')],
+  ['browser-aggregate-fails-closed', BROWSER, 'EVENT ignored: Markdown-only skip accepted on push and dispatch', (s) => s.replace('if [ "$EVENT" = "pull_request" ] && [ "$JOURNEYS" = "skipped" ] && [ "$FLOWS" = "skipped" ]; then', 'if [ "$JOURNEYS" = "skipped" ] && [ "$FLOWS" = "skipped" ]; then')],
+  ['browser-aggregate-fails-closed', BROWSER, 'Markdown-only accepted even when the browsers ran and failed', (s) => s.replace('if [ "$EVENT" = "pull_request" ] && [ "$JOURNEYS" = "skipped" ] && [ "$FLOWS" = "skipped" ]; then', 'if true; then')],
+  ['browser-aggregate-fails-closed', BROWSER, 'unexpected event accepted', (s) => s.replace("unexpected event '$EVENT'; nothing was qualified.\"\n              exit 1", "unexpected event '$EVENT'; nothing was qualified.\"\n              exit 0")],
   ['browser-aggregate-fails-closed', BROWSER, 'a failed scope job is ignored', (s) => s.replace('if [ "$SCOPE" != "success" ]; then', 'if false; then')],
-  ['browser-aggregate-fails-closed', BROWSER, 'Markdown-only accepted even when the browsers ran and failed', (s) => s.replace('if [ "$JOURNEYS" = "skipped" ] && [ "$FLOWS" = "skipped" ]; then', 'if true; then')],
-  ['browser-aggregate-fails-closed', BROWSER, 'unknown scope output accepted', (s) => s.replace("              echo \"::error title=Browser qualification::scope output is '$CODE', expected 'true' or 'false'.\"\n              exit 1", '              exit 0')],
-  ['e2e-scripts-must-really-run', BROWSER, 'UI flows not limited to the matrix browser', (s) => s.replace('          GHOSTIP_FLOW_BROWSERS: ${{ matrix.browser }}\n', '')],
-  ['e2e-scripts-must-really-run', BROWSER, 'accessibility audit not limited to the matrix browser', (s) => s.replace('          GHOSTIP_AUDIT_BROWSERS: ${{ matrix.browser }}\n', '')],
-  ['e2e-scripts-must-really-run', BROWSER, 'PASSED-line check for UI flows dropped', (s) => s.replace('          grep -qxF "UI FLOWS PASSED (browsers run: $BROWSER)" "$log"\n', '')],
-  ['e2e-scripts-must-really-run', BROWSER, 'PASSED-line check for the audit expects a different text', (s) => s.replace('A11Y AUDIT PASSED (browsers run: $BROWSER)', 'A11Y OK $BROWSER')],
-  ['e2e-scripts-must-really-run', BROWSER, 'pipefail dropped so tee hides a failing script', (s) => s.replace('          set -euo pipefail\n          log="$RUNNER_TEMP/ui-flows-$BROWSER.log"', '          log="$RUNNER_TEMP/ui-flows-$BROWSER.log"')],
-  ['privacy-browser-tests-run', BROWSER, 'privacy browser step removed', (s) => s.replace('NODE_PATH="$shim" npm run test:privacy-browser', 'true')],
-  ['privacy-browser-tests-run', BROWSER, 'privacy browser step runs on every leg', (s) => s.replace(" && matrix.browser == 'chromium' }}", ' }}')],
-  ['privacy-browser-tests-run', BROWSER, 'privacy browser step may run after a failed install', (s) => s.replace("if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && matrix.browser == 'chromium' }}", "if: ${{ matrix.browser == 'chromium' }}")],
-  ['privacy-browser-tests-run', BROWSER, 'a missing browser would skip instead of fail', (s) => s.replace("          GHOSTIP_REQUIRE_BROWSER_TESTS: '1'\n", '')],
-  ['privacy-browser-tests-run', BROWSER, 'privacy browser step loses its timeout', (s) => s.replace('        timeout-minutes: 8\n        env:\n          GHOSTIP_REQUIRE_BROWSER_TESTS', '        env:\n          GHOSTIP_REQUIRE_BROWSER_TESTS')],
-  ['privacy-browser-tests-run', BROWSER, 'playwright installed from npm without a lockfile', (s) => s.replace('          NODE_PATH="$shim" npm run test:privacy-browser', '          npm install playwright\n          NODE_PATH="$shim" npm run test:privacy-browser')],
-  ['privacy-browser-tests-run', BROWSER, 'node playwright no longer taken from the wheel', (s) => s.replace('NODE_PATH="$shim" npm run test:privacy-browser', 'npm run test:privacy-browser')],
+  ['browser-aggregate-fails-closed', BROWSER, 'unknown scope output accepted', (s) => s.replace("scope output is '$CODE', expected 'true' or 'false'.\"\n              exit 1", "scope output is '$CODE', expected 'true' or 'false'.\"\n              exit 0")],
+  // ---- every e2e script step must really run and prove it: pull request gate (journeys, chromium) and main matrix (flows)
+  ['e2e-scripts-must-really-run', BROWSER, 'PR gate UI flows not limited to Chromium', (s) => replaceNth(s, '          GHOSTIP_FLOW_BROWSERS: chromium\n', '', 0)],
+  ['e2e-scripts-must-really-run', BROWSER, 'PR gate accessibility audit not limited to Chromium', (s) => replaceNth(s, '          GHOSTIP_AUDIT_BROWSERS: chromium\n', '', 0)],
+  ['e2e-scripts-must-really-run', BROWSER, 'PR gate UI flows PASSED-line check dropped', (s) => replaceNth(s, '          grep -qxF "UI FLOWS PASSED (browsers run: $BROWSER)" "$log"\n', '', 0)],
+  ['e2e-scripts-must-really-run', BROWSER, 'PR gate audit PASSED-line check expects a different text', (s) => replaceNth(s, 'A11Y AUDIT PASSED (browsers run: $BROWSER)', 'A11Y OK $BROWSER', 0)],
+  ['e2e-scripts-must-really-run', BROWSER, 'PR gate pipefail dropped so tee hides a failing script', (s) => replaceNth(s, '          set -euo pipefail\n          log="$RUNNER_TEMP/ui-flows-$BROWSER.log"', '          log="$RUNNER_TEMP/ui-flows-$BROWSER.log"', 0)],
+  ['e2e-scripts-must-really-run', BROWSER, 'PR gate BROWSER env names another engine than the one limited', (s) => replaceNth(s, '          BROWSER: chromium\n          GHOSTIP_AUDIT_BROWSERS: chromium', '          BROWSER: firefox\n          GHOSTIP_AUDIT_BROWSERS: chromium', 0)],
+  ['e2e-scripts-must-really-run', BROWSER, 'matrix UI flows not limited to the matrix browser', (s) => s.replace('          GHOSTIP_FLOW_BROWSERS: ${{ matrix.browser }}\n', '')],
+  ['e2e-scripts-must-really-run', BROWSER, 'matrix accessibility audit not limited to the matrix browser', (s) => s.replace('          GHOSTIP_AUDIT_BROWSERS: ${{ matrix.browser }}\n', '')],
+  ['e2e-scripts-must-really-run', BROWSER, 'matrix UI flows PASSED-line check dropped', (s) => replaceNth(s, '          grep -qxF "UI FLOWS PASSED (browsers run: $BROWSER)" "$log"\n', '', 1)],
+  ['e2e-scripts-must-really-run', BROWSER, 'matrix audit PASSED-line check expects a different text', (s) => replaceNth(s, 'A11Y AUDIT PASSED (browsers run: $BROWSER)', 'A11Y OK $BROWSER', 1)],
+  ['e2e-scripts-must-really-run', BROWSER, 'matrix pipefail dropped so tee hides a failing script', (s) => replaceNth(s, '          set -euo pipefail\n          log="$RUNNER_TEMP/ui-flows-$BROWSER.log"', '          log="$RUNNER_TEMP/ui-flows-$BROWSER.log"', 1)],
+  // ---- privacy browser tests: PR gate (journeys) and chromium matrix leg
+  ['privacy-browser-tests-run', BROWSER, 'PR gate privacy step removed', (s) => replaceNth(s, 'NODE_PATH="$shim" npm run test:privacy-browser', 'true', 0)],
+  ['privacy-browser-tests-run', BROWSER, 'matrix privacy step removed', (s) => replaceNth(s, 'NODE_PATH="$shim" npm run test:privacy-browser', 'true', 1)],
+  ['privacy-browser-tests-run', BROWSER, 'matrix privacy step runs on every leg', (s) => s.replace(" && matrix.browser == 'chromium' }}", ' }}')],
+  ['privacy-browser-tests-run', BROWSER, 'matrix privacy step may run after a failed install', (s) => s.replace("if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && matrix.browser == 'chromium' }}", "if: ${{ matrix.browser == 'chromium' }}")],
+  ['privacy-browser-tests-run', BROWSER, 'PR gate privacy step runs on every event', (s) => replaceNth(s, "if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && github.event_name == 'pull_request' }}\n        timeout-minutes: 8\n        env:\n          GHOSTIP_REQUIRE_BROWSER_TESTS", "if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' }}\n        timeout-minutes: 8\n        env:\n          GHOSTIP_REQUIRE_BROWSER_TESTS", 0)],
+  ['privacy-browser-tests-run', BROWSER, 'PR gate: a missing browser would skip instead of fail', (s) => replaceNth(s, "          GHOSTIP_REQUIRE_BROWSER_TESTS: '1'\n", '', 0)],
+  ['privacy-browser-tests-run', BROWSER, 'matrix: a missing browser would skip instead of fail', (s) => replaceNth(s, "          GHOSTIP_REQUIRE_BROWSER_TESTS: '1'\n", '', 1)],
+  ['privacy-browser-tests-run', BROWSER, 'PR gate privacy step loses its timeout', (s) => replaceNth(s, '        timeout-minutes: 8\n        env:\n          GHOSTIP_REQUIRE_BROWSER_TESTS', '        env:\n          GHOSTIP_REQUIRE_BROWSER_TESTS', 0)],
+  ['privacy-browser-tests-run', BROWSER, 'matrix privacy step loses its timeout', (s) => replaceNth(s, '        timeout-minutes: 8\n        env:\n          GHOSTIP_REQUIRE_BROWSER_TESTS', '        env:\n          GHOSTIP_REQUIRE_BROWSER_TESTS', 1)],
+  ['privacy-browser-tests-run', BROWSER, 'PR gate: playwright installed from npm without a lockfile', (s) => replaceNth(s, '          NODE_PATH="$shim" npm run test:privacy-browser', '          npm install playwright\n          NODE_PATH="$shim" npm run test:privacy-browser', 0)],
+  ['privacy-browser-tests-run', BROWSER, 'matrix: playwright installed from npm without a lockfile', (s) => replaceNth(s, '          NODE_PATH="$shim" npm run test:privacy-browser', '          npm install playwright\n          NODE_PATH="$shim" npm run test:privacy-browser', 1)],
+  ['privacy-browser-tests-run', BROWSER, 'PR gate: node playwright no longer taken from the wheel', (s) => replaceNth(s, 'NODE_PATH="$shim" npm run test:privacy-browser', 'npm run test:privacy-browser', 0)],
+  ['privacy-browser-tests-run', BROWSER, 'matrix: node playwright no longer taken from the wheel', (s) => replaceNth(s, 'NODE_PATH="$shim" npm run test:privacy-browser', 'npm run test:privacy-browser', 1)],
   ['token-confined-to-scope-step', BROWSER, 'token leaked into the Playwright install step', (s) => s.replace('        id: setup_browsers\n', '        id: setup_browsers\n        env:\n          GH_TOKEN: ${{ github.token }}\n')],
   ['token-confined-to-scope-step', BROWSER, 'token handed to the aggregate job', (s) => s.replace('        env:\n          SCOPE: ${{ needs.scope.result }}', '        env:\n          GH_TOKEN: ${{ github.token }}\n          SCOPE: ${{ needs.scope.result }}')],
   ['token-confined-to-scope-step', BROWSER, 'token-holding scope job checks out code', (s) => s.replace('    steps:\n      # No checkout', '    steps:\n      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2\n        with:\n          fetch-depth: 1\n          persist-credentials: false\n      # No checkout')],
