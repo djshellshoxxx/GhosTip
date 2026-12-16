@@ -310,7 +310,7 @@ test('S1 EIP-681 numbers: non-integers, negatives, zero, bad exponents, overflow
   const bad = [
     '1.5', '1e-3', '1e-0', '15e-1', '1.5e0', '1.25e1', '1e', 'e18', '.e18', '-1e18', '-1', '0', '0e18', '0.0', '0.0e5', '+0', '+7', '1e+18', '01', '00', '01e5',
     '1e18.5', '1.e18', '1..5', '1e1e1', '0x10', '1e0x1', ' 1', '1 ', 'NaN', 'Infinity', '1,5', '1_0',
-    '1e78', '1157920892373161954235709850086879078532699846656405640394575840079131296399360',
+    '1e78', '1e99', '1157920892373161954235709850086879078532699846656405640394575840079131296399360',
     '115792089237316195423570985008687907853269984665640564039457584007913129639936',
     '1e999999999999', '1e100', '9'.repeat(100),
   ];
@@ -322,6 +322,13 @@ test('S1 EIP-681 numbers: non-integers, negatives, zero, bad exponents, overflow
     assert.equal(t.valid, false, `token accepted ${JSON.stringify(v)} -> ${t.amountAtomic}`);
   }
   assert.ok(performance.now() - t0 < 500, 'rejection of absurd exponents must be immediate');
+  // exponents that fit a BigInt but would take seconds to compute must be refused without computing 10^n
+  const t1 = performance.now();
+  for (const exp of ['100', '9999999', '99999999']) {
+    assert.equal(parsePaymentUri(`ethereum:${ADDR.evm}@1?value=1e${exp}`).valid, false, exp);
+    assert.equal(parsePaymentUri(`ethereum:${USDC}@1/transfer?address=${ADDR.evm}&uint256=1e${exp}`).valid, false, exp);
+  }
+  assert.ok(performance.now() - t1 < 500, 'large exponents must not be computed');
   // a 4000-digit mantissa with a huge exponent is also bounded
   assert.equal(parsePaymentUri(`ethereum:${ADDR.evm}@1?value=${'1'.repeat(3000)}e99999`).valid, false);
 });

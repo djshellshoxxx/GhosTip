@@ -202,8 +202,9 @@ const MAX_UINT256 = (1n << 256n) - 1n;
  * EIP-681 `number` (https://eips.ethereum.org/EIPS/eip-681): unsigned digits, optional fraction, optional
  * non-negative exponent. Only the integer value of the result is meaningful for `value` / `uint256`, so the
  * mantissa is scaled with exact BigInt arithmetic (never floating point). A result that is not an integer,
- * is zero, or exceeds uint256 is refused; exponents above 77 (10^78 > 2^256) are refused before any power is
- * computed so a hostile URI cannot make the parser allocate.
+ * is zero, or exceeds uint256 is refused. Exponents are limited to two digits BEFORE any power is computed
+ * (10^9999999 alone takes seconds), so a hostile URI cannot make the parser burn CPU or memory; everything above
+ * 10^77 is then rejected by the uint256 bound.
  */
 const EIP681_NUMBER = /^(0|[1-9]\d*)(?:\.(\d+))?(?:[eE](\d+))?$/;
 const MAX_EIP681_EXPONENT_DIGITS = 2;
@@ -214,7 +215,7 @@ function parseEip681Integer(raw: string, what: string): bigint {
   const intPart = m[1]!;
   const frac = m[2] ?? '';
   const expDigits = m[3] ?? '0';
-  if (expDigits.length > MAX_EIP681_EXPONENT_DIGITS || Number(expDigits) > 77) {
+  if (expDigits.length > MAX_EIP681_EXPONENT_DIGITS) {
     throw new Error(`EIP-681 ${what} exponent is out of range.`);
   }
   const mantissa = BigInt(intPart + frac);

@@ -358,11 +358,17 @@ test('F8 hostile 1e6-character inputs are rejected or scanned in under 50 ms (no
     solArray: '[ ' + '1 , '.repeat(Math.ceil(N / 4)),
     cryptoThenSpaces: '"crypto"' + ' '.repeat(N),
   };
+  // Best of three: a super-linear regex stays slow on every attempt, whereas a cold JIT or a busy CI machine only
+  // slows the first one.
   const timed = (label, fn) => {
-    const t0 = performance.now();
-    const out = fn();
-    const dt = performance.now() - t0;
-    assert.ok(dt < 50, `${label} took ${dt.toFixed(1)} ms`);
+    let best = Infinity;
+    let out;
+    for (let attempt = 0; attempt < 3 && best >= 50; attempt++) {
+      const t0 = performance.now();
+      out = fn();
+      best = Math.min(best, performance.now() - t0);
+    }
+    assert.ok(best < 50, `${label} took ${best.toFixed(1)} ms`);
     return out;
   };
   for (const [label, s] of Object.entries(hostile)) {

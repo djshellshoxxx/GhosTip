@@ -144,11 +144,11 @@ Sources:
   `monero:76ee3cc98646292206cd3e86f74d88b4` stagenet; `tron:728126428`, `tron:2494104990`). Changing them
   breaks persisted profiles and other workers' fixtures, so they are documented only. Owner decision needed.
 - Base finality is modelled as 12 confirmations; that is a policy choice, not an L2 finality guarantee.
-- `parseUtxoTxEvidence` reads the node's decimal `value` as a float before converting; values above roughly
-  1e7 BTC could lose precision. Not reachable with real supply, noted for completeness.
+- `parseUtxoTxEvidence` reads a numeric `value` as a float; since round 2 it only accepts values that are exactly an
+  8-decimal amount below 2^53 satoshi and otherwise fails closed with an explicit reason (S5, section 8).
 - Solana address typos are undetectable (no checksum); BTC/DOGE testnet P2SH ambiguity as above.
-- A stablecoin contract pasted as an ordinary ETH recipient validates syntactically (it is a valid account
-  address); the UI warning is the only guard. Pinned in the allowlist test.
+- Since round 2 an allowlisted token contract/mint is refused as a RECEIVING address (F9), so the UI warning is no
+  longer the only guard; the contract stays valid as a transaction `to` for the wallet hand-off helpers.
 - Maintainer support stays disabled by default and no maintainer address was added (`DEFAULT_MAINTAINER_CONFIG`
   is frozen and empty; asserted in `w1-failsafe-receipts.test.mjs`).
 
@@ -159,3 +159,51 @@ Sources:
 - Profile package: carry `requireDestinationTag` in the creator profile schema.
 - Owner: confirm USDT decimals against an issuer or chain read; decide the CAIP-2 ID question; re-check all
   allowlist rows before each release.
+
+## 8. Round 2 (independent verification follow-up)
+
+Round 1 findings above are unchanged. Round 2 closes the verified findings and the mutation-test gaps. Every row has
+a table-driven test in `tests/unit/w1r2-*.test.mjs` and was proved by reverting the fix hunk (mutation log in the
+worker report; results are reproducible with the same one-line edits).
+
+| ID | Area | Change |
+|---|---|---|
+| T1-T4, T9 | adapters, registry | Tests for the empty EIP-681 function name, every `URI_TEXT_FORBIDDEN` class (generator and parser, percent-encoded and raw), XMR `recipient_name`/`tx_description` and Solana label/message/memo cleaning, non-bigint amounts on every family, canonical `amountDecimal` on parse. |
+| T5 | core | Maintainer add-on vs chain maximum: authorized at `max - S`, dropped at `max - S + 1` with a `maximum` reason and the creator amount untouched; DOGE keeps the `dust` reason (the `!belowDust` guard). uint256 chains never reach the maximum because the intent input is capped at 30 integer digits (`MAX_DECIMAL_DIGITS`). |
+| T6-T8 | registry | Non-string destination tags never throw; tagless X-address warning; every foreign-chain hint entry (base58 version bytes, bech32 HRPs, CashAddr) is exercised. The `bcrt` bech32 hint is live for DOGE targets and unreachable for BTC targets (BTC handles `bcrt1` itself). |
+| S1 | adapters | EIP-681 `value`/`uint256` accept scientific notation with exact BigInt scaling (`2.014e18`, `1e6`); non-integer, zero, signed, exponent-sign, leading-zero, > uint256 and exponents of more than two digits are refused before any power is computed (10^9999999 alone takes about 2 s). |
+| S2/F3 | adapters, registry | Solana Pay: up to 8 `reference` keys, each a 32-byte base58 array (all-zero allowed, off-curve allowed) via `validateSolanaPayReference`; all other keys stay single-use. |
+| S3 | adapters | Solana URIs longer than 2048 characters are not emitted (`uri` undefined, `copyFallbackRequired`, warning). |
+| S4 | registry | `NetworkDef.id` documented as CAIP-2-STYLE: `xrpl:`, `monero:`, `tron:` namespaces are GhosTip-defined. |
+| S5 | receipts | `parseUtxoTxEvidence` fails closed (`unverifiableReason`, status `unverified`) for floats that are not exact 8-decimal values below 2^53 satoshi and for unreadable recipient outputs. |
+| F2/R7 | core | `createDonationIntent` uses the adapters' memo rule (`checkMemoField` + `cleanUriText`): invalid memos are refused at intent time, truncation is by code point. |
+| F5 | registry | Forbidden set extended (tag characters U+E0000-E007F, U+1D173-1D17A, U+034F, U+115F/1160/3164/FFA0, U+2800); ZWNJ/ZWJ, VS16 and emoji stay allowed (Persian/Indic/emoji-ZWJ fixtures). |
+| F6/R4 | profile | JSON-number `destinationTag` (0..4294967295) normalised to a string; invalid values throw. `requireDestinationTag` (XRPL only, kept only when `true`) added to `CreatorTarget`. Profile schema stays `ghostip.profile.v1`: the field is optional and absent for legacy profiles, whose canonical JSON, digest and signature are byte-identical (pinned by a fixture signed with the pre-change build). |
+| F7 | registry | `validateXrpAddress` and the other validators never throw for non-string input. |
+| F8 | registry | Address input capped at 512 and memo at 1024 characters before any pattern; secret scan inspects at most 4096 characters; keystore/PEM scans are linear. 1e6-character hostile inputs now take < 50 ms (the old keystore pattern took 108 s). |
+| F9/W5-05 | registry | Unspendable or self-referential destinations refused with a clear error (list below). |
+| F10 | receipts | Native EVM evidence must bind `tx.hash` to `receipt.transactionHash`; otherwise `unverifiableReason`. |
+| W5-04/04b | registry, profile | Memos with seed phrases, 64-hex secrets or BiDi/control/invisible characters are refused by `validateAddressForPair`, `createPaymentRequest`, `sanitizePublicProfile` and `validateMaintainerConfig`. |
+| W5-06/06b/06c | profile, memberships, campaigns | `isWeakEd25519PublicKey`/`verifyEd25519Strict`: small-order, mixed-order, non-canonical and undecodable keys are refused for profile keys, every rotation-chain key, credential issuers and ballot voters. |
+| W5-08 | receipts, ui | PBKDF2-SHA256 600,000 iterations for new vault blobs and receipt bundles; the header count keeps the 100,000..2,000,000 bound and 310,000-iteration data still decrypts. |
+| W2-5 | receipts, ui | Missing `crypto.subtle` throws `WebCryptoUnavailableError` (privacy's class, re-exported by receipts so `ui` gains no dependency edge). |
+
+### F9 destination list and sources
+
+- Allowlisted ERC-20 contracts, SPL mints and TRC-20 contracts (tokens sent to their own contract are locked): the registry's own allowlist.
+- EVM precompiles 0x01-0x09 (ecrecover, SHA-256, RIPEMD-160, identity, modexp EIP-198, alt_bn128 EIP-196/197, blake2f EIP-152), 0x0a (EIP-4844 point evaluation) and 0x0b-0x11 (EIP-2537, status Final: https://eips.ethereum.org/EIPS/eip-2537); zero address and `0x..dead`.
+- XRPL special accounts, https://xrpl.org/docs/concepts/accounts/addresses : ACCOUNT_ZERO `rrrrrrrrrrrrrrrrrrrrrhoLvTp`, ACCOUNT_ONE `rrrrrrrrrrrrrrrrrrrrBZbvji`, genesis `rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh` (derived from the public seed `masterpassphrase`), name-reservation `rrrrrrrrrrrrrrrrrNAMEtxvNvQ`, NaN `rrrrrrrrrrrrrrrrrrrn5RM1rHd`.
+- BTC/DOGE: all-zero hash160 and bech32 all-zero program; `1BitcoinEaterAddressDontSendf59kuE`.
+- Solana: system program (all-zero), Token program, Token-2022, Associated Token Account program, incinerator `1nc1nerator11111111111111111111111111111111`.
+- TRON: accounts whose first 19 payload bytes are zero (precompile-style range) and zero address.
+
+UNVERIFIED against a primary source in this session: the Bitcoin Eater address (community knowledge; the bitcoin.it page returned 404), the Solana program/incinerator addresses (solana.com returned HTTP 429), and the 0x01-0x0a precompile numbers (protocol knowledge, only EIP-2537 was re-fetched). The list is deliberately small; add entries only with a cited source.
+
+### Needs changing outside W1's ownership
+
+- `tests/unit/campaigns.test.mjs` line 20 and `tests/pbt/properties.test.mjs` line 101 use the USDC contract `0xA0b8...eB48` as an ordinary recipient; use `0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359`.
+- `fixtures/vectors/address-validation.json`: `addr.valid.003` (Solana USDC mint) and `addr.registry-contract.001` (TRON USDT contract) are now refused as receiving addresses; convert them to `kind:"policy"` vectors with `specValid:true`, `expect.valid:false` and a `deviation` note.
+- `fixtures/vectors/payment-uri.json` `uri.parse.030` (`value=2.014e18`) is now valid with `amountAtomic` `2014000000000000000`; docs/adr/0002 text "Scientific notation is prohibited" must be updated.
+- `KNOWN_FAILURES` entries KCF-1/KCF-2/KCF-3 in `tests/contract/*` are fixed and can be dropped.
+- User-facing KDF text still says 310k: `index.html:326`, `apps/web/main.ts:1838`, `docs/RECOVERY.md:12`, ADR 0001, `docs/COMPLETION_LEDGER.md:23`.
+- `apps/web`: persist `requireDestinationTag` and the number/string `destinationTag`, handle Solana `references[]` and `uri === undefined` for over-long Solana requests, and surface `unverifiableReason`.
