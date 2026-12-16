@@ -17,6 +17,12 @@ export interface ChainEvidence {
   reorged?: boolean;
   /** Transaction seen but not yet included in a validated/final ledger. Never proof of payment. */
   pending?: boolean;
+  /**
+   * Set by a parser that could not extract trustworthy evidence (imprecise amount, unbound transaction object, ...).
+   * verifyChainEvidence turns any non-empty value into status 'unverified' with this text as the reason, and the
+   * parsers also blank recipient/amount so callers that ignore this field still fail closed.
+   */
+  unverifiableReason?: string;
   observedAtMs?: number;
   rpcSource?: string;
 }
@@ -148,6 +154,17 @@ export function verifyChainEvidence(intent: DonationIntent, evidence: ChainEvide
       confirmations: 0,
       requiredFinalityConfirmations: requiredFinality,
       reason: 'Transaction is pending: not yet included in a validated ledger, so it is not proof of donation.',
+    };
+  }
+
+  if (typeof evidence.unverifiableReason === 'string' && evidence.unverifiableReason.length > 0) {
+    return {
+      verified: false,
+      status: 'unverified',
+      txHash,
+      confirmations: 0,
+      requiredFinalityConfirmations: requiredFinality,
+      reason: evidence.unverifiableReason,
     };
   }
 
@@ -510,6 +527,7 @@ export function parseEvmReceiptEvidence(input: {
       : 0;
   const hashMismatch =
     typeof input.tx?.hash === 'string' &&
+    input.tx.hash.length > 0 &&
     typeof r.transactionHash === 'string' &&
     r.transactionHash.length > 0 &&
     input.tx.hash.toLowerCase() !== r.transactionHash.toLowerCase();
@@ -546,6 +564,26 @@ export function parseEvmReceiptEvidence(input: {
     };
   }
 
+  // Native amounts and the recipient come from the transaction object, the status from the receipt: they are only
+  // evidence for the same transaction if both carry the same hash. A tx object without a hash (or a receipt without
+  // transactionHash) could belong to any other transaction, so it must never be combined with this receipt.
+  if (
+    input.tx !== undefined &&
+    input.tx !== null &&
+    !hashMismatch &&
+    !(typeof input.tx.hash === 'string' && input.tx.hash.length > 0 && typeof r.transactionHash === 'string' && r.transactionHash.length > 0)
+  ) {
+    return {
+      txHash: typeof r.transactionHash === 'string' ? r.transactionHash : undefined,
+      networkId: input.networkId,
+      amountAtomic: '0',
+      confirmations,
+      blockHeight: Number.isSafeInteger(blockNum) && blockNum >= 0 ? blockNum : undefined,
+      txSucceeded: false,
+      unverifiableReason:
+        'Transaction object and receipt cannot be bound: both must carry the same transaction hash, so the transfer amount and recipient are not trusted.',
+    };
+  }
   let nativeAmount = '0';
   if (!hashMismatch && typeof input.tx?.value === 'string' && /^0x[0-9a-f]{1,64}$/i.test(input.tx.value)) {
     nativeAmount = BigInt(input.tx.value).toString();
@@ -559,6 +597,43 @@ export function parseEvmReceiptEvidence(input: {
     blockHeight: Number.isSafeInteger(blockNum) && blockNum >= 0 ? blockNum : undefined,
     txSucceeded,
   };
+}
+
+/**
+ * Satoshi amount of one UTXO transaction output, or a reason string when it cannot be read exactly. Explorer JSON
+ * carries BTC amounts as IEEE-754 doubles: only values that are exactly an 8-decimal amount (the double equals
+ * Number(value.toFixed(8))) and stay below 2^53 satoshi are trusted; NaN/Infinity, negative, over-precise and
+ * unsafe-magnitude numbers are refused instead of being rounded or silently skipped.
+ */
+function parseUtxoOutputSats(out: {
+  valueSat?: number | string;
+  value?: string | number;
+}): bigint | string {
+  const bad = (what: string) => `Transaction output amount is not an exact satoshi value (${what}); the transfer cannot be verified.`;
+  if (out.valueSat !== undefined) {
+    if (typeof out.valueSat === 'number') {
+      return Number.isSafeInteger(out.valueSat) && out.valueSat >= 0 ? BigInt(out.valueSat) : bad('valueSat is not a non-negative safe integer');
+    }
+    if (typeof out.valueSat === 'string' && /^\d{1,19}$/.test(out.valueSat)) return BigInt(out.valueSat);
+    return bad('valueSat is not a plain unsigned integer');
+  }
+  if (typeof out.value === 'string') {
+    try {
+      return out.value === '0' || /^0(?:\.0+)?$/.test(out.value) ? 0n : parseDecimalToAtomic(out.value, 8);
+    } catch {
+      return bad('value is not a plain decimal with at most 8 fractional digits');
+    }
+  }
+  if (typeof out.value === 'number') {
+    const v = out.value;
+    if (!Number.isFinite(v) || v < 0) return bad('value is not a finite non-negative number');
+    if (v === 0) return 0n;
+    if (v * 1e8 > Number.MAX_SAFE_INTEGER) return bad('value exceeds the range in which a floating point amount is exact');
+    const fixed = v.toFixed(8);
+    if (Number(fixed) !== v) return bad('value has more than 8 decimal places or is not exactly representable');
+    return parseDecimalToAtomic(fixed, 8);
+  }
+  return bad('output has no readable amount');
 }
 
 export function parseUtxoTxEvidence(input: {
@@ -577,6 +652,7 @@ export function parseUtxoTxEvidence(input: {
   const tx = input.tx ?? {};
   let sumSats = 0n;
   let matched = false;
+  let unusable: string | undefined;
   const targetTrimmed = String(input.expectedRecipient ?? '').trim();
   const targetLower = targetTrimmed.toLowerCase();
   for (const out of Array.isArray(tx.vout) ? tx.vout : []) {
@@ -592,30 +668,25 @@ export function parseUtxoTxEvidence(input: {
         : a.trim() === targetTrimmed
     );
     if (!hits) continue;
-    let valSat: bigint | null = null;
-    if (out.valueSat !== undefined) {
-      if (typeof out.valueSat === 'number' && Number.isSafeInteger(out.valueSat) && out.valueSat >= 0) {
-        valSat = BigInt(out.valueSat);
-      } else if (typeof out.valueSat === 'string' && /^\d+$/.test(out.valueSat)) {
-        valSat = BigInt(out.valueSat);
-      }
-    } else if (typeof out.value === 'string') {
-      try {
-        valSat = parseDecimalToAtomic(out.value, 8);
-      } catch {
-        valSat = null;
-      }
-    } else if (typeof out.value === 'number' && Number.isFinite(out.value) && out.value > 0) {
-      try {
-        valSat = parseDecimalToAtomic(out.value.toFixed(8), 8);
-      } catch {
-        valSat = null;
-      }
+    const amount = parseUtxoOutputSats(out);
+    if (typeof amount === 'string') {
+      unusable ??= amount;
+      continue;
     }
-    if (valSat !== null) {
-      matched = true;
-      sumSats += valSat;
-    }
+    matched = true;
+    sumSats += amount;
+  }
+  if (unusable !== undefined) {
+    // An output paid to the expected recipient whose amount cannot be read exactly makes the whole sum untrustworthy.
+    return {
+      txHash: tx.txid,
+      networkId: input.networkId,
+      amountAtomic: '0',
+      confirmations:
+        typeof tx.confirmations === 'number' && Number.isSafeInteger(tx.confirmations) ? Math.max(0, tx.confirmations) : 0,
+      txSucceeded: true,
+      unverifiableReason: unusable,
+    };
   }
   return {
     txHash: tx.txid,
