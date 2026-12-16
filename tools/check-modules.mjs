@@ -385,7 +385,7 @@ export function extractImports(src, lexed = lex(src)) {
       mm = sticky(/\s*((?:[\w$\s,*]|\{[^{}]*\})*?)\bfrom\s*(['"])\s*\2/y);
       if (mm && !/\b(?:import|export|interface|function|class|const|let|var|enum|return)\b/.test(mm[1].replace(/\{[^{}]*\}/g, ' '))) {
         const clause = mm[1];
-        const typeOnly = /^\s*type\b(?!\s*,?\s*$)/.test(clause) || bindingsTypeOnly(clause);
+        const typeOnly = /^\s*type\b(?!\s*(?:,|$))/.test(clause) || bindingsTypeOnly(clause);
         found.push({ ...quoteSpec(mm, 2), kind: 'import', typeOnly });
       }
     } else {
@@ -660,7 +660,7 @@ export function findBannedGlobals(src, file) {
 // ---------------------------------------------------------------------------
 
 async function analyseWithEsbuild(ROOT, packagesDir, codeFiles) {
-  const analysis = { ok: false, imports: new Map(), exports: new Map(), unresolved: [], problems: [] };
+  const analysis = { ok: false, imports: new Map(), exports: new Map(), problems: [] };
   if (codeFiles.length === 0) {
     analysis.ok = true;
     return analysis;
@@ -676,10 +676,7 @@ async function analyseWithEsbuild(ROOT, packagesDir, codeFiles) {
         const p = args.path;
         if (!(p.startsWith('.') || p.startsWith('/'))) return { path: p, external: true };
         const r = await b.resolve(p, { kind: args.kind, resolveDir: args.resolveDir, importer: args.importer, pluginData: 'ghostip-inner' });
-        if (r.errors.length > 0) {
-          analysis.unresolved.push({ importer: args.importer, specifier: p });
-          return { path: p, external: true };
-        }
+        if (r.errors.length > 0) return { path: p, external: true }; // unresolved: stays in the metafile as an external import; UNRESOLVED_IMPORT is reported from the graph
         return r.path.startsWith(insidePackages) ? { path: r.path } : { path: p, external: true };
       });
     },
@@ -848,12 +845,6 @@ export async function checkModules({ root, portableModules = PORTABLE_MODULES, g
         if (!sites.has(mi.spec)) {
           err('IMPORT_HIDDEN', name, file, lineOfSpec(mi.spec), `esbuild sees an import of "${mi.spec}" (${KIND_FROM_META[mi.kind] ?? mi.kind}) that the text lexer missed; the file contains syntax that confuses the lexer, or the import is deliberately concealed.`, 'Rewrite the surrounding code so the import is plain (the boundary rules below were still applied to it).');
           addSite(mi.spec, lineOfSpec(mi.spec), false);
-        }
-      }
-      for (const u of analysis.unresolved.filter((x) => toPosix(x.importer) === toPosix(file) || x.importer === file)) {
-        if (!sites.has(u.specifier)) {
-          err('IMPORT_HIDDEN', name, file, lineOfSpec(u.specifier), `esbuild sees an unresolved import of "${u.specifier}" that the text lexer missed.`, 'Rewrite the surrounding code so the import is plain.');
-          addSite(u.specifier, lineOfSpec(u.specifier), false);
         }
       }
       // Raw view: anything import-shaped that neither of the other views accounts for.
@@ -1061,15 +1052,11 @@ export async function checkModules({ root, portableModules = PORTABLE_MODULES, g
       if (!(key in man)) bad(`Missing required field "${key}" in MODULE.json.`);
     }
     const isStr = (v) => typeof v === 'string' && v.trim().length > 0;
-    const strArray = (key, { allowEmpty = true } = {}) => {
+    const strArray = (key) => {
       if (!(key in man)) return null;
       const v = man[key];
       if (!Array.isArray(v) || v.some((x) => !isStr(x))) {
         bad(`Field "${key}" must be an array of non-empty strings.`);
-        return null;
-      }
-      if (!allowEmpty && v.length === 0) {
-        bad(`Field "${key}" must not be empty.`);
         return null;
       }
       return v;
@@ -1175,7 +1162,7 @@ export async function checkModules({ root, portableModules = PORTABLE_MODULES, g
             for (const child of hit.missing) {
               err('LICENSE_UNKNOWN', name, 'package-lock.json', 0, `Dependency "${child}" of ${hit.path} (chain ${hit.chain.join(' -> ')}) is missing from package-lock.json; its licence cannot be verified.`, 'Regenerate the lockfile (npm install --package-lock-only).');
             }
-            if (isCopyleft(hit.license)) {
+            if (hit.chain.length > 1 && isCopyleft(hit.license)) {
               const key = `${name}|${hit.path}`;
               if (copyleftSeen.has(key)) continue;
               copyleftSeen.add(key);
