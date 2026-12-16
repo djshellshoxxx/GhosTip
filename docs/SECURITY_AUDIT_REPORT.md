@@ -148,7 +148,7 @@ Still 7 gates, all PASS on the current tree. Round 2 (independent verification f
 
 ### 6.6 Counts
 
-`npm test` on the merged integration tree (`nodata/vigilant-galileo-ep8t8t` at `b877ac9` plus this branch): **1716 tests, 1687 pass, 0 fail, 1 skipped, 28 `todo`**. None of the 28 `todo` and none of the failures is a W5 test; the one skip is W2's real-Markdown-renderer check, which needs an external renderer directory (`GHOSTIP_MD_RENDERERS_DIR`) and is not run in CI. W5 files (287 tests): `w5-audit-gate` 103, `w5-ci-workflow-policy` 104, `w5-imports-secrets` 15, `w5-embed-injection` 13, `w5-signature-verification` 12, `w5-config-integrity` 11, `w5-open-defects` 10, `w5-build-reproducibility` 8, `w5-uri-fuzz` 6, `w5-docs-headers` 5. Baseline before Wave 6: 131 tests in total.
+`npm test` (inside `npm run verify`, exit 0) on the merged integration tree (`nodata/vigilant-galileo-ep8t8t` at `f429f4b` plus this branch, round 4): **1927 tests, 1926 pass, 0 fail, 1 skipped, 0 `todo`** (the lead's tree without this branch: 1897 tests; this branch adds 30). The one skip is W2's real-Markdown-renderer check, which needs an external renderer directory (`GHOSTIP_MD_RENDERERS_DIR`) and is not run in CI. W5 files (317 tests): `w5-audit-gate` 103, `w5-ci-workflow-policy` 134, `w5-imports-secrets` 15, `w5-embed-injection` 13, `w5-signature-verification` 12, `w5-config-integrity` 11, `w5-open-defects` 10, `w5-build-reproducibility` 8, `w5-uri-fuzz` 6, `w5-docs-headers` 5. Baseline before Wave 6: 131 tests in total.
 
 Defect status: **open (0)**. **Fixed (14)** W5-01, 02, 03, 10 (W2 round 2), W5-04, 04b, 05, 06, 06b, 06c, 08 (W1 round 2), W5-07 (W5, `tools/build.mjs`), W5-11, W5-12 (W3). Each keeps an ordinary regression test.
 

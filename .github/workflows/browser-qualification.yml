@@ -5,16 +5,22 @@ name: GhosTip browser qualification
 # accessibility audit (4 themes x 3 widths x index and widget). It runs in parallel with `verify` in pages.yml (no `needs:`
 # edge, so wall time is the maximum of the two, not the sum).
 #
-# Job layout (measured and estimated in docs/CI_PERFORMANCE.md, section 2.3):
+# Job layout (measured and estimated in docs/CI_PERFORMANCE.md, section 2.4):
 #   scope     classifies the change once (the only job that holds a token, read-only);
 #   journeys  run_playwright.py + run_mobile_standalone.py (these two scripts hard-code all three engines, so they cannot be
-#             split by browser) with all three browsers installed;
+#             split by browser) with all three browsers installed. On a pull_request this same job ALSO runs the Chromium legs of
+#             run_ui_flows.py, run_a11y_audit.py and the privacy browser tests, so the pull request gate is ONE runner: in two
+#             measured runs the separate per-engine jobs waited 2 to 5 minutes for runners and the gate took 7.8 and 8.4 minutes
+#             instead of about 2;
 #   flows     matrix chromium | firefox | webkit: run_ui_flows.py + run_a11y_audit.py for ONE engine, installing only that engine
-#             (the chromium leg also runs the privacy browser tests, `npm run test:privacy-browser`);
+#             (the chromium leg also runs the privacy browser tests). Runs on push to main and workflow_dispatch only, so Firefox
+#             and WebKit UI-flow and accessibility regressions are caught after merge, not on the pull request (the journeys
+#             job still runs all three engines on every pull request);
 #   browsers  the aggregate. Its name, "Chromium, Firefox and WebKit (local fixtures)", is the required status check and must
-#             never change. It always runs (`if: always()`), and it fails unless every job it depends on succeeded, or the
-#             scope job decided the pull request is Markdown-only and the browser jobs were skipped. A cancelled, failed or
-#             unexpectedly skipped job can therefore never read as green.
+#             never change. It always runs (`if: always()`) and decides from the event: on a pull_request it needs
+#             journeys=success and flows=skipped; on push and workflow_dispatch both must be success; a Markdown-only pull request
+#             needs both skipped. A cancelled, failed or unexpectedly skipped job, an empty or unknown scope output and an
+#             unknown event all fail it, so none can read as green.
 #
 # There is NO workflow-level paths filter: a skipped workflow would leave a required status pending forever. Instead the
 # workflow always runs and always reports; on a pull_request whose changed files are ALL Markdown (docs/**/*.md or root *.md)
@@ -132,10 +138,46 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: '1'
         run: '"$RUNNER_TEMP/ghostip-browser-venv/bin/python" tests/e2e/run_mobile_standalone.py'
+      - name: Verify UI flows (Chromium, pull request gate)
+        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && github.event_name == 'pull_request' }}
+        timeout-minutes: 8
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          BROWSER: chromium
+          GHOSTIP_FLOW_BROWSERS: chromium
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/ui-flows-$BROWSER.log"
+          "$RUNNER_TEMP/ghostip-browser-venv/bin/python" tests/e2e/run_ui_flows.py 2>&1 | tee "$log"
+          grep -qxF "UI FLOWS PASSED (browsers run: $BROWSER)" "$log"
+      - name: Verify accessibility audit (Chromium, pull request gate)
+        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && github.event_name == 'pull_request' }}
+        timeout-minutes: 6
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          BROWSER: chromium
+          GHOSTIP_AUDIT_BROWSERS: chromium
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/a11y-audit-$BROWSER.log"
+          "$RUNNER_TEMP/ghostip-browser-venv/bin/python" tests/e2e/run_a11y_audit.py 2>&1 | tee "$log"
+          grep -qxF "A11Y AUDIT PASSED (browsers run: $BROWSER)" "$log"
+      - name: Verify privacy browser tests (Chromium, loopback only, pull request gate)
+        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && github.event_name == 'pull_request' }}
+        timeout-minutes: 8
+        env:
+          GHOSTIP_REQUIRE_BROWSER_TESTS: '1'
+        run: |
+          set -euo pipefail
+          venv="$RUNNER_TEMP/ghostip-browser-venv"
+          shim="$RUNNER_TEMP/node-playwright"
+          mkdir -p "$shim"
+          ln -s "$("$venv/bin/python" -c 'import pathlib, playwright; print(pathlib.Path(playwright.__file__).parent / "driver" / "package")')" "$shim/playwright"
+          NODE_PATH="$shim" npm run test:privacy-browser
   flows:
     name: UI flows and accessibility audit (${{ matrix.browser }})
     needs: scope
-    if: needs.scope.outputs.code == 'true'
+    if: needs.scope.outputs.code == 'true' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -227,9 +269,17 @@ jobs:
           CODE: ${{ needs.scope.outputs.code }}
           JOURNEYS: ${{ needs.journeys.result }}
           FLOWS: ${{ needs.flows.result }}
+          EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          echo "scope=$SCOPE code=$CODE journeys=$JOURNEYS flows=$FLOWS"
+          echo "event=$EVENT scope=$SCOPE code=$CODE journeys=$JOURNEYS flows=$FLOWS"
+          case "$EVENT" in
+            pull_request | push | workflow_dispatch) ;;
+            *)
+              echo "::error title=Browser qualification::unexpected event '$EVENT'; nothing was qualified."
+              exit 1
+              ;;
+          esac
           if [ "$SCOPE" != "success" ]; then
             echo "::error title=Browser qualification::the scope job ended '$SCOPE'; nothing was qualified."
             exit 1
@@ -237,14 +287,24 @@ jobs:
           case "$CODE" in
             false)
               # Only a Markdown-only pull request may skip the browser jobs, and then both must really be skipped.
-              if [ "$JOURNEYS" = "skipped" ] && [ "$FLOWS" = "skipped" ]; then
+              if [ "$EVENT" = "pull_request" ] && [ "$JOURNEYS" = "skipped" ] && [ "$FLOWS" = "skipped" ]; then
                 echo "::notice title=Browser qualification skipped::Markdown-only pull request; the full Chromium, Firefox and WebKit run happens on main."
                 exit 0
               fi
-              echo "::error title=Browser qualification::scope said Markdown-only but journeys='$JOURNEYS' flows='$FLOWS'."
+              echo "::error title=Browser qualification::scope said Markdown-only but event='$EVENT' journeys='$JOURNEYS' flows='$FLOWS'."
               exit 1
               ;;
             true)
+              if [ "$EVENT" = "pull_request" ]; then
+                # Pull request gate: the journeys job carries the Chromium flow, accessibility and privacy legs; the 3-engine
+                # flows matrix is intentionally skipped here and runs on push to main and workflow_dispatch.
+                if [ "$JOURNEYS" = "success" ] && [ "$FLOWS" = "skipped" ]; then
+                  echo "Pull request gate passed: journeys and standalone download on Chromium, Firefox and WebKit; UI flows, accessibility audit and privacy tests on Chromium. Firefox and WebKit flows run on main."
+                  exit 0
+                fi
+                echo "::error title=Browser qualification::pull request: journeys='$JOURNEYS' flows='$FLOWS' (journeys must be 'success'; flows must be 'skipped')."
+                exit 1
+              fi
               if [ "$JOURNEYS" = "success" ] && [ "$FLOWS" = "success" ]; then
                 echo "Chromium, Firefox and WebKit: journeys, standalone download, UI flows and accessibility audit all passed."
                 exit 0
