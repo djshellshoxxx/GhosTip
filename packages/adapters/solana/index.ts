@@ -11,6 +11,9 @@ import {
   type WalletCapabilities,
 } from '../shared.ts';
 
+/** Longest Solana Pay URI GhosTip will emit (QR scannability and wallet deep-link limits). */
+export const MAX_SOLANA_URI_LENGTH = 2048;
+
 export interface SolanaWalletProvider {
   publicKey?: { toBase58(): string } | string;
   connect(): Promise<{ publicKey?: { toBase58(): string } | string } | void>;
@@ -110,9 +113,18 @@ export const solanaAdapter: ChainAdapter = {
     ]);
     // Solana Pay transfer-request URIs have no cluster field: wallets resolve them on their own (normally mainnet-beta)
     // cluster, so a devnet request must never be rendered as a URI that would be paid on mainnet.
-    const uri = net.testnet ? undefined : `solana:${recipient}${query}`;
+    const fullUri = net.testnet ? undefined : `solana:${recipient}${query}`;
+    // QR codes and wallet intent handlers choke on very long URIs (and a QR that large is unscannable), so a
+    // request whose label/message/memo push it past the cap falls back to copy-and-verify instead of emitting it.
+    const tooLong = fullUri !== undefined && fullUri.length > MAX_SOLANA_URI_LENGTH;
+    const uri = tooLong ? undefined : fullUri;
 
     const warnings = [...validation.warnings];
+    if (tooLong) {
+      warnings.push(
+        `The Solana Pay URI would be ${fullUri!.length} characters (limit ${MAX_SOLANA_URI_LENGTH}), too long for a reliable QR code or wallet link, so none is generated. Shorten the label/message/memo, use the direct wallet action, or copy the recipient and amount and verify them in your wallet.`
+      );
+    }
     if (net.testnet) {
       warnings.push(
         'Solana devnet: Solana Pay URIs cannot encode the cluster, so no solana: URI or QR is generated (a wallet would pay on mainnet-beta). Use the direct wallet action or copy-and-verify on devnet.'
@@ -137,7 +149,7 @@ export const solanaAdapter: ChainAdapter = {
       contractOrMint: pair.contractOrMint,
       memo: memo || undefined,
       uri,
-      copyFallbackRequired: net.testnet,
+      copyFallbackRequired: net.testnet || tooLong,
       walletAction: {
         kind: 'solana-wallet-standard',
         recipient,

@@ -4,7 +4,7 @@ import {
   getMaxAtomicAmount,
   getNetwork,
   getSupportedPair,
-  validateSolAddress,
+  validateSolanaPayReference,
 } from '../registry/index.ts';
 import type { AssetId, ReceivingTarget, ValidationResult } from '../registry/index.ts';
 import { formatAtomicToDecimal, parseDecimalToAtomic, type DonationIntent } from '../core/index.ts';
@@ -135,6 +135,8 @@ export interface ParsedPaymentUri {
   label?: string;
   message?: string;
   memo?: string;
+  /** Solana Pay `reference` keys (validated 32-byte base58), in URI order; absent when none were given. */
+  references?: string[];
   /** True when the URI itself did not select a network and GhosTip assumed one (EIP-681 without @chain_id). */
   networkAssumed?: boolean;
   warnings?: string[];
@@ -151,9 +153,24 @@ function parseUriAmount(raw: string, decimals: number, maxAtomic: bigint | undef
   return parseDecimalToAtomic(raw, decimals, maxAtomic);
 }
 
-function parseStrictQueryParams(rawQuery: string): Map<string, string> {
-  const map = new Map<string, string>();
-  if (!rawQuery) return map;
+/** Solana Pay allows several `reference` keys (spec: "reference ... may be repeated"); everything else is single-use. */
+const MAX_SOLANA_REFERENCES = 8;
+const NO_REPEATABLE_KEYS: ReadonlySet<string> = new Set();
+
+interface QueryParams {
+  /** First value of every key. */
+  params: Map<string, string>;
+  /** Every value of the keys allowed to repeat, in order of appearance. */
+  repeated: Map<string, string[]>;
+}
+
+function parseStrictQueryParams(
+  rawQuery: string,
+  repeatable: ReadonlySet<string> = NO_REPEATABLE_KEYS
+): QueryParams {
+  const params = new Map<string, string>();
+  const repeated = new Map<string, string[]>();
+  if (!rawQuery) return { params, repeated };
   for (const part of rawQuery.split('&')) {
     if (!part) throw new Error('Malformed empty query parameter in payment URI.');
     const eq = part.indexOf('=');
@@ -162,16 +179,60 @@ function parseStrictQueryParams(rawQuery: string): Map<string, string> {
     const key = decodeURIComponent(rawKey);
     const val = decodeURIComponent(rawVal);
     if (!key) throw new Error('Empty query parameter key in payment URI.');
-    if (map.has(key)) throw new Error(`Duplicate query parameter "${key}" in payment URI.`);
     if (URI_TEXT_FORBIDDEN.test(key + val)) {
       throw new Error('Payment URI contains disallowed control or BiDi spoofing characters.');
     }
-    map.set(key, val);
+    if (params.has(key)) {
+      if (!repeatable.has(key)) throw new Error(`Duplicate query parameter "${key}" in payment URI.`);
+      const all = repeated.get(key)!;
+      if (all.length >= MAX_SOLANA_REFERENCES) {
+        throw new Error(`Too many "${key}" parameters in payment URI (at most ${MAX_SOLANA_REFERENCES}).`);
+      }
+      all.push(val);
+      continue;
+    }
+    params.set(key, val);
+    if (repeatable.has(key)) repeated.set(key, [val]);
   }
-  return map;
+  return { params, repeated };
 }
 
 const MAX_UINT256 = (1n << 256n) - 1n;
+/**
+ * EIP-681 `number` (https://eips.ethereum.org/EIPS/eip-681): unsigned digits, optional fraction, optional
+ * non-negative exponent. Only the integer value of the result is meaningful for `value` / `uint256`, so the
+ * mantissa is scaled with exact BigInt arithmetic (never floating point). A result that is not an integer,
+ * is zero, or exceeds uint256 is refused; exponents above 77 (10^78 > 2^256) are refused before any power is
+ * computed so a hostile URI cannot make the parser allocate.
+ */
+const EIP681_NUMBER = /^(0|[1-9]\d*)(?:\.(\d+))?(?:[eE](\d+))?$/;
+const MAX_EIP681_EXPONENT_DIGITS = 2;
+
+function parseEip681Integer(raw: string, what: string): bigint {
+  const m = EIP681_NUMBER.exec(raw);
+  if (!m) throw new Error(`Invalid positive ${what} in EIP-681 URI.`);
+  const intPart = m[1]!;
+  const frac = m[2] ?? '';
+  const expDigits = m[3] ?? '0';
+  if (expDigits.length > MAX_EIP681_EXPONENT_DIGITS || Number(expDigits) > 77) {
+    throw new Error(`EIP-681 ${what} exponent is out of range.`);
+  }
+  const mantissa = BigInt(intPart + frac);
+  const shift = Number(expDigits) - frac.length;
+  let value: bigint;
+  if (shift >= 0) {
+    value = mantissa * 10n ** BigInt(shift);
+  } else {
+    const divisor = 10n ** BigInt(-shift);
+    if (mantissa % divisor !== 0n) throw new Error(`EIP-681 ${what} must be a whole number of atomic units.`);
+    value = mantissa / divisor;
+  }
+  if (value <= 0n) throw new Error(`Invalid positive ${what} in EIP-681 URI.`);
+  if (value > MAX_UINT256) throw new Error(`EIP-681 ${what} exceeds the uint256 maximum.`);
+  return value;
+}
+
+const SOLANA_REPEATABLE_KEYS: ReadonlySet<string> = new Set(['reference']);
 const ALLOWED_QUERY_PARAMS = {
   utxo: new Set(['amount', 'label', 'message']),
   monero: new Set(['tx_amount', 'recipient_name', 'tx_description']),
@@ -226,8 +287,9 @@ export function parsePaymentUri(rawUri: string): ParsedPaymentUri {
   const queryStr = qIdx >= 0 ? rest.slice(qIdx + 1) : '';
 
   let params: Map<string, string>;
+  let repeated: Map<string, string[]>;
   try {
-    params = parseStrictQueryParams(queryStr);
+    ({ params, repeated } = parseStrictQueryParams(queryStr, scheme === 'solana' ? SOLANA_REPEATABLE_KEYS : NO_REPEATABLE_KEYS));
   } catch (err) {
     return { valid: false, error: err instanceof Error ? err.message : 'Invalid payment URI query.' };
   }
@@ -320,9 +382,10 @@ export function parsePaymentUri(rawUri: string): ParsedPaymentUri {
       if (!check.valid || !check.normalizedAddress) {
         return { valid: false, scheme, error: check.error ?? 'Invalid Solana address in URI.' };
       }
-      const reference = params.get('reference');
-      if (reference !== undefined && !validateSolAddress(reference).valid) {
-        return { valid: false, scheme, error: 'Solana Pay reference must be a valid 32-byte base58 public key.' };
+      const references = repeated.get('reference');
+      for (const ref of references ?? []) {
+        const refCheck = validateSolanaPayReference(ref);
+        if (!refCheck.valid) return { valid: false, scheme, error: refCheck.error };
       }
       const amtStr = params.get('amount');
       const amountAtomic =
@@ -339,6 +402,7 @@ export function parsePaymentUri(rawUri: string): ParsedPaymentUri {
         label: params.get('label'),
         message: params.get('message'),
         memo: params.get('memo'),
+        ...(references ? { references } : {}),
       };
     }
 
@@ -406,14 +470,11 @@ export function parsePaymentUri(rawUri: string): ParsedPaymentUri {
       let amountAtomic: string | undefined;
       let amountDecimal: string | undefined;
       if (uintStr !== undefined) {
-        if (!/^[1-9]\d*$/.test(uintStr)) {
-          return { valid: false, scheme, error: 'Invalid positive uint256 amount in EIP-681 URI.' };
-        }
-        const uintVal = BigInt(uintStr);
+        const uintVal = parseEip681Integer(uintStr, 'uint256 amount');
         if (uintVal > (getMaxAtomicAmount(pair.assetId, evmNet.id) ?? MAX_UINT256)) {
           return { valid: false, scheme, error: 'ERC-20 uint256 amount exceeds uint256 maximum in EIP-681 URI.' };
         }
-        amountAtomic = uintStr;
+        amountAtomic = uintVal.toString();
         amountDecimal = formatAtomicToDecimal(uintVal, pair.decimals);
       }
       return {
@@ -439,14 +500,11 @@ export function parsePaymentUri(rawUri: string): ParsedPaymentUri {
     let amountAtomic: string | undefined;
     let amountDecimal: string | undefined;
     if (valStr !== undefined) {
-      if (!/^[1-9]\d*$/.test(valStr)) {
-        return { valid: false, scheme, error: 'Invalid positive wei value in EIP-681 URI.' };
-      }
-      const valWei = BigInt(valStr);
+      const valWei = parseEip681Integer(valStr, 'wei value');
       if (valWei > (getMaxAtomicAmount(pair.assetId, evmNet.id) ?? MAX_UINT256)) {
         return { valid: false, scheme, error: 'EVM wei value exceeds uint256 maximum in EIP-681 URI.' };
       }
-      amountAtomic = valStr;
+      amountAtomic = valWei.toString();
       amountDecimal = formatAtomicToDecimal(valWei, pair.decimals);
     }
     return {

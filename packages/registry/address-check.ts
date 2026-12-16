@@ -457,6 +457,25 @@ export function validateSolAddress(address: string): ValidationResult {
   }
 }
 
+/**
+ * Solana Pay `reference` values are "base58-encoded 32-byte arrays" that "may or may not be a valid Ed25519
+ * public key" (https://docs.solanapay.com/spec#reference), so unlike a recipient they may be off-curve or
+ * all-zero. Anything that is not exactly 32 decoded bytes is rejected.
+ */
+export function validateSolanaPayReference(value: string): { valid: boolean; error?: string } {
+  if (typeof value !== 'string' || value.length < 32 || value.length > 44) {
+    return { valid: false, error: 'Solana Pay reference must be a base58-encoded 32-byte array (32-44 characters).' };
+  }
+  try {
+    if (base58.decode(value).length !== 32) {
+      return { valid: false, error: 'Solana Pay reference must decode to exactly 32 bytes.' };
+    }
+  } catch {
+    return { valid: false, error: 'Solana Pay reference is not valid base58.' };
+  }
+  return { valid: true };
+}
+
 export function validateXrpDestinationTag(tagRaw: string | undefined): { valid: boolean; tag?: number; error?: string } {
   if (tagRaw === undefined || tagRaw === null) return { valid: true };
   if (typeof tagRaw !== 'string') {

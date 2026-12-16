@@ -270,7 +270,7 @@ test('EIP-681: native + ERC-20 transfer forms, chain id @N routing, pay- prefix,
   assert.equal(parsePaymentUri(`ethereum:pay-${E}@1?value=7`).valid, true);
 
   for (const q of [
-    'value=2.014e18', 'value=1e18', 'value=0', 'value=-1', 'value=+1', 'value=0x10', 'value=1.5', 'value=', 'value=01',
+    'value=0', 'value=-1', 'value=+1', 'value=0x10', 'value=1.5', 'value=', 'value=01',
     'gas=abc', 'gasLimit=1e5x', 'gasPrice=-5', 'gas=', 'data=0xa9059cbb', 'value=1&value=2',
   ]) {
     assert.equal(parsePaymentUri(`ethereum:${E}@1?${q}`).valid, false, q);
