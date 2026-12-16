@@ -4,30 +4,73 @@
  *
  * Statically verifies that packages/* stay independently portable domain modules:
  *
- *   (a) APPS_IMPORT / OUTSIDE_IMPORT / NODE_BUILTIN / UNRESOLVED_IMPORT
- *       packages never import apps/**, tools/**, node: builtins or unresolved files.
+ *   (a) APPS_IMPORT / OUTSIDE_IMPORT / NODE_BUILTIN / UNRESOLVED_IMPORT / REQUIRE_CALL / DYNAMIC_IMPORT
+ *       packages never import apps/**, tools/**, node: builtins or unresolved files, never use require(),
+ *       and never build an import() or require() specifier at runtime.
  *   (b) CYCLE        the package dependency graph (type-only edges included) is acyclic.
- *   (c) DOM_GLOBAL   leaf modules (core, registry) reference no DOM/browser globals.
- *   (d) MANIFEST_*   every packages/<name>/MODULE.json is present and valid; dependsOn and
- *       externalDeps match the real import graph exactly; documented exports exist.
- *   (e) LICENSE_*    declared externalDeps match package-lock.json (and dist/sbom.cdx.json
- *       when present); no copyleft licence anywhere in their transitive closure.
+ *   (c) DOM_GLOBAL / NODE_GLOBAL
+ *       portable modules reference no DOM/browser/Node globals (document, window, self, localStorage,
+ *       sessionStorage, indexedDB, navigator, process, Buffer, global) and no bare `globalThis` except the forms
+ *       globalThis.crypto / globalThis.isSecureContext / globalThis.structuredClone. Detected on the parsed
+ *       program (esbuild `define`), so aliasing (`const w = window`), shadowing and lexer tricks are handled.
+ *   (d) MANIFEST_*   every packages/<name>/MODULE.json is present and valid; dependsOn, externalDeps and exports
+ *       match the real code exactly (undocumented exports are errors).
+ *   (e) LICENSE_*    declared externalDeps match package-lock.json (and dist/sbom.cdx.json when present); no copyleft
+ *       licence anywhere in their transitive closure (resolved with npm's nested node_modules layout).
+ *   (f) SYMLINK / FORBIDDEN_FILE / UNSCANNED_FILE
+ *       every file under packages/<name>/ is scanned (ts, tsx, mts, cts, js, mjs, cjs; json is inert); symlinks,
+ *       nested package.json / node_modules and unknown file types are rejected.
  *
- * Findings carry {code, module, file, line, message, fix}. Warnings never fail the run:
- * EXPORT_UNDOCUMENTED, DEEP_IMPORT, DYNAMIC_IMPORT, RUNTIME_UNDECLARED, DETERMINISM_UNDECLARED.
+ * Import analysis uses three independent views and fails when they disagree:
+ *   1. esbuild's metafile (authoritative: it parses the program, so lexer tricks cannot hide an import),
+ *   2. a comment/string/regex-aware text lexer (the only view that sees type-only imports, which esbuild erases),
+ *   3. a conservative raw-text scan (flags import()/require() whose argument is not a string literal, and any
+ *      boundary-relevant specifier that neither of the other views accounts for).
+ *
+ * Residual limits (no JS AST is available: TypeScript 7 ships no JS compiler API): code that obtains the global object
+ * through eval, `new Function`, or an injected parameter is not seen; computed property access on an injected object is
+ * not seen; type-only edges come from the text lexer alone.
+ *
+ * Findings carry {code, module, file, line, message, fix}. Errors fail the run; warnings never do.
+ * Warnings: DEEP_IMPORT, RUNTIME_UNDECLARED, DETERMINISM_UNDECLARED, ERRORS_GAP.
  *
  * Usage:
  *   node tools/check-modules.mjs [--root DIR] [--json] [--mermaid]
  *
- * Deterministic, dependency-free (node: builtins only), no network.
+ * Deterministic, no network. Needs esbuild (a devDependency already used by tools/build.mjs).
  */
 import { builtinModules } from 'node:module';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { build as esbuildBuild, transformSync } from 'esbuild';
+
+/** Modules that must not import from any other package (dependency leaves). Informational: used by docs and the mermaid view. */
 export const LEAF_MODULES = Object.freeze(['core', 'registry']);
-export const DOM_GLOBALS = Object.freeze(['document', 'window', 'localStorage', 'sessionStorage', 'indexedDB', 'navigator']);
+
+/**
+ * Modules that must run in any ES2022 + WebCrypto host (browser, Node, Deno, workers): no DOM and no Node globals.
+ * `ui` is deliberately absent (its vault uses IndexedDB); `embed` is included because it only builds strings.
+ */
+export const PORTABLE_MODULES = Object.freeze(['adapters', 'campaigns', 'core', 'embed', 'memberships', 'privacy', 'profile', 'receipts', 'registry', 'zk']);
+
+export const DOM_GLOBALS = Object.freeze(['document', 'window', 'self', 'localStorage', 'sessionStorage', 'indexedDB', 'navigator']);
+export const NODE_GLOBALS = Object.freeze(['process', 'Buffer', 'global']);
+/** The only `globalThis.<member>` forms allowed in portable modules. */
+export const GLOBALTHIS_ALLOWED = Object.freeze(['crypto', 'isSecureContext', 'structuredClone']);
+
+/**
+ * Files allowed to mention bare `globalThis` (and nothing else from the banned list). Each entry must still be needed:
+ * a stale entry is an error (STALE_EXEMPTION). The pattern is an injectable global object that defaults to the real one.
+ * Recommendation: make the caller pass the object and drop the default so these entries can be deleted.
+ */
+export const GLOBALTHIS_EXEMPT = Object.freeze({
+  'packages/adapters/evm/index.ts': 'wallet detection reads providers from an injectable global object (default globalThis)',
+  'packages/adapters/solana/index.ts': 'wallet detection reads providers from an injectable global object (default globalThis)',
+  'packages/adapters/tron/index.ts': 'wallet detection reads providers from an injectable global object (default globalThis)',
+  'packages/privacy/capabilities.ts': 'capability probe reads an injectable environment object (default globalThis)',
+});
 
 const MANIFEST_FIELDS = Object.freeze([
   'name',
@@ -67,6 +110,8 @@ const SEMVER_RE =
 const EXACT_PIN_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const COPYLEFT_TOKEN_RE = /^(?:A?GPL|LGPL|MPL|EPL|CDDL|EUPL|OSL|SSPL|CPAL|RPL|CC-BY-SA|CC-BY-NC|BUSL)/i;
 const BUILTINS = new Set(builtinModules.map((m) => m.replace(/^node:/, '').split('/')[0]));
+const CODE_EXT_RE = /\.(?:ts|tsx|mts|cts|js|mjs|cjs)$/i;
+const INERT_EXT_RE = /\.(?:json|md|txt)$/i;
 
 // ---------------------------------------------------------------------------
 // Lexer: blanks comments; additionally blanks string/regex/template text in `masked`.
@@ -273,14 +318,17 @@ function bindingsTypeOnly(clause) {
 }
 
 // ---------------------------------------------------------------------------
-// Import / export extraction
+// Import / export extraction (text view)
 // ---------------------------------------------------------------------------
 
-/** @returns {{specifier:string, kind:'import'|'export-from'|'side-effect'|'dynamic'|'dynamic-nonliteral', typeOnly:boolean, line:number}[]} */
+/**
+ * @returns {{specifier:string, kind:'import'|'export-from'|'side-effect'|'dynamic'|'dynamic-nonliteral'|'require'|'require-nonliteral', typeOnly:boolean, line:number}[]}
+ * `dynamic-nonliteral` / `require-nonliteral` cover template literals, concatenations and variables.
+ */
 export function extractImports(src, lexed = lex(src)) {
   const { clean, masked } = lexed;
   const found = [];
-  const tokenRe = /\b(import|export)\b/g;
+  const tokenRe = /\b(import|export|require)\b/g;
   let m;
   while ((m = tokenRe.exec(masked)) !== null) {
     if (isPropertyAccess(masked, m.index)) continue;
@@ -299,8 +347,19 @@ export function extractImports(src, lexed = lex(src)) {
       const end = mm.index + full.length - 1;
       return { specifier: clean.slice(start, end), line: lineAt(masked, start) };
     };
+    if (kw === 'require') {
+      // `function require(` / `const require =` style declarations are not calls
+      const before = masked.slice(Math.max(0, m.index - 12), m.index);
+      if (/\b(?:function|class|const|let|var|import|as)\s*\*?\s*$/.test(before)) continue;
+      // a literal is only a literal when the argument ends right after it: require('a' + b) is not
+      const mm = sticky(/\s*\(\s*(['"])\s*\1(?=\s*\))/y);
+      if (mm) found.push({ ...quoteSpec(mm, 1), kind: 'require', typeOnly: false });
+      else if (sticky(/\s*\(/y)) found.push({ specifier: '', kind: 'require-nonliteral', typeOnly: false, line: lineAt(masked, m.index) });
+      continue;
+    }
     if (kw === 'import') {
-      let mm = sticky(/\s*\(\s*(['"])\s*\1/y);
+      // import('a' + b) and import(`a${b}`) are not literals; import('a', { with: ... }) is
+      let mm = sticky(/\s*\(\s*(['"])\s*\1(?=\s*[,)])/y);
       if (mm) {
         found.push({ ...quoteSpec(mm, 1), kind: 'dynamic', typeOnly: false });
         continue;
@@ -314,21 +373,49 @@ export function extractImports(src, lexed = lex(src)) {
         found.push({ ...quoteSpec(mm, 1), kind: 'side-effect', typeOnly: false });
         continue;
       }
-      mm = sticky(/\s*([\w$\s,*{}]*?)\bfrom\s*(['"])\s*\2/y);
-      if (mm && !/\b(?:import|export|interface|function|class|const|let|var|enum|return)\b/.test(mm[1])) {
+      // `import x = require('y')` and `import type x = require('y')`
+      mm = sticky(/\s*(type\s+)?[\w$]+\s*=\s*require\s*\(\s*(['"])\s*\2(?=\s*\))/y);
+      if (mm) {
+        found.push({ ...quoteSpec(mm, 2), kind: 'require', typeOnly: Boolean(mm[1]) });
+        tokenRe.lastIndex = mm.index + mm[0].length; // the inner `require` token belongs to this statement
+        continue;
+      }
+      // Clause: default / namespace / braces. Braces may contain string-named bindings ({ "a-b" as x }),
+      // so their content is matched loosely; the keyword guard runs on the clause without braces.
+      mm = sticky(/\s*((?:[\w$\s,*]|\{[^{}]*\})*?)\bfrom\s*(['"])\s*\2/y);
+      if (mm && !/\b(?:import|export|interface|function|class|const|let|var|enum|return)\b/.test(mm[1].replace(/\{[^{}]*\}/g, ' '))) {
         const clause = mm[1];
-        const typeOnly = /^\s*type\b(?!\s*,?\s*$)/.test(clause) || bindingsTypeOnly(clause);
+        const typeOnly = /^\s*type\b(?!\s*(?:,|$))/.test(clause) || bindingsTypeOnly(clause);
         found.push({ ...quoteSpec(mm, 2), kind: 'import', typeOnly });
       }
     } else {
-      const mm = sticky(/\s*(type\s+)?(\*(?:\s*as\s+[\w$]+)?|\{[^{}]*\})\s*from\s*(['"])\s*\3/y);
+      const mm = sticky(/\s*(type\s+)?(\*(?:\s*as\s+(?:[\w$]+|(['"])[^'"]*\3))?|\{[^{}]*\})\s*from\s*(['"])\s*\4/y);
       if (mm) {
         const typeOnly = Boolean(mm[1]) || bindingsTypeOnly(mm[2]);
-        found.push({ ...quoteSpec(mm, 3), kind: 'export-from', typeOnly });
+        found.push({ ...quoteSpec(mm, 4), kind: 'export-from', typeOnly });
       }
     }
   }
   return found;
+}
+
+/**
+ * Conservative raw-text view: runs on the UNMASKED source, so it sees import-shaped text even inside regions the lexer
+ * believes are comments, strings or regexes. Used only as a second opinion (see IMPORT_SUSPECT).
+ */
+export function rawImportScan(src) {
+  const out = [];
+  const add = (re, kind, group) => {
+    let m;
+    while ((m = re.exec(src)) !== null) out.push({ kind, specifier: group === null ? '' : m[group], line: lineAt(src, m.index) });
+  };
+  add(/\bimport\s*\(\s*(['"])([^'"\n]*)\1(?=\s*[,)])/g, 'dynamic', 2);
+  add(/\bimport\s*\(\s*(?:(?!['"])|(['"])[^'"\n]*\1(?!\s*[,)]))/g, 'nonliteral', null);
+  add(/\brequire\s*\(\s*(['"])([^'"\n]*)\1(?=\s*\))/g, 'require', 2);
+  add(/\brequire\s*\(\s*(?:(?!['"])|(['"])[^'"\n]*\1(?!\s*\)))/g, 'nonliteral', null);
+  add(/\bfrom\s*(['"])([^'"\n]*)\1/g, 'from', 2);
+  add(/\bimport\s*(['"])([^'"\n]*)\1/g, 'side-effect', 2);
+  return out;
 }
 
 function exportNamesFromBraces(body) {
@@ -339,7 +426,7 @@ function exportNamesFromBraces(body) {
     const isType = /^type\s/.test(item);
     const core = item.replace(/^type\s+/, '');
     const parts = core.split(/\s+as\s+/);
-    const name = (parts[1] ?? parts[0]).trim();
+    const name = (parts[1] ?? parts[0]).trim().replace(/^(['"])(.*)\1$/, '$2');
     if (name) out.push({ name, isType });
   }
   return out;
@@ -356,6 +443,7 @@ function candidateFiles(base) {
 /**
  * Collect the public export names reachable from an entry file (follows relative
  * `export *` / `export {…} from`). `read(path)` returns source text or null.
+ * Text view; checkModules cross-checks the value names against esbuild's metafile.
  * @returns {{values:Set<string>, types:Set<string>}}
  */
 export function extractExports(entryPath, { read = (p) => (existsSync(p) && statSync(p).isFile() ? readFileSync(p, 'utf8') : null) } = {}) {
@@ -403,13 +491,17 @@ export function extractExports(entryPath, { read = (p) => (existsSync(p) && stat
         types.add(mm[1]);
       } else if ((mm = sticky(/\s*\*\s*as\s+([\w$]+)\s*from\s*(['"])\s*\2/y))) {
         values.add(mm[1]);
+      } else if ((mm = sticky(/\s*\*\s*as\s+(['"])[^'"]*\1\s*from\s*(['"])\s*\2/y))) {
+        const nameMatch = /\*\s*as\s+(['"])([^'"]*)\1/.exec(clean.slice(mm.index, mm.index + mm[0].length));
+        if (nameMatch) values.add(nameMatch[2]);
       } else if ((mm = sticky(/\s*(type\s+)?\*\s*from\s*(['"])\s*\2/y))) {
         const full = mm[0];
         const open = full.lastIndexOf(mm[2], full.length - 2);
         const spec = clean.slice(mm.index + open + 1, mm.index + full.length - 1);
         if (spec.startsWith('.')) visit(resolve(dirname(file), spec));
       } else if ((mm = sticky(/\s*(type\s+)?\{([^{}]*)\}/y))) {
-        for (const { name, isType } of exportNamesFromBraces(mm[2])) {
+        const names = exportNamesFromBraces(clean.slice(mm.index + mm[0].indexOf('{') + 1, mm.index + mm[0].lastIndexOf('}')));
+        for (const { name, isType } of names) {
           if (mm[1] || isType) types.add(name);
           else values.add(name);
         }
@@ -426,21 +518,6 @@ export function extractExports(entryPath, { read = (p) => (existsSync(p) && stat
 // ---------------------------------------------------------------------------
 
 const toPosix = (p) => p.split(sep).join('/');
-
-function listTsFiles(dir) {
-  const out = [];
-  if (!existsSync(dir)) return out;
-  for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      if (entry.name === 'node_modules') continue;
-      out.push(...listTsFiles(full));
-    } else if (entry.name.endsWith('.ts') && !entry.name.endsWith('.d.ts')) {
-      out.push(full);
-    }
-  }
-  return out;
-}
 
 function packageNameOf(specifier) {
   const parts = specifier.split('/');
@@ -469,15 +546,195 @@ function licenseKnown(spdx) {
   return Boolean(s) && !/^(?:UNLICENSED|UNLICENSE|SEE LICENSE IN)/i.test(s);
 }
 
-function stripProto(arr) {
-  return Array.isArray(arr) ? arr : [];
+/**
+ * Walk packages/<name>/ completely. Every entry is classified; symlinks are rejected outright (a link could point a
+ * package at code the checker never reads). Returns {code, inert, problems}.
+ */
+function walkPackage(dir) {
+  const code = [];
+  const inert = [];
+  const problems = [];
+  (function visit(d) {
+    for (const entry of readdirSync(d, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+      const full = join(d, entry.name);
+      const st = lstatSync(full);
+      if (st.isSymbolicLink()) {
+        problems.push({ code: 'SYMLINK', file: full, message: `"${entry.name}" is a symbolic link; packages must contain real files only (a link can hide code from the checker).`, fix: 'Replace the link with a real file or directory.' });
+      } else if (st.isDirectory()) {
+        if (entry.name === 'node_modules') {
+          problems.push({ code: 'FORBIDDEN_FILE', file: full, message: 'Nested node_modules inside a package escapes the root lockfile.', fix: 'Delete it; dependencies live in the root package.json and package-lock.json.' });
+        } else visit(full);
+      } else if (st.isFile()) {
+        if (entry.name === 'package.json') {
+          problems.push({ code: 'FORBIDDEN_FILE', file: full, message: 'A package.json inside packages/<name> would declare dependencies outside the root lockfile.', fix: 'Use MODULE.json for metadata and the root package.json for dependencies.' });
+        } else if (CODE_EXT_RE.test(entry.name)) code.push(full);
+        else if (INERT_EXT_RE.test(entry.name)) inert.push(full);
+        else problems.push({ code: 'UNSCANNED_FILE', file: full, message: `"${entry.name}" has a file type the checker cannot scan.`, fix: 'Remove it or move it out of packages/. Allowed: .ts .tsx .mts .cts .js .mjs .cjs (scanned) and .json .md .txt (inert).' });
+      } else {
+        problems.push({ code: 'UNSCANNED_FILE', file: full, message: `"${entry.name}" is not a regular file.`, fix: 'Remove it.' });
+      }
+    }
+  })(dir);
+  return { code, inert, problems };
+}
+
+// ---- source maps (only VLQ decoding, to report original line numbers for esbuild-detected globals) ----------------
+const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+function decodeMappings(mappings) {
+  const lines = [];
+  let srcLine = 0;
+  for (const lineStr of mappings.split(';')) {
+    const segs = [];
+    let genCol = 0;
+    for (const seg of lineStr.split(',')) {
+      if (!seg) continue;
+      const vals = [];
+      let shift = 0;
+      let value = 0;
+      for (const ch of seg) {
+        const digit = B64.indexOf(ch);
+        value += (digit & 31) << shift;
+        if (digit & 32) shift += 5;
+        else {
+          vals.push(value & 1 ? -(value >> 1) : value >> 1);
+          value = 0;
+          shift = 0;
+        }
+      }
+      genCol += vals[0];
+      if (vals.length >= 4) {
+        srcLine += vals[2];
+        segs.push({ genCol, srcLine });
+      }
+    }
+    lines.push(segs);
+  }
+  return lines;
+}
+
+/** Original 1-based line for generated (line, col), both 0-based. */
+function originalLine(decoded, genLine, genCol) {
+  const segs = decoded[genLine] ?? [];
+  let best = null;
+  for (const s of segs) if (s.genCol <= genCol) best = s;
+  return best ? best.srcLine + 1 : 0;
+}
+
+function loaderFor(file) {
+  if (/\.tsx$/i.test(file)) return 'tsx';
+  if (/\.(?:ts|mts|cts)$/i.test(file)) return 'ts';
+  return 'js';
+}
+
+const MARK = '__GHOSTIP_BANNED__';
+const BANNED_DEFINE = (() => {
+  const d = {};
+  for (const n of [...DOM_GLOBALS, ...NODE_GLOBALS]) d[n] = `${MARK}${n}__`;
+  d.globalThis = `${MARK}globalThis__`;
+  // `globalThis.document` etc. are reported under their own name, also in files exempt from the bare-globalThis rule
+  for (const n of [...DOM_GLOBALS, ...NODE_GLOBALS]) d[`globalThis.${n}`] = `${MARK}${n}__`;
+  for (const k of GLOBALTHIS_ALLOWED) d[`globalThis.${k}`] = `__GHOSTIP_OK_globalThis_${k}__`;
+  return Object.freeze(d);
+})();
+
+/**
+ * Find banned free-variable references by parsing the program (esbuild `define` replaces unbound identifiers only, so
+ * shadowed names are ignored and aliasing like `const w = window` is caught at the first reference).
+ * @returns {{name:string, line:number}[]} or throws on a syntax error.
+ */
+export function findBannedGlobals(src, file) {
+  const res = transformSync(src, { loader: loaderFor(file), define: BANNED_DEFINE, format: 'esm', target: 'esnext', sourcemap: 'external', sourcefile: file, logLevel: 'silent' });
+  const decoded = decodeMappings(JSON.parse(res.map).mappings);
+  const out = [];
+  const outLines = res.code.split('\n');
+  outLines.forEach((text, genLine) => {
+    const re = new RegExp(`${MARK}([A-Za-z]+)__`, 'g');
+    let m;
+    while ((m = re.exec(text)) !== null) out.push({ name: m[1], line: originalLine(decoded, genLine, m.index) });
+  });
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// esbuild view (authoritative import graph and value exports)
+// ---------------------------------------------------------------------------
+
+async function analyseWithEsbuild(ROOT, packagesDir, codeFiles) {
+  const analysis = { ok: false, imports: new Map(), exports: new Map(), problems: [] };
+  if (codeFiles.length === 0) {
+    analysis.ok = true;
+    return analysis;
+  }
+  const insidePackages = packagesDir + sep;
+  const plugin = {
+    name: 'ghostip-boundary',
+    setup(b) {
+      // Bound the analysis to packages/: bare specifiers and anything resolving outside packages/ are recorded but never
+      // parsed (apps/**, tools/** and node_modules are not our concern here, and must not turn into build errors).
+      b.onResolve({ filter: /.*/ }, async (args) => {
+        if (args.pluginData === 'ghostip-inner' || args.kind === 'entry-point') return undefined;
+        const p = args.path;
+        if (!(p.startsWith('.') || p.startsWith('/'))) return { path: p, external: true };
+        const r = await b.resolve(p, { kind: args.kind, resolveDir: args.resolveDir, importer: args.importer, pluginData: 'ghostip-inner' });
+        if (r.errors.length > 0) return { path: p, external: true }; // unresolved: stays in the metafile as an external import; UNRESOLVED_IMPORT is reported from the graph
+        return r.path.startsWith(insidePackages) ? { path: r.path } : { path: p, external: true };
+      });
+    },
+  };
+  let result = null;
+  try {
+    result = await esbuildBuild({
+      entryPoints: codeFiles,
+      bundle: true,
+      write: false,
+      metafile: true,
+      platform: 'neutral',
+      format: 'esm',
+      splitting: true,
+      outdir: join(ROOT, '.ghostip-check-out'),
+      outbase: ROOT,
+      absWorkingDir: ROOT,
+      logLevel: 'silent',
+      resolveExtensions: ['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs', '.json'],
+      tsconfigRaw: { compilerOptions: {} },
+      plugins: [plugin],
+    });
+  } catch (cause) {
+    for (const e of cause.errors ?? [{ text: String(cause?.message ?? cause), location: null }]) {
+      analysis.problems.push({ text: e.text, file: e.location?.file ? toPosix(e.location.file) : '', line: e.location?.line ?? 0 });
+    }
+    return analysis;
+  }
+  analysis.ok = true;
+  for (const [file, meta] of Object.entries(result.metafile.inputs)) {
+    analysis.imports.set(
+      toPosix(file),
+      meta.imports.map((i) => ({ spec: i.original ?? i.path, kind: i.kind, external: Boolean(i.external) })),
+    );
+  }
+  for (const out of Object.values(result.metafile.outputs)) {
+    if (out.entryPoint) analysis.exports.set(toPosix(out.entryPoint), out.exports ?? []);
+  }
+  return analysis;
+}
+
+/** npm's resolution: look in <from>/node_modules, then walk up to the root node_modules. */
+function lockLookup(lockPackages, fromPath, dep) {
+  let base = fromPath;
+  for (;;) {
+    const cand = base ? `${base}/node_modules/${dep}` : `node_modules/${dep}`;
+    if (lockPackages[cand]) return cand;
+    if (!base) return null;
+    const idx = base.lastIndexOf('node_modules/');
+    base = idx <= 0 ? '' : base.slice(0, idx - 1);
+  }
 }
 
 // ---------------------------------------------------------------------------
 // Main check
 // ---------------------------------------------------------------------------
 
-export function checkModules({ root, leafModules = LEAF_MODULES, domGlobals = DOM_GLOBALS } = {}) {
+export async function checkModules({ root, portableModules = PORTABLE_MODULES, globalThisExempt = GLOBALTHIS_EXEMPT } = {}) {
   const ROOT = resolve(root ?? process.cwd());
   const errors = [];
   const warnings = [];
@@ -488,12 +745,20 @@ export function checkModules({ root, leafModules = LEAF_MODULES, domGlobals = DO
   const warn = (code, module, file, line, message, fix) => finding(warnings, code, module, file, line, message, fix);
 
   const packagesDir = join(ROOT, 'packages');
-  const moduleNames = existsSync(packagesDir)
-    ? readdirSync(packagesDir, { withFileTypes: true })
-        .filter((d) => d.isDirectory() && d.name !== 'node_modules')
-        .map((d) => d.name)
-        .sort()
-    : [];
+
+  // --- 0. Discover modules and walk every file ------------------------------------------------
+  const moduleNames = [];
+  const info = {};
+  if (existsSync(packagesDir)) {
+    for (const d of readdirSync(packagesDir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+      const full = join(packagesDir, d.name);
+      const st = lstatSync(full);
+      if (st.isSymbolicLink()) err('SYMLINK', d.name, full, 0, `packages/${d.name} is a symbolic link.`, 'Replace it with a real directory.');
+      else if (st.isDirectory()) {
+        if (d.name !== 'node_modules') moduleNames.push(d.name);
+      } else if (!/\.md$/i.test(d.name)) err('UNSCANNED_FILE', '', full, 0, `packages/${d.name} is not a module directory.`, 'packages/ may contain only module directories (and markdown notes).');
+    }
+  }
 
   const rootPkg = existsSync(join(ROOT, 'package.json')) ? readJson(join(ROOT, 'package.json')) : { dependencies: {} };
   const lockPath = join(ROOT, 'package-lock.json');
@@ -503,17 +768,16 @@ export function checkModules({ root, leafModules = LEAF_MODULES, domGlobals = DO
   const sbom = existsSync(sbomPath) ? readJson(sbomPath) : null;
   const runtimeDeps = rootPkg.dependencies ?? {};
 
-  // --- 1. Parse sources, collect imports -----------------------------------------------------
-  /** @type {Record<string, any>} */
-  const info = {};
+  const allCode = [];
   for (const name of moduleNames) {
     const modDir = join(packagesDir, name);
-    const files = listTsFiles(modDir);
+    const walked = walkPackage(modDir);
+    for (const p of walked.problems) err(p.code, name, p.file, 0, p.message, p.fix);
     const entry = {
       name,
       dir: modDir,
-      files: files.map(rel),
-      internal: new Map(), // dep -> {runtime:boolean, typeOnly:boolean}
+      files: walked.code.map(rel),
+      internal: new Map(), // dep -> {runtime:boolean, typeOnly:boolean, sites:[]}
       external: new Set(),
       hasThrow: false,
       signals: new Set(),
@@ -521,67 +785,135 @@ export function checkModules({ root, leafModules = LEAF_MODULES, domGlobals = DO
       sources: [],
     };
     info[name] = entry;
-
-    for (const file of files) {
+    for (const file of walked.code) {
       const src = readFileSync(file, 'utf8');
       const lexed = lex(src);
-      entry.sources.push({ file, masked: lexed.masked });
+      entry.sources.push({ file, src, lexed, imports: extractImports(src, lexed), raw: rawImportScan(src) });
+      allCode.push(file);
       if (/\bthrow\b/.test(lexed.masked)) entry.hasThrow = true;
       if (/\b(?:globalThis\s*\.\s*)?crypto\s*\.\s*(?:subtle|getRandomValues|randomUUID)\b|\bkeygen\s*\(/.test(lexed.masked)) entry.signals.add('WebCrypto');
       if (/\bindexedDB\b/.test(lexed.masked)) entry.signals.add('IndexedDB');
       if (/\bnew\s+URL\s*\(/.test(lexed.masked)) entry.signals.add('URL');
       if (/\bnew\s+Text(?:En|De)coder\b/.test(lexed.masked)) entry.signals.add('TextEncoder');
       if (/\bDate\s*\.\s*now\s*\(|\bnew\s+Date\s*\(/.test(lexed.masked)) entry.determinism.add('clock');
-      if (/\bgetRandomValues\b|\brandomUUID\b|\brandomSecretKey\b|\brandomPrivateKey\b|\brandomBytes\b|\bkeygen\s*\(/.test(lexed.masked))
-        entry.determinism.add('random');
+      if (/\bgetRandomValues\b|\brandomUUID\b|\brandomSecretKey\b|\brandomPrivateKey\b|\brandomBytes\b|\bkeygen\s*\(/.test(lexed.masked)) entry.determinism.add('random');
+    }
+  }
 
-      for (const imp of extractImports(src, lexed)) {
-        const spec = imp.specifier;
-        if (imp.kind === 'dynamic-nonliteral') {
-          warn('DYNAMIC_IMPORT', name, file, imp.line, 'import() with a non-literal specifier cannot be analysed.', 'Use a literal specifier or document why a dynamic import is required.');
+  // --- 1. Imports: esbuild view + text view + raw view, merged -------------------------------
+  const analysis = await analyseWithEsbuild(ROOT, packagesDir, allCode);
+  for (const p of analysis.problems) {
+    err('ANALYSIS_ERROR', '', p.file, p.line, `esbuild could not analyse the packages: ${p.text}`, 'Fix the syntax or resolution error; the import graph cannot be trusted until esbuild can parse every file.');
+  }
+
+  const KIND_FROM_META = { 'import-statement': 'import', 'dynamic-import': 'dynamic', 'require-call': 'require', 'require-resolve': 'require' };
+
+  for (const name of moduleNames) {
+    const entry = info[name];
+    for (const { file, src, imports, raw } of entry.sources) {
+      const fileRel = rel(file);
+      const sites = new Map(); // specifier -> {typeOnly, line}
+      const addSite = (spec, line, typeOnly) => {
+        const cur = sites.get(spec);
+        if (!cur) sites.set(spec, { typeOnly, line });
+        else {
+          cur.typeOnly = cur.typeOnly && typeOnly;
+          if (!cur.line) cur.line = line;
+        }
+      };
+      const dynamicLines = new Set();
+      for (const imp of imports) {
+        if (imp.kind === 'dynamic-nonliteral' || imp.kind === 'require-nonliteral') {
+          dynamicLines.add(imp.line);
+          err('DYNAMIC_IMPORT', name, file, imp.line, `${imp.kind === 'require-nonliteral' ? 'require()' : 'import()'} with a non-literal argument (variable, concatenation or template literal) cannot be analysed.`, 'Use a string-literal specifier; runtime-built specifiers can reach any file and are not allowed in packages.');
           continue;
         }
+        if (imp.kind === 'require') err('REQUIRE_CALL', name, file, imp.line, `CommonJS require("${imp.specifier}") in an ES-module package.`, 'Use a static ES import; packages must load in browsers without a bundler shim.');
+        addSite(imp.specifier, imp.line, imp.typeOnly);
+      }
+      const lineOfSpec = (spec) => {
+        const idx = src.indexOf(spec);
+        return idx >= 0 ? lineAt(src, idx) : 0;
+      };
+      const metaImports = analysis.ok ? (analysis.imports.get(fileRel) ?? []) : [];
+      for (const mi of metaImports) {
+        if (mi.spec.includes('*')) {
+          const globLine = lineOfSpec(mi.spec.split('*')[0]);
+          if (!dynamicLines.has(globLine)) err('DYNAMIC_IMPORT', name, file, globLine, `esbuild expands "${mi.spec}" as a glob: an import() specifier is built at runtime.`, 'Use a string-literal specifier.');
+          continue;
+        }
+        if (mi.kind === 'require-call' || mi.kind === 'require-resolve') {
+          if (![...imports].some((i) => i.kind === 'require' && i.specifier === mi.spec)) err('REQUIRE_CALL', name, file, lineOfSpec(mi.spec), `CommonJS require("${mi.spec}") in an ES-module package.`, 'Use a static ES import.');
+        }
+        if (!sites.has(mi.spec)) {
+          err('IMPORT_HIDDEN', name, file, lineOfSpec(mi.spec), `esbuild sees an import of "${mi.spec}" (${KIND_FROM_META[mi.kind] ?? mi.kind}) that the text lexer missed; the file contains syntax that confuses the lexer, or the import is deliberately concealed.`, 'Rewrite the surrounding code so the import is plain (the boundary rules below were still applied to it).');
+          addSite(mi.spec, lineOfSpec(mi.spec), false);
+        }
+      }
+      // Raw view: anything import-shaped that neither of the other views accounts for.
+      const metaSpecs = new Set(metaImports.map((m) => m.spec));
+      for (const r of raw) {
+        if (r.kind === 'nonliteral') {
+          if (!imports.some((i) => (i.kind === 'dynamic-nonliteral' || i.kind === 'require-nonliteral') && i.line === r.line)) {
+            err('IMPORT_SUSPECT', name, file, r.line, 'Text contains import( or require( with a non-literal argument that the lexer did not classify (it may sit in a comment or string, or the lexer was evaded).', 'Use a string-literal specifier, or reword the comment/string.');
+          }
+          continue;
+        }
+        if (sites.has(r.specifier) || metaSpecs.has(r.specifier)) continue;
+        const spec = r.specifier;
+        let relevant = false;
+        if (spec.startsWith('.')) {
+          const target = rel(resolve(dirname(file), spec));
+          relevant = !(target === `packages/${name}` || target.startsWith(`packages/${name}/`));
+        } else relevant = spec.startsWith('node:') || BUILTINS.has(packageNameOf(spec)) || /^[a-z][a-z0-9+.-]*:/i.test(spec) || spec.startsWith('/');
+        if (relevant) {
+          err('IMPORT_SUSPECT', name, file, r.line, `Text contains an import-shaped reference to "${spec}" that neither esbuild nor the lexer treats as code (comment, string, or lexer evasion).`, 'Remove or reword it; boundary-relevant specifiers must not appear in import-like text unless they are real, checked imports.');
+        }
+      }
+
+      for (const [spec, site] of sites) {
+        const line = site.line;
         if (spec.startsWith('node:') || BUILTINS.has(packageNameOf(spec))) {
-          err('NODE_BUILTIN', name, file, imp.line, `Node.js builtin "${spec}" imported from a portable package.`, 'Packages must run in browsers, Node and Deno: use Web-standard APIs (WebCrypto, TextEncoder, URL) instead.');
+          err('NODE_BUILTIN', name, file, line, `Node.js builtin "${spec}" imported from a portable package.`, 'Packages must run in browsers, Node and Deno: use Web-standard APIs (WebCrypto, TextEncoder, URL) instead.');
           continue;
         }
         if (spec.startsWith('.')) {
           const target = resolve(dirname(file), spec);
           const relTarget = rel(target);
           if (relTarget === 'apps' || relTarget.startsWith('apps/')) {
-            err('APPS_IMPORT', name, file, imp.line, `Package "${name}" imports from apps/** ("${spec}"). Dependency direction is apps -> packages only.`, 'Move the shared code into a package (or inject it through a parameter) and import apps/** from apps only.');
+            err('APPS_IMPORT', name, file, line, `Package "${name}" imports from apps/** ("${spec}"). Dependency direction is apps -> packages only.`, 'Move the shared code into a package (or inject it through a parameter) and import apps/** from apps only.');
             continue;
           }
           if (!relTarget.startsWith('packages/')) {
-            err('OUTSIDE_IMPORT', name, file, imp.line, `Relative import "${spec}" escapes packages/ (resolves to ${relTarget || '.'}).`, 'Packages may import only other packages/* modules and declared external dependencies.');
+            err('OUTSIDE_IMPORT', name, file, line, `Relative import "${spec}" escapes packages/ (resolves to ${relTarget || '.'}).`, 'Packages may import only other packages/* modules and declared external dependencies.');
             continue;
           }
           const targetPkg = relTarget.split('/')[1];
           const resolved = candidateFiles(target).find((c) => existsSync(c) && statSync(c).isFile());
           if (!resolved) {
-            err('UNRESOLVED_IMPORT', name, file, imp.line, `Import "${spec}" does not resolve to a file (${relTarget}).`, 'Fix the path or remove the import.');
+            err('UNRESOLVED_IMPORT', name, file, line, `Import "${spec}" does not resolve to a file (${relTarget}).`, 'Fix the path or remove the import.');
             continue;
           }
           if (targetPkg === name) continue;
-          if (!info[targetPkg] && !moduleNames.includes(targetPkg)) {
-            err('UNRESOLVED_IMPORT', name, file, imp.line, `Import "${spec}" targets unknown package "${targetPkg}".`, 'Create the package or fix the path.');
+          if (!moduleNames.includes(targetPkg)) {
+            err('UNRESOLVED_IMPORT', name, file, line, `Import "${spec}" targets unknown package "${targetPkg}".`, 'Create the package or fix the path.');
             continue;
           }
           const cur = entry.internal.get(targetPkg) ?? { runtime: false, typeOnly: false, sites: [] };
-          if (imp.typeOnly) cur.typeOnly = true;
+          if (site.typeOnly) cur.typeOnly = true;
           else cur.runtime = true;
-          cur.sites.push({ file, line: imp.line, resolved: toPosix(relative(join(packagesDir, targetPkg), resolved)) });
+          cur.sites.push({ file, line, resolved: toPosix(relative(join(packagesDir, targetPkg), resolved)) });
           entry.internal.set(targetPkg, cur);
           continue;
         }
         if (spec.startsWith('/') || /^[a-z][a-z0-9+.-]*:/i.test(spec)) {
-          err('OUTSIDE_IMPORT', name, file, imp.line, `Absolute or URL import "${spec}" is not allowed in packages.`, 'Vendor the dependency through package.json instead.');
+          err('OUTSIDE_IMPORT', name, file, line, `Absolute or URL import "${spec}" is not allowed in packages.`, 'Vendor the dependency through package.json instead.');
           continue;
         }
         const pkgName = packageNameOf(spec);
         entry.external.add(pkgName);
         if (!Object.prototype.hasOwnProperty.call(runtimeDeps, pkgName)) {
-          err('EXTERNAL_MISMATCH', name, file, imp.line, `Import "${spec}" uses "${pkgName}", which is not in package.json "dependencies".`, `Add an exact-pinned "${pkgName}" to package.json dependencies (and package-lock.json) or remove the import.`);
+          err('EXTERNAL_MISMATCH', name, file, line, `Import "${spec}" uses "${pkgName}", which is not in package.json "dependencies".`, `Add an exact-pinned "${pkgName}" to package.json dependencies (and package-lock.json) or remove the import.`);
         }
       }
     }
@@ -628,56 +960,67 @@ export function checkModules({ root, leafModules = LEAF_MODULES, domGlobals = DO
     err('CYCLE', first, site?.file ?? '', site?.line ?? 0, `Package dependency cycle: ${cyc.join(' -> ')}.`, 'Break the cycle: move the shared types/functions into a lower-level package (e.g. registry/core) or invert the dependency by passing the needed value as a parameter.');
   }
 
-  // --- 3. DOM globals in leaf modules ---------------------------------------------------------
-  const domAlt = domGlobals.join('|');
-  const bareRe = new RegExp(`(?<![.\\w$])(${domAlt})(?![\\w$])`, 'g');
-  const viaGlobalRe = new RegExp(`\\b(?:globalThis|self|global)\\s*\\.\\s*(${domAlt})\\b`, 'g');
-  for (const name of leafModules) {
+  // --- 3. Banned globals in portable modules (parsed program, not text) ----------------------
+  const exemptUsed = new Set();
+  for (const name of portableModules) {
     const e = info[name];
     if (!e) continue;
-    for (const { file, masked } of e.sources) {
+    for (const { file, src } of e.sources) {
+      let hits;
+      try {
+        hits = findBannedGlobals(src, file);
+      } catch (cause) {
+        err('ANALYSIS_ERROR', name, file, 0, `Could not parse the file to check for banned globals: ${String(cause.message).split('\n')[0]}`, 'Fix the syntax error.');
+        continue;
+      }
       const reported = new Set();
-      const report = (g, idx) => {
-        const line = lineAt(masked, idx);
+      for (const { name: g, line } of hits) {
         const key = `${g}:${line}`;
-        if (reported.has(key)) return;
+        if (reported.has(key)) continue;
         reported.add(key);
-        err('DOM_GLOBAL', name, file, line, `Leaf module "${name}" references browser global "${g}".`, `Keep "${name}" free of DOM/browser APIs: accept the capability as a parameter (dependency injection) or move the code into ui/apps.`);
-      };
-      let m;
-      bareRe.lastIndex = 0;
-      while ((m = bareRe.exec(masked)) !== null) {
-        // skip object-literal keys / destructuring labels such as `{ document: 1 }`
-        const after = masked.slice(m.index + m[0].length).match(/^\s*:/);
-        let k = m.index - 1;
-        while (k >= 0 && /\s/.test(masked[k])) k--;
-        if (after && (masked[k] === '{' || masked[k] === ',')) continue;
-        report(m[1], m.index);
+        const fileRel = rel(file);
+        if (g === 'globalThis') {
+          if (Object.prototype.hasOwnProperty.call(globalThisExempt, fileRel)) {
+            exemptUsed.add(fileRel);
+            continue;
+          }
+          err('DOM_GLOBAL', name, file, line, `Portable module "${name}" uses bare globalThis (only globalThis.${GLOBALTHIS_ALLOWED.join(' / globalThis.')} are allowed); it can reach window, document and every other host global.`, `Use globalThis.crypto directly, or accept the capability as a parameter (dependency injection).`);
+        } else if (NODE_GLOBALS.includes(g)) {
+          err('NODE_GLOBAL', name, file, line, `Portable module "${name}" references Node global "${g}".`, 'Use Web-standard APIs so the module runs in browsers and workers.');
+        } else {
+          err('DOM_GLOBAL', name, file, line, `Portable module "${name}" references browser global "${g}".`, `Keep "${name}" free of DOM/browser APIs: accept the capability as a parameter (dependency injection) or move the code into ui/apps.`);
+        }
       }
-      viaGlobalRe.lastIndex = 0;
-      while ((m = viaGlobalRe.exec(masked)) !== null) report(m[1], m.index);
     }
-    const bracket = new RegExp(`\\b(?:globalThis|self|global)\\s*\\[\\s*['"](${domAlt})['"]\\s*\\]`, 'g');
-    for (const { file } of e.sources) {
-      const text = readFileSync(file, 'utf8');
-      let m;
-      bracket.lastIndex = 0;
-      while ((m = bracket.exec(text)) !== null) {
-        err('DOM_GLOBAL', name, file, lineAt(text, m.index), `Leaf module "${name}" references browser global "${m[1]}" via bracket access.`, 'Keep leaf modules DOM-free.');
-      }
+  }
+  for (const [file, why] of Object.entries(globalThisExempt)) {
+    const mod = file.split('/')[1];
+    if (!info[mod] || !portableModules.includes(mod)) continue;
+    if (!exemptUsed.has(file)) {
+      err('STALE_EXEMPTION', mod, file, 0, `globalThis exemption for ${file} (${why}) is no longer needed: the file does not use bare globalThis.`, 'Delete the entry from GLOBALTHIS_EXEMPT in tools/check-modules.mjs.');
     }
   }
 
   // --- 4. Manifests --------------------------------------------------------------------------
   const copyleftSeen = new Set();
-  function closure(depName, trail, visited) {
-    // returns [{chain, license}] for every lockfile entry reachable from depName
-    const meta = lockPackages[`node_modules/${depName}`];
-    if (!meta || visited.has(depName)) return [];
-    visited.add(depName);
-    const out = [{ chain: [...trail, depName], license: meta.license }];
-    for (const child of Object.keys({ ...(meta.dependencies ?? {}), ...(meta.optionalDependencies ?? {}) })) {
-      out.push(...closure(child, [...trail, depName], visited));
+  function closure(depName) {
+    // Every lockfile entry reachable from a direct dependency, following npm's nested node_modules resolution.
+    const start = lockLookup(lockPackages, '', depName);
+    const out = [];
+    if (!start) return out;
+    const seen = new Set();
+    const queue = [{ path: start, chain: [depName] }];
+    while (queue.length) {
+      const { path, chain } = queue.shift();
+      if (seen.has(path)) continue;
+      seen.add(path);
+      const meta = lockPackages[path];
+      const missing = Object.keys(meta.dependencies ?? {}).filter((child) => !lockLookup(lockPackages, path, child)); // required deps must be in the lockfile
+      out.push({ chain, license: meta.license, path, missing });
+      for (const child of Object.keys({ ...(meta.dependencies ?? {}), ...(meta.optionalDependencies ?? {}), ...(meta.peerDependencies ?? {}) })) {
+        const childPath = lockLookup(lockPackages, path, child);
+        if (childPath) queue.push({ path: childPath, chain: [...chain, child] });
+      }
     }
     return out;
   }
@@ -712,15 +1055,11 @@ export function checkModules({ root, leafModules = LEAF_MODULES, domGlobals = DO
       if (!(key in man)) bad(`Missing required field "${key}" in MODULE.json.`);
     }
     const isStr = (v) => typeof v === 'string' && v.trim().length > 0;
-    const strArray = (key, { allowEmpty = true } = {}) => {
+    const strArray = (key) => {
       if (!(key in man)) return null;
       const v = man[key];
       if (!Array.isArray(v) || v.some((x) => !isStr(x))) {
         bad(`Field "${key}" must be an array of non-empty strings.`);
-        return null;
-      }
-      if (!allowEmpty && v.length === 0) {
-        bad(`Field "${key}" must not be empty.`);
         return null;
       }
       return v;
@@ -822,21 +1161,36 @@ export function checkModules({ root, leafModules = LEAF_MODULES, domGlobals = DO
           if (isCopyleft(d.license)) {
             err('LICENSE_COPYLEFT', name, mfile, 0, `Copyleft licence "${d.license}" on direct dependency "${dname}".`, 'Replace the dependency; GhosTip bundles permissive licences only.');
           }
-          for (const hit of closure(dname, [], new Set())) {
-            if (isCopyleft(hit.license)) {
-              const key = `${name}|${hit.chain.join('>')}`;
+          for (const hit of closure(dname)) {
+            for (const child of hit.missing) {
+              err('LICENSE_UNKNOWN', name, 'package-lock.json', 0, `Dependency "${child}" of ${hit.path} (chain ${hit.chain.join(' -> ')}) is missing from package-lock.json; its licence cannot be verified.`, 'Regenerate the lockfile (npm install --package-lock-only).');
+            }
+            if (hit.chain.length > 1 && isCopyleft(hit.license)) {
+              const key = `${name}|${hit.path}`;
               if (copyleftSeen.has(key)) continue;
               copyleftSeen.add(key);
-              err('LICENSE_COPYLEFT', name, 'package-lock.json', 0, `Copyleft licence "${hit.license}" in transitive dependency chain ${hit.chain.join(' -> ')} (declared by ${name}).`, 'Replace the dependency or its offending transitive package.');
+              err('LICENSE_COPYLEFT', name, 'package-lock.json', 0, `Copyleft licence "${hit.license}" in transitive dependency ${hit.path} (chain ${hit.chain.join(' -> ')}, declared by ${name}).`, 'Replace the dependency or its offending transitive package.');
             }
           }
         }
       }
     }
 
-    // exports documented vs actual
+    // exports documented vs actual: values from esbuild (parsed) cross-checked against the text lexer; types from the lexer
     if (exportsList && typeExportsList && isStr(man.entry) && existsSync(join(e.dir, man.entry))) {
-      const actual = extractExports(join(e.dir, man.entry));
+      const lexed = extractExports(join(e.dir, man.entry));
+      const metaExports = analysis.ok ? analysis.exports.get(`packages/${name}/${man.entry}`) : undefined;
+      const actualValues = new Set(lexed.values);
+      if (metaExports) {
+        const meta = new Set(metaExports);
+        const onlyMeta = [...meta].filter((x) => !lexed.values.has(x)).sort();
+        const onlyLex = [...lexed.values].filter((x) => !meta.has(x)).sort();
+        if (onlyMeta.length || onlyLex.length) {
+          err('EXPORT_ANALYSIS_MISMATCH', name, `packages/${name}/${man.entry}`, 0, `esbuild and the text lexer disagree about the value exports of ${man.entry}: only esbuild sees [${onlyMeta.join(', ')}], only the lexer sees [${onlyLex.join(', ')}].`, 'Simplify the export syntax so both views agree; the union is used for the manifest comparison.');
+        }
+        for (const x of meta) actualValues.add(x);
+      }
+      const actual = { values: actualValues, types: lexed.types };
       for (const ex of exportsList) {
         if (!actual.values.has(ex)) {
           err('EXPORT_MISSING', name, mfile, 0, `MODULE.json documents runtime export "${ex}" but ${man.entry} does not export it${actual.types.has(ex) ? ' as a value (it is a type; list it in typeExports)' : ''}.`, 'Remove it from exports (this is an API removal: bump the module major/minor per docs/MODULES.md) or restore the export.');
@@ -852,12 +1206,21 @@ export function checkModules({ root, leafModules = LEAF_MODULES, domGlobals = DO
       const missingVals = [...actual.values].filter((v) => !docVals.has(v)).sort();
       const missingTypes = [...actual.types].filter((v) => !docTypes.has(v) && !docVals.has(v)).sort();
       if (missingVals.length || missingTypes.length) {
-        warn('EXPORT_UNDOCUMENTED', name, mfile, 0, `Exports not listed in MODULE.json: ${[...missingVals.map((v) => `${v}`), ...missingTypes.map((v) => `type ${v}`)].join(', ')}.`, 'Add them to exports / typeExports so the documented API stays complete.');
+        err('EXPORT_UNDOCUMENTED', name, mfile, 0, `Exports not listed in MODULE.json: ${[...missingVals.map((v) => `${v}`), ...missingTypes.map((v) => `type ${v}`)].join(', ')}.`, 'Add them to exports / typeExports: the manifest is the documented API and must stay complete (a new export is a minor change, see docs/MODULES.md).');
       }
     }
 
     if (errorList && e.hasThrow && errorList.length === 0) {
       err('ERRORS_UNDOCUMENTED', name, mfile, 0, `packages/${name} contains throw statements but MODULE.json "errors" is empty.`, 'Document each caller-visible error condition in "errors".');
+    }
+    if (errorList && errorList.length > 0) {
+      const gaps = errorGaps(e, errorList, exportsList ?? [], rel);
+      if (gaps.classes.length || gaps.functions.length) {
+        const parts = [];
+        if (gaps.classes.length) parts.push(`thrown classes not named in errors[]: ${gaps.classes.map((c) => `${c.cls} (${c.file}:${c.line})`).join(', ')}`);
+        if (gaps.functions.length) parts.push(`exported functions that throw directly but are not named in errors[]: ${gaps.functions.join(', ')}`);
+        warn('ERRORS_GAP', name, mfile, 0, `errors[] may be incomplete (script-assisted heuristic): ${parts.join('; ')}.`, 'Mention each condition by function name in errors[], or confirm the throw is internal and unreachable.');
+      }
     }
 
     const reqs = Array.isArray(man.runtimeRequirements) ? man.runtimeRequirements.join(' | ') : '';
@@ -889,8 +1252,43 @@ export function checkModules({ root, leafModules = LEAF_MODULES, domGlobals = DO
     }
   }
 
-  // stray manifests (manifest dir without a ts source)
-  return { errors, warnings, graph, manifests, stats: { modules: moduleNames.length, files: moduleNames.reduce((a, n) => a + info[n].files.length, 0) } };
+  return { errors, warnings, graph, manifests, stats: { modules: moduleNames.length, files: moduleNames.reduce((a, n) => a + info[n].files.length, 0), esbuild: analysis.ok } };
+}
+
+/**
+ * Script-assisted check of MODULE.json "errors" against the code (heuristic, warning only):
+ *   - every `throw new X(...)` class name must appear in some errors[] entry;
+ *   - every exported function that contains a direct `throw` must be named in some errors[] entry.
+ * Function bodies are cut at the next line that starts with `}` in column 0 (the repository is prettier-formatted).
+ * It cannot see throws in callees, so a clean result is not a proof of completeness.
+ */
+function errorGaps(modInfo, errorList, exportedValues, rel) {
+  const text = errorList.join('\n');
+  const classes = [];
+  const seenClass = new Set();
+  const functions = [];
+  const exported = new Set(exportedValues);
+  for (const { file, lexed } of modInfo.sources) {
+    const masked = lexed.masked;
+    const classRe = /\bthrow\s+new\s+([A-Za-z_$][\w$]*)/g;
+    let m;
+    while ((m = classRe.exec(masked)) !== null) {
+      const cls = m[1];
+      if (cls === 'Error' || seenClass.has(cls)) continue; // plain Error is covered by ERRORS_UNDOCUMENTED (a throwing module must document something)
+      seenClass.add(cls);
+      if (!new RegExp(`\\b${cls}\\b`).test(text)) classes.push({ cls, file: rel(file), line: lineAt(masked, m.index) });
+    }
+    const fnRe = /^export\s+(?:async\s+)?function\s*\*?\s*([\w$]+)/gm;
+    while ((m = fnRe.exec(masked)) !== null) {
+      const fname = m[1];
+      if (!exported.has(fname)) continue;
+      const rest = masked.slice(m.index);
+      const end = rest.search(/\n\}/);
+      const body = end < 0 ? rest : rest.slice(0, end);
+      if (/\bthrow\b/.test(body) && !new RegExp(`\\b${fname}\\b`).test(text)) functions.push(fname);
+    }
+  }
+  return { classes, functions: [...new Set(functions)].sort() };
 }
 
 export function renderMermaid(graph) {
@@ -917,12 +1315,12 @@ function printFinding(prefix, f) {
   if (f.fix) console.error(`    fix: ${f.fix}`);
 }
 
-function main(argv) {
+async function main(argv) {
   const args = argv.slice(2);
   const rootIdx = args.indexOf('--root');
   const root = rootIdx >= 0 ? resolve(args[rootIdx + 1]) : resolve(fileURLToPath(new URL('..', import.meta.url)));
   const t0 = performance.now();
-  const res = checkModules({ root });
+  const res = await checkModules({ root });
   if (args.includes('--mermaid')) {
     console.log(renderMermaid(res.graph));
     return 0;
@@ -939,10 +1337,10 @@ function main(argv) {
   }
   const edges = Object.values(res.graph.modules).reduce((a, m) => a + m.dependsOn.length, 0);
   const ms = Math.round(performance.now() - t0);
-  console.log(`PASS: Module boundaries — ${res.stats.modules} modules / ${res.stats.files} files, ${edges} internal edges acyclic, no apps/node imports, leaf modules (${LEAF_MODULES.join(', ')}) DOM-free, MODULE.json manifests exact, licences verified (${ms} ms, ${res.warnings.length} warning(s))`);
+  console.log(`PASS: Module boundaries — ${res.stats.modules} modules / ${res.stats.files} files, ${edges} internal edges acyclic, no apps/node imports (esbuild + lexer + raw scan agree), ${PORTABLE_MODULES.length} portable modules free of DOM/Node globals, MODULE.json manifests exact, licences verified (${ms} ms, ${res.warnings.length} warning(s))`);
   return 0;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  process.exitCode = main(process.argv);
+  process.exitCode = await main(process.argv);
 }

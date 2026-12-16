@@ -1,7 +1,7 @@
 {
   "name": "registry",
   "version": "0.1.0",
-  "description": "Asset and network registry (CAIP-2-style ids; xrpl:/monero:/tron: are GhosTip-defined namespaces, decimals, allowlisted stablecoin contracts/mints), per-family address validators (BTC, DOGE, EVM EIP-55, XMR, SOL, XRP classic/X-address, TRX), watch-only xpub check, secret-input detection and maintainer-config validation.",
+  "description": "Asset and network registry (CAIP-2-style ids; xrpl:/monero:/tron: are GhosTip-defined namespaces, decimals, allowlisted stablecoin contracts/mints), per-family address validators (BTC, DOGE, EVM EIP-55, XMR, SOL, XRP classic/X-address, TRX), watch-only xpub check, secret-input detection, per-chain maximum atomic amounts (getMaxAtomicAmount) and maintainer-config validation.",
   "entry": "index.ts",
   "exports": [
     "ASSETS",
@@ -76,7 +76,8 @@
     "XRP: destination tag outside uint32 or not a string, tag supplied with an X-address, X-address tag conflicting with an explicit tag, requireDestinationTag without any tag. A destination tag (or requireDestinationTag) on a non-XRPL network is refused.",
     "validateMaintainerConfig returns {valid:false, errors[]} for wrong schema, non-boolean enabled flag, prototype-pollution keys, enabled without recipients or ownerVerifiedAt, non-allowlisted pair keys, invalid recipient addresses and memos with control/BiDi/secret content.",
     "checkMemoField returns an error string (never throws) for non-string, over-long, control/BiDi/invisible-character and secret-like memos; cleanUriText throws for the same classes and truncates at a code point boundary.",
-    "getAsset/getNetwork/getSupportedPair return undefined for unknown identifiers."
+    "getAsset/getNetwork/getSupportedPair return undefined for unknown identifiers.",
+    "getMaxAtomicAmount returns undefined for pairs that are not allowlisted; otherwise the per-transfer ceiling: UTXO MAX_MONEY (BTC 21,000,000 BTC; DOGE 10,000,000,000 DOGE), EVM uint256, Solana and Monero u64, XRPL 10^17 drops, TRON int64 (TRX) or uint256 (TRC-20)."
   ],
   "runtimeRequirements": [
     "ECMAScript 2022 runtime (native BigInt, Uint8Array)",

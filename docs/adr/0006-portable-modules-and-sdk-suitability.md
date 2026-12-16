@@ -12,13 +12,13 @@ This ADR records what was measured while adding the module-boundary checker, per
 
 ## Findings
 
-**Boundaries hold.** 11 modules, 22 internal import edges, acyclic. No package imports `apps/`, `node:` builtins or anything outside `packages/` except four bundled dependencies. `registry` and `zk` are leaves; `core` and `registry` are free of DOM globals.
+**Boundaries hold.** 11 modules, 22 internal import edges, acyclic. No package imports `apps/`, `node:` builtins or anything outside `packages/` except four bundled dependencies. `registry` and `zk` are leaves. Ten of the eleven modules (all but `ui`) are free of DOM and Node globals; the rule runs on the parsed program, so aliasing (`const w = window`) and lexer evasion do not defeat it. Four files default an injectable environment parameter to bare `globalThis` and are listed exemptions (`docs/MODULES.md` 6.3). The import graph is derived from esbuild's metafile and cross-checked against a text lexer and a raw scan; `docs/MODULES.md` 6.4 states what this cannot see (no AST, string-built code).
 
 **Runtime needs are small and standard.** ECMAScript 2022 with native BigInt, plus: WebCrypto (`getRandomValues` in `core`, `memberships`, `receipts`, `ui`, `zk` and, through noble key generation, `privacy` and `profile`; `subtle` AES-GCM/PBKDF2 only in `memberships`, `receipts`, `ui`), WHATWG `URL` (`embed`, `memberships`, `privacy`), `TextEncoder` (`registry`, `receipts`, `ui`), and IndexedDB only in `ui` (`createIndexedDbVaultStorage`; the memory vault needs nothing). Nothing needs Node-only APIs; this was verified by the checker and by the test suite on Node 22 only.
 
 **Nondeterminism is explicit and mostly injectable.** Eight modules read the clock or a random source: `core`, `privacy`, `profile`, `receipts`, `memberships` and `ui` read both, `campaigns` only the clock, `zk` only randomness. `registry`, `adapters` and `embed` are pure. This matters for an SDK because reproducible tests and server-side reuse need the clock and RNG as parameters; today several entry points take `nowMs` but defaults read `globalThis`.
 
-**Contract status.** Of 626 vectors, three groups fail against current code (`docs/MODULES.md` section 8): XRPL testnet X-addresses are rejected because the code uses prefix `05 93` where xrpl.js uses `04 93` (KCF-1), `formatAtomicToDecimal` accepts non-canonical strings such as `"0x10"` (KCF-2), and the XRP validator throws instead of returning `valid:false` for a non-string address (KCF-3). These are correctness defects an SDK consumer would hit.
+**Contract status.** Of 626 vectors, one fails against current code (`docs/MODULES.md` section 8): the XRP validator throws a `TypeError` instead of returning `valid:false` for a non-string address (KCF-3). The first version of this ADR also listed XRPL testnet X-addresses (KCF-1, prefix `05 93` versus xrpl.js `04 93`) and non-canonical strings accepted by `formatAtomicToDecimal` (KCF-2); both were fixed afterwards and their vectors now pass. The known-failure list is explicit and guarded: a fixed bug cannot stay hidden behind a `todo`. A correctness defect of this kind is what an SDK consumer would hit.
 
 ## Recommendation
 
@@ -28,14 +28,14 @@ Ordered by readiness. "Could" means the code and boundary are suitable; publishi
 
 | Tier | Modules | Why | Before first release |
 | --- | --- | --- | --- |
-| A: first | `registry`, `core` (amount conversion and intents), `adapters` (validation, request/URI generation, parser) | Smallest runtime needs, pure or nearly pure, strongest vector coverage (address, amount, URI, EIP-55), no DOM, no storage | Fix KCF-1..3; normalise the throw-versus-return convention (documented in `MODULES.md` 2.1) |
+| A: first | `registry`, `core` (amount conversion and intents), `adapters` (validation, request/URI generation, parser) | Smallest runtime needs, pure or nearly pure, strongest vector coverage (address, amount, URI, EIP-55), no DOM, no storage | Fix KCF-3; normalise the throw-versus-return convention (documented in `MODULES.md` 2.1) |
 | B: next | `privacy`, `profile`, `receipts`, `campaigns`, `memberships` | Self-contained and tested, but they define persisted or exchanged formats (`ghostip.signed-profile.v1`, receipt bundles, credentials) and mix clock/RNG use | Freeze and document each wire/storage format with its own version string and vectors; make clock and RNG injectable on every entry point |
 | C: later, or never as a security primitive | `zk` | Custom proofs (Pedersen, Schnorr, LSAG, threshold OR-proofs); the project itself labels this area "pre-external-audit" (`docs/FEATURE_ROADMAP.md` P5, `docs/COMPLETION_LEDGER.md` WS5) | Independent cryptographic review; until then publish only as clearly experimental, or not at all |
 
 ### 2. What should stay app-only
 
 - `ui`: i18n catalogues, themes, CSV/tax export formatting and the encrypted dashboard vault are product behaviour; the vault's IndexedDB adapter adds a browser-only requirement. If the vault format (`ghostip.dashboard.v1`) is wanted by third parties it should be extracted on its own.
-- `embed`: generates site-specific HTML, CSP-pinned standalone pages, posters and badges tied to this project's hosting model (ADR-0004, ADR-0005). Exception: QR encoding (`generateQrSvg`) is a small, general capability. It should be extracted into its own module first (recommendation R2 in `docs/MODULES.md`) because it is currently mixed with HTML escaping and an inline-style workaround.
+- `embed`: generates site-specific HTML, CSP-pinned standalone pages, posters and badges tied to this project's hosting model (ADR-0004, ADR-0005). Exception: QR encoding (`generateQrSvg`) is a small, general capability. It should be extracted into its own module first (recommendation R1 in `docs/MODULES.md`) because it is currently mixed with HTML escaping and an inline-style workaround.
 - `apps/web`: the application. It also contains domain logic that is not reusable today (`docs/MODULES.md` section 5); moving that logic into modules is a precondition for calling the module set a complete SDK.
 - Wallet hand-off executors in `adapters` (`execute*Payment`) act on injected provider objects. They are reusable in principle but cannot be validated without real wallets, and no vectors cover them; ship them only with the caveat, or leave them out of the first release.
 
@@ -88,5 +88,5 @@ Ordered by readiness. "Could" means the code and boundary are suitable; publishi
 ## Consequences
 
 - No behavioural change from this ADR; `npm run verify` stays green and `check:modules` guards the boundaries from now on.
-- The first publishable slice (`registry`, `core` amount conversion, `adapters`) is identifiable and small. Its prerequisites are listed and mostly mechanical (KCF-1..3, error convention, build output, licence).
+- The first publishable slice (`registry`, `core` amount conversion, `adapters`) is identifiable and small. Its prerequisites are listed and mostly mechanical (KCF-3, error convention, build output, licence).
 - Unknowns that remain: behaviour on non-Node runtimes, on-chain identity of the registry's contract addresses, audit status of cryptographic code, and the owner's licence decision.

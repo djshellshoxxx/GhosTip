@@ -63,7 +63,7 @@
     "evaluatePrivacyProfile and validateTransportEndpoint do not throw: they return {allowed:false, reason} for unknown networks, public-ledger assets under the anonymous profile, missing Tor/I2P transport, offline-only policy, unknown or misspelled transport policies (fail closed), invalid onion/I2P hosts, trailing-dot overlay hosts, embedded credentials, unsupported schemes and policy-violating clearnet endpoints.",
     "evaluatePrivacyProfile ignores a caller-supplied qualifiedFheRuntime unless it is a frozen data-property FHE gate with qualified === true.",
     "sanitizeSafePublicUrl throws for empty, oversized or over-length (>200 after normalisation, never truncated) URLs, control or BiDi characters, dangerous or unsupported schemes, embedded credentials, trailing-dot overlay hosts and invalid onion/I2P hosts.",
-    "probeCapabilities, describeDegradation and explainVaultError are total (never throw); requireSubtleCrypto throws exactly WebCryptoUnavailableError.",
+    "probeCapabilities, describeDegradation and explainVaultError are total (never throw) and never write to storage; requireSubtleCrypto throws exactly WebCryptoUnavailableError (plain-http origins other than localhost are not secure contexts, so crypto.subtle is missing).",
     "deriveTorV3OnionFromPubkey throws for keys that are not 32-byte valid Ed25519 subgroup points.",
     "createSignedNostr*Event throws for invalid private keys, empty announcement content or an invalid public URL.",
     "validateIpfsCid returns {valid:false, error} for malformed CIDs."
@@ -71,7 +71,8 @@
   "runtimeRequirements": [
     "ECMAScript 2022 runtime (native BigInt, Uint8Array)",
     "WHATWG URL (new URL)",
-    "WebCrypto (globalThis.crypto.getRandomValues, used by noble key generation)"
+    "WebCrypto (globalThis.crypto.getRandomValues, used by noble key generation)",
+    "Optional: probeCapabilities reads an injected environment object (navigator, indexedDB, localStorage, sessionStorage, crypto, isSecureContext; default globalThis) read-only"
   ],
   "determinism": [
     "clock",
