@@ -2431,7 +2431,7 @@ function init(): void {
       const res = await vault.save(buildVaultPayload(), pass, expectedRev);
       state.vaultRevision = res.revision;
       status.className = 'banner-ok small-text';
-      status.textContent = `Saved encrypted browser vault (revision ${res.revision}, AES-256-GCM + PBKDF2-310k).`;
+      status.textContent = `Saved encrypted browser vault (revision ${res.revision}, AES-256-GCM + PBKDF2-600k).`;
     } catch (err) {
       setStatus(
         status,
