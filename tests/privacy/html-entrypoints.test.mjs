@@ -51,6 +51,13 @@ for (const page of PAGES) {
     }
   });
 
+  test(`${page}: DNS prefetch / speculative resolution disabled via meta x-dns-prefetch-control`, () => {
+    const html = readText(page);
+    const m = scanTags(html.slice(0, html.indexOf('</head>')), 'meta').filter((x) => (x.attrs['http-equiv'] ?? '').toLowerCase() === 'x-dns-prefetch-control');
+    assert.equal(m.length, 1);
+    assert.equal(m[0].attrs.content, 'off');
+  });
+
   test(`${page}: meta CSP denies every non-script fetch directive and never uses unsafe/wildcard/remote sources`, () => {
     const html = readText(page);
     const csps = metaCsp(html);
@@ -144,4 +151,20 @@ test('assets/site.css: no remote fetch primitives (url(), @import, @font-face sr
   assert.doesNotMatch(css, /@font-face/i);
   assert.doesNotMatch(css, /image-set\s*\(|-webkit-image-set/i);
   assert.doesNotMatch(css, /https?:\/\//i);
+});
+
+test('shipped JS bundles contain only audited URL literals (none is fetched; all are namespaces, defaults or documentation strings)', () => {
+  const ALLOWED = new Set([
+    'http://www.w3.org', // only as the SVG XML namespace identifier http://www.w3.org/2000/svg (never dereferenced; checked below)
+    'https://djshellshoxxx.github.io', // default Hosted Origin text for generated embeds (input default, user-editable)
+    'http://127.0.0.1', // OBS alert relay payload strings (never connected)
+    'ws://127.0.0.1',
+  ]);
+  for (const b of ['assets/ghostip-app.js', 'assets/ghostip-widget.js']) {
+    const txt = readText(b);
+    for (const m of txt.matchAll(/(?:https?|wss?):\/\/[A-Za-z0-9.-]+/g)) {
+      assert.ok(ALLOWED.has(m[0]), `${b}: unaudited URL literal ${m[0]}`);
+    }
+    for (const m of txt.matchAll(/http:\/\/www\.w3\.org(.{0,12})/g)) assert.ok(m[1].startsWith('/2000/svg'), `${b}: w3.org used for something other than the SVG namespace`);
+  }
 });

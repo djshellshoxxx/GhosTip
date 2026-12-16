@@ -198,8 +198,27 @@ describe('browser privacy (Chromium, loopback only)', { skip: skipReason }, () =
 
     const hits = await page.evaluate(() => window.__fp);
     const csp = await page.evaluate(() => window.__csp);
+    // Live-DOM outbound inventory after the whole flow (dynamic wallet link, blob download anchors, QR, etc.).
+    const dom = await page.evaluate(() => ({
+      anchors: Array.from(document.querySelectorAll('a[href]')).map((a) => ({ href: a.getAttribute('href'), rel: a.getAttribute('rel') || '', id: a.id })),
+      forbidden: document.querySelectorAll('img,iframe,frame,form,object,embed,video,audio,source,track,base,portal').length,
+      links: Array.from(document.querySelectorAll('link')).map((l) => l.rel + ' ' + l.getAttribute('href')),
+      scripts: Array.from(document.scripts).map((s) => s.getAttribute('src') || '(inline)'),
+    }));
     const mine = served.slice(mark);
     await context.close();
+
+    assert.equal(dom.forbidden, 0, 'no remote-capable elements created at runtime');
+    assert.deepEqual(dom.links.sort(), ['icon data:,', 'stylesheet ./assets/site.css']);
+    assert.deepEqual(dom.scripts, ['./assets/ghostip-app.js']);
+    const walletAnchor = dom.anchors.find((a) => a.id === 'open-wallet-uri-link');
+    assert.match(walletAnchor.href, /^bitcoin:bc1q/, 'wallet deep link filled in by the app');
+    for (const a of dom.anchors) {
+      if (a.href.startsWith('#') || a.href.startsWith('./')) continue;
+      assert.match(a.href, /^(?:https:\/\/github\.com\/djshellshoxxx\/GhosTip|bitcoin:)/, `unexpected live anchor ${a.href}`);
+      assert.match(a.rel, /noopener/);
+      assert.match(a.rel, /noreferrer/);
+    }
 
     assert.deepEqual(external, [], 'third-party/non-loopback requests');
     assert.deepEqual(pageErrors, []);
@@ -258,6 +277,23 @@ describe('browser privacy (Chromium, loopback only)', { skip: skipReason }, () =
     await page.waitForFunction(() => /Cleared/.test(document.querySelector('#vault-status').textContent));
     assert.deepEqual(pageErrors, []);
     await context.close();
+  });
+
+  test('offline operation: index.html opened from file:// with the network disabled still generates embeds + QR; only file: requests', async () => {
+    const { context, page, external, pageErrors } = await newPage({ offline: true });
+    const reqs = [];
+    context.on('request', (r) => reqs.push(r.url()));
+    await page.goto(`file://${ROOT}index.html`);
+    await page.selectOption('#studio-asset', 'BTC');
+    await page.fill('#studio-address', BTC_ADDR);
+    await page.click('#generate-widget-btn');
+    await page.waitForFunction(() => document.querySelector('#embed-code-output').value.length > 40);
+    const svgs = await page.evaluate(() => document.querySelectorAll('#embed-qr-preview svg').length);
+    await context.close();
+    assert.ok(svgs >= 1);
+    assert.deepEqual(external, []);
+    assert.deepEqual(pageErrors, []);
+    assert.ok(reqs.length >= 3 && reqs.every((u) => u.startsWith('file://')), `non-file request seen: ${reqs}`);
   });
 
   test('widget.html with #profile fragment: first-party only, fragment never sent to server, no Referer, 0 CSP violations', async () => {
@@ -326,6 +362,18 @@ describe('browser privacy (Chromium, loopback only)', { skip: skipReason }, () =
       });
       assert.equal(idb.records, 0, 'no record (plaintext or ciphertext) may be persisted when encryption is impossible');
 
+      // Hosted widget on the same insecure origin: copy must fall back to selection with a visible message.
+      const frag = /#profile=([A-Za-z0-9_-]+)/.exec(generateAllEmbeds({ assetId: 'BTC', networkId: 'bip122:000000000019d6689c085ae165831e93', target: { address: BTC_ADDR }, creatorName: 'Alice', hostedOrigin: '.' }).iframeWidget)[1];
+      const w = await context.newPage();
+      const wErrors = [];
+      w.on('pageerror', (e) => wErrors.push(e.message));
+      await w.goto(base.replace('index.html', 'widget.html') + `#profile=${frag}`);
+      await w.waitForFunction(() => document.querySelector('#w-address').textContent.length > 20);
+      await w.click('#w-copy-btn');
+      await w.waitForFunction(() => document.querySelector('#w-status').textContent.length > 0);
+      assert.match(await w.textContent('#w-status'), /Clipboard blocked; address selected/);
+      assert.deepEqual(wErrors, []);
+
       const csp = await page.evaluate(() => window.__csp);
       const hits = await page.evaluate(() => window.__fp);
       const mine = served.slice(mark);
@@ -336,7 +384,7 @@ describe('browser privacy (Chromium, loopback only)', { skip: skipReason }, () =
       assert.deepEqual(Object.keys(hits).filter((k) => !k.startsWith('wallet.')), [], base);
       for (const r of mine) {
         assert.equal(r.referer, undefined);
-        assert.ok(/^\/(?:GhosTip\/)?(?:index\.html|assets\/(?:site\.css|ghostip-app\.js))$/.test(r.path), `unexpected path ${r.path}`);
+        assert.ok(/^\/(?:GhosTip\/)?(?:index\.html|widget\.html|assets\/(?:site\.css|ghostip-app\.js|ghostip-widget\.js))$/.test(r.path), `unexpected path ${r.path}`);
       }
     }
   });
