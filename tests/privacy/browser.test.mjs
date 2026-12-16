@@ -296,6 +296,7 @@ describe('browser privacy (Chromium, loopback only)', { skip: skipReason }, () =
   test('persistence: nothing is stored at rest until the user presses an explicit vault button; clear removes it', async () => {
     const { context, page, pageErrors } = await newPage();
     await page.goto(`http://127.0.0.1:${port}/index.html`);
+    const historyLengthAtLoad = await page.evaluate(() => history.length);
     await studioFlow(page);
     const snapshot = () =>
       page.evaluate(async () => ({
@@ -309,7 +310,7 @@ describe('browser privacy (Chromium, loopback only)', { skip: skipReason }, () =
         histLen: history.length,
       }));
     const before = await snapshot();
-    assert.deepEqual(before, { ls: 0, ss: 0, cookie: '', idb: [], caches: [], sw: 0, name: '', histLen: before.histLen });
+    assert.deepEqual(before, { ls: 0, ss: 0, cookie: '', idb: [], caches: [], sw: 0, name: '', histLen: historyLengthAtLoad }, 'the Studio flow adds no history entries (no pushState/hash navigation)');
     assert.deepEqual(await context.cookies(), []);
     const st = await context.storageState({ indexedDB: true });
     assert.deepEqual(st.cookies, []);
