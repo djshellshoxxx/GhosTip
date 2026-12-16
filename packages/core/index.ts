@@ -2,6 +2,8 @@ import {
   ASSET_DUST_MIN_ATOMIC,
   DEFAULT_MAINTAINER_CONFIG,
   MAINTAINER_SUGGESTED_UNITS,
+  checkMemoField,
+  cleanUriText,
   detectSecretInput,
   getAsset,
   getMaintainerEconomicAssessment,
@@ -193,22 +195,16 @@ export function createDonationIntent(input: CreateIntentInput): DonationIntent {
     throw new Error(`Invalid creator destination: ${destValidation.error}`);
   }
 
+  // The memo goes through exactly the rule the adapters apply (registry checkMemoField + cleanUriText), so an
+  // intent that is created can always be rendered into a payment request: bad memos are refused here with a
+  // clear error, and the 120-character cap truncates on a code point boundary (never splitting a surrogate pair).
   let cleanCreatorMemo: string | undefined;
-  if (input.creatorRecipient.memo !== undefined) {
-    if (typeof input.creatorRecipient.memo !== 'string') {
-      throw new Error('Creator recipient memo must be a string.');
+  if (input.creatorRecipient.memo !== undefined && input.creatorRecipient.memo !== null) {
+    const memoError = checkMemoField(input.creatorRecipient.memo);
+    if (memoError) {
+      throw new Error(`Creator recipient memo rejected: ${memoError}`);
     }
-    if (/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(input.creatorRecipient.memo)) {
-      throw new Error('Creator recipient memo contains disallowed control or BiDi characters.');
-    }
-    const trimmedMemo = input.creatorRecipient.memo.trim();
-    if (trimmedMemo.length > 0) {
-      const memoSecret = detectSecretInput(trimmedMemo);
-      if (memoSecret.detected) {
-        throw new Error(`Creator recipient memo rejected: ${memoSecret.reason}`);
-      }
-      cleanCreatorMemo = trimmedMemo.slice(0, 120);
-    }
+    cleanCreatorMemo = cleanUriText(input.creatorRecipient.memo, 120, 'memo') || undefined;
   }
 
   const maxAtomic = getMaxAtomicAmount(input.assetId, input.networkId);
