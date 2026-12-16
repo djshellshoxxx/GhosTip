@@ -2,7 +2,7 @@
 
 **Support creators. Not gatekeepers.** A crypto-only, client-side-first, non-custodial creator funding, donation, membership, crowdfunding, and privacy platform built for static HTTPS hosting and an offline standalone HTML export. Optional Tor `.onion` and I2P `.i2p` self-hosting guidance is available; end-to-end native Tor/I2P routing remains unqualified.
 
-> **Pre-Audit Security Notice:** All automated unit, property-based/fuzz, adversarial security, stress, and cross-browser E2E qualification suites pass, and maintainer payouts remain disabled pending owner-supplied receiving addresses. Independent third-party security/cryptography review and explicit owner sign-off are required before authorizing high-value production mainnet use. Never paste seed phrases or private keys into any website.
+> **Pre-Audit Security Notice:** The automated unit, property-based/fuzz, adversarial security, stress, contract-vector and Chromium/Firefox/WebKit E2E suites pass in CI, and maintainer payouts remain disabled pending owner-supplied receiving addresses. The reviews so far are AI-assisted, not an independent audit. A real Tor Browser or I2P router, real wallets, real screen readers and real mobile devices have **not** been tested. An independent third-party security/cryptography review and explicit owner sign-off are required before authorizing high-value production mainnet use (see [Release Readiness](docs/RELEASE_READINESS.md)). Never paste seed phrases or private keys into any website.
 
 ## Live Static App & CI
 
@@ -37,7 +37,7 @@ All monetary arithmetic uses canonical `BigInt` atomic units parameterized by as
 
 ## Implemented Platform Modules
 
-- `packages/registry`: CAIP-2 networks, verified stablecoin allowlists, cryptographic address validators (incl. BiDi/ZW blocking, Ed25519 XMR checks, XLS-5d), watch-only `xpub`/`ypub`/`zpub` validator, anti-secret guard, maintainer config validator.
+- `packages/registry`: CAIP-2-style network IDs (the `xrpl:`, `monero:` and `tron:` namespaces are GhosTip-defined, not registered CAIP-2), verified stablecoin allowlists, cryptographic address validators (incl. BiDi/ZW blocking, Ed25519 XMR checks, XLS-5d), watch-only `xpub`/`ypub`/`zpub` validator, anti-secret guard, maintainer config validator.
 - `packages/core`: Exact `BigInt` atomic arithmetic, pure-`BigInt` informational FX formatter, crypto-only fiat blocker, `DonationIntent` lifecycle state machine (with XRP X-Address tag propagation).
 - `packages/adapters/*`: Chain adapters for UTXO (`BTC`, `DOGE`), EVM (`ETH`, `BNB`, ERC-20 `0xa9059cbb` + ABI/uint256 checks), `XMR`, `SOL`/SPL (Solana Wallet Standard), `XRP`, `TRX`/TRC-20 (TronLink), maintainer request builder, strict `parsePaymentUri`.
 - `packages/receipts`: Chain evidence verifier across all 6 families + 6 read-only RPC evidence parsers (incl. XRPL `delivered_amount` partial-payment defense), guarded transport RPC wrapper, canonical case-insensitive `ReplayGuard`, portable `ghostip.receipt.v1`, AES-256-GCM encrypted receipt bundles (`100k..2M` KDF bounds).
@@ -53,10 +53,14 @@ All monetary arithmetic uses canonical `BigInt` atomic units parameterized by as
 
 ```bash
 npm ci --no-audit --no-fund
-npm run verify                       # TypeScript 7 strict check + deterministic build/SBOM/SHA256SUMS + 131 Node tests + 7 static/bytecode security gates
+npm run verify                       # TypeScript 7 strict check + deterministic build/SBOM/SHA256SUMS + the Node test suites (unit, property, security, privacy, UI, contract vectors) + 7 static/bytecode security gates + module-boundary check
 npm run bench                        # Deterministic bundle sizes, Tor 50 KB/s estimates, operation p50/p95 latencies, and heap delta
 python3 tests/e2e/run_playwright.py  # Chromium + Firefox + WebKit desktop/tablet/mobile + IndexedDB vault reload + 0 external leaks
 python3 tests/e2e/run_mobile_standalone.py  # 320px mobile standalone export + file:// offline smoke across 3 engines
+python3 tests/e2e/run_ui_flows.py             # creator and donor journeys, error states, insecure context, QR geometry (3 engines)
+python3 tests/e2e/run_a11y_audit.py           # computed-style accessibility audit: 4 themes x 3 widths, index and widget (3 engines)
+python3 tests/e2e/run_ui_regressions.py       # regression checks for the independently verified UI findings (3 engines)
+# The Python scripts need Playwright 1.62 with its own `playwright install chromium firefox webkit`.
 ```
 
 ## Documentation
@@ -64,7 +68,9 @@ python3 tests/e2e/run_mobile_standalone.py  # 320px mobile standalone export + f
 - [Security Audit Report](docs/SECURITY_AUDIT_REPORT.md)
 - [Bug Audit Report](docs/BUG_AUDIT_REPORT.md)
 - [QA Report](docs/QA_REPORT.md)
+- [Release Readiness (qualification matrix, verdict, unverified claims)](docs/RELEASE_READINESS.md)
 - [Completion & Qualification Ledger](docs/COMPLETION_LEDGER.md)
+- [Portable Modules](docs/MODULES.md) | [Privacy Claims](docs/PRIVACY_CLAIMS.md) | [CI Performance](docs/CI_PERFORMANCE.md) | [UX Notes](docs/UX_NOTES.md) | [Third-Party Notices](THIRD_PARTY_NOTICES.md)
 - [Threat Model & Security Assessment](docs/THREAT_MODEL.md)
 - [Dependency & License Audit](docs/DEPENDENCY_AUDIT.md)
 - [Tor, I2P & Self-Hosting Guide](docs/TOR_I2P_HOSTING.md)

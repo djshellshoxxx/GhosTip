@@ -1,6 +1,6 @@
 # Owner Handoff & Remaining Release Blockers — Circuit Drift Labs
 
-All independently executable engineering, testing, security qualification, documentation, and static GitHub Pages release workstreams have been completed and verified. The following **owner-only blockers** were intentionally isolated and never bypassed or fabricated.
+The engineering, testing, review and documentation work that does not need the owner is implemented, tested and reviewed (AI-assisted, not an independent audit); the evidence, the unverified claims and the environment limits are in [Release Readiness](./RELEASE_READINESS.md). The following **owner-only blockers** were intentionally isolated and never bypassed or fabricated.
 
 ## Isolated Owner-Only Blockers
 
@@ -25,7 +25,7 @@ All independently executable engineering, testing, security qualification, docum
   3. Commit the owner-verified config in a signed release commit and re-run `npm run verify`.
 
 ### 2. Independent External Security & Cryptography Audit (Pre-Mainnet Gate)
-- **Current state:** Automated unit, PBT/fuzz (`fast-check`), adversarial security, stress/concurrency, multi-browser Playwright E2E (Chromium/Firefox/WebKit), and static constant-time review passed with zero defects.
+- **Current state:** Automated unit, PBT/fuzz (`fast-check`), adversarial security, stress/concurrency, contract-vector, multi-browser Playwright E2E (Chromium/Firefox/WebKit) and static constant-time checks pass, and five AI-assisted adversarial reviews found and fixed defects (see Release Readiness section 4). Passing tests is not proof of absence of defects; no independent audit has happened.
 - **Owner action required:** Commission an independent third-party security and cryptography review (covering `packages/zk`, `packages/adapters`, `packages/profile`, `packages/embed`, and `apps/web`) before authorizing high-value production mainnet promotion.
 
 ### 3. On-Chain Escrow Smart Contracts & External FHE Runtime
@@ -37,5 +37,5 @@ All independently executable engineering, testing, security qualification, docum
 - **Owner action required:** Confirm preferred license (recommended: `MIT` or `Apache-2.0`) and add `LICENSE` at repository root.
 
 ### 5. Live Tor Browser & I2P Daemon QA
-- **Current state:** Local VM lacked `tor` and `i2pd` binaries; zero external network requests, strict `connect-src 'none'`, `.onion` v3 / `.i2p` endpoint validation, and subpath/offline standalone portability were verified across Chromium, Firefox, and WebKit.
+- **Current state:** Local VM lacked `tor` and `i2pd` binaries; zero external network requests, strict `connect-src 'none'`, `.onion` v3 / `.i2p` endpoint validation, and subpath/offline standalone portability were tested in Playwright Chromium, Firefox and WebKit (emulation, not a real Tor Browser or I2P router).
 - **Owner action required:** Run a final smoke verification over a live Tor Browser session pointing to a `.onion` v3 deployment and an I2P eepsite using `docs/TOR_I2P_HOSTING.md`.

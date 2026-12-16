@@ -2,10 +2,12 @@
 
 - **Repository:** https://github.com/djshellshoxxx/GhosTip
 - **GitHub Pages Target:** https://djshellshoxxx.github.io/GhosTip/
-- **Authoritative Spec & ADRs:** `docs/ANTIGRAVITY_EXECUTION_PROMPT.md`, `docs/ARCHITECTURE.md`, `docs/EMBEDDING.md`, `docs/FEATURE_ROADMAP.md`, `docs/UPSTREAM_REUSE.md`, `docs/adr/0001`–`0005`
+- **Authoritative Spec & ADRs:** `docs/ANTIGRAVITY_EXECUTION_PROMPT.md`, `docs/ARCHITECTURE.md`, `docs/EMBEDDING.md`, `docs/FEATURE_ROADMAP.md`, `docs/UPSTREAM_REUSE.md`, `docs/adr/0001`–`0006`
 - **Audit & QA Reports:** `docs/SECURITY_AUDIT_REPORT.md`, `docs/BUG_AUDIT_REPORT.md`, `docs/QA_REPORT.md`
 - **Tracking & Merged PRs:** [Issue #2](https://github.com/djshellshoxxx/GhosTip/issues/2) · [PR #1](https://github.com/djshellshoxxx/GhosTip/pull/1) (`7ee6a98`) · [PR #3](https://github.com/djshellshoxxx/GhosTip/pull/3) (`c120ba1`) · [PR #4](https://github.com/djshellshoxxx/GhosTip/pull/4) (`ec06ac5`)
 - **Status Vocabulary:** `proposed` -> `implemented` -> `tested` -> `verified` | `blocked`
+
+> **Reading this ledger.** The tables below were written for baseline `70db9fa` (2026-12-11): the figures in them (131 tests, 290,604 B app bundle, "zero defects") describe that baseline. The 2026-12-16 qualification cycle (five workers, independent adversarial verification, 1,968 tests, app 341,096 B, 7/7 gates) is recorded in [`RELEASE_READINESS.md`](./RELEASE_READINESS.md), which supersedes this ledger where they differ. `verified` here means "checked by the listed commands", not "independently audited".
 
 ## Environment & Tooling Inventory (2026-12-11)
 
