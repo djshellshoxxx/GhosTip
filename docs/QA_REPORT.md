@@ -134,7 +134,7 @@ Sections 1 to 6 describe Waves 1 to 5 and were not re-measured. This section rec
 |---|---|---|
 | Typecheck | `npm run typecheck` | 0 errors |
 | Build | `npm run build` | `assets/*.js` unchanged after rebuild (`git status` clean) |
-| Combined tests | `npm test` | **245 tests: 232 pass, 0 fail, 13 `todo`** (was 131/131). Wall time about 14 to 21 s locally (was 44.56 s in the Wave 5 report on its machine) |
+| Combined tests | `npm test` | **245 tests: 232 pass, 0 fail, 13 `todo`** (was 131/131). Wall time 14 s on an idle 4-core sandbox and 38 to 53 s while other workers loaded the host (load average 17 to 19); the Wave 5 report measured 44.56 s on its own machine |
 | Static gates | `npm run audit:static` | 7 / 7 PASS, hardened (see `docs/SECURITY_AUDIT_REPORT.md` section 6.5) |
 | Flake check | each new test file run 12 times, `w5-uri-fuzz` 15 times, full `npm test` 4 times | 0 flaky failures after the fix below |
 
