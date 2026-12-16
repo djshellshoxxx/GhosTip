@@ -1,7 +1,18 @@
 import { base64 } from '@scure/base';
 import { decodeXrpCanonicalAccount, getNetwork } from '../registry/index.ts';
 import { parseDecimalToAtomic, type DonationIntent } from '../core/index.ts';
-import { validateTransportEndpoint, type TransportPolicyMode } from '../privacy/index.ts';
+import {
+  WebCryptoUnavailableError,
+  requireSubtleCrypto,
+  validateTransportEndpoint,
+  type TransportPolicyMode,
+} from '../privacy/index.ts';
+
+/**
+ * Re-exported so sibling modules that also encrypt locally (ui vault) share ONE guard and message without taking a
+ * new dependency edge: encrypted exports need crypto.subtle, which browsers hide on non-secure origins.
+ */
+export { WebCryptoUnavailableError, requireSubtleCrypto };
 
 export interface ChainEvidence {
   txHash?: string;
@@ -407,20 +418,26 @@ function base64ToBytes(b64: string): Uint8Array {
   return base64.decode(b64);
 }
 
-const KDF_ITERATIONS = 310_000;
+/**
+ * PBKDF2-HMAC-SHA256 work factor for NEW bundles: OWASP Password Storage Cheat Sheet (2023+) recommends 600,000.
+ * Bundles carry their own iteration count; decryption accepts anything in [MIN, MAX] so data written with the
+ * previous 310,000 default still opens.
+ */
+const KDF_ITERATIONS = 600_000;
 const MIN_KDF_ITERATIONS = 100_000;
 const MAX_KDF_ITERATIONS = 2_000_000;
 
 async function deriveAesKey(passphrase: string, salt: Uint8Array, iterations: number): Promise<CryptoKey> {
+  const subtle = requireSubtleCrypto();
   const enc = new TextEncoder();
-  const baseKey = await globalThis.crypto.subtle.importKey(
+  const baseKey = await subtle.importKey(
     'raw',
     enc.encode(passphrase),
     'PBKDF2',
     false,
     ['deriveKey']
   );
-  return globalThis.crypto.subtle.deriveKey(
+  return subtle.deriveKey(
     { name: 'PBKDF2', salt: salt as BufferSource, iterations, hash: 'SHA-256' },
     baseKey,
     { name: 'AES-GCM', length: 256 },
@@ -436,6 +453,7 @@ export async function encryptReceiptBundle(
   if (!passphrase || passphrase.length < 8) {
     throw new Error('Passphrase must be at least 8 characters to encrypt local receipt storage.');
   }
+  const subtle = requireSubtleCrypto();
   const salt = new Uint8Array(16);
   const iv = new Uint8Array(12);
   globalThis.crypto.getRandomValues(salt);
@@ -443,7 +461,7 @@ export async function encryptReceiptBundle(
 
   const key = await deriveAesKey(passphrase, salt, KDF_ITERATIONS);
   const plaintext = new TextEncoder().encode(JSON.stringify(receipts));
-  const ct = await globalThis.crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plaintext);
+  const ct = await subtle.encrypt({ name: 'AES-GCM', iv }, key, plaintext);
 
   return {
     schema: 'ghostip.encrypted-receipts.v1',
@@ -475,8 +493,9 @@ export async function decryptReceiptBundle(
   if (salt.length !== 16 || iv.length !== 12 || ciphertext.length < 16) {
     throw new Error('Malformed AES-GCM salt, IV, or ciphertext length in encrypted receipt bundle.');
   }
+  const subtle = requireSubtleCrypto();
   const key = await deriveAesKey(passphrase, salt, bundle.iterations);
-  const pt = await globalThis.crypto.subtle.decrypt(
+  const pt = await subtle.decrypt(
     { name: 'AES-GCM', iv: iv as BufferSource },
     key,
     ciphertext as BufferSource
