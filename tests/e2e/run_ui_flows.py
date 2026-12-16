@@ -11,13 +11,17 @@ behaviours a person actually relies on:
     copy falls back to selection with instructions, nothing persisted
   * QR: dark-on-white in every theme, >= 4 module quiet zone, unchanged under forced-colors
   * keyboard: skip link, focus order, arrow-key tabs; reduced motion; hosted-origin disclosure; Trusted Types
+  * integration round 2: XRP tag never leaks into other coins (R1), Persian ZWNJ / BiDi creator names (R2), links carrying
+    a tag for a non-XRP coin or a broken link are reported visibly (R3), over-maximum amounts in checkout and widget
+    (R6), signer-key fingerprint next to every "verified" claim and tampered profiles never "verified" (W5-12),
+    Tor/I2P status derived from the page address, not from the transport menu (W5-11)
 
 Usage:
     python3 tests/e2e/run_ui_flows.py                      # chromium, firefox, webkit (whichever launch)
     GHOSTIP_FLOW_BROWSERS=chromium python3 tests/e2e/run_ui_flows.py
     GHOSTIP_DIST=/path/to/other/dist python3 ...           # serve a different build
-    GHOSTIP_EXPECT_W1=1 python3 ...                        # also assert the Worker-1 package behaviours (no-URI devnet,
-                                                           # EIP-681 networkAssumed, requireDestinationTag, max amount)
+    GHOSTIP_EXPECT_W1=0 python3 ...                        # skip the Worker-1 package assertions (no-URI devnet, EIP-681
+                                                           # networkAssumed, requireDestinationTag, max amount); on by default
 Requires `npm run build` first. Needs Playwright for Python, as run_playwright.py does.
 
 Insecure context: if the machine has a non-loopback IPv4 address the page is also opened at http://<that-ip>:<port>/
@@ -25,6 +29,7 @@ Insecure context: if the machine has a non-loopback IPv4 address the page is als
 """
 
 import http.server
+import json
 import os
 import socket
 import socketserver
@@ -38,7 +43,8 @@ from run_playwright import block_unexpected
 
 ROOT = Path(__file__).resolve().parents[2]
 DIST = Path(os.environ.get("GHOSTIP_DIST", ROOT / "dist")).resolve()
-EXPECT_W1 = os.environ.get("GHOSTIP_EXPECT_W1") == "1"
+# The Worker-1 package behaviours are merged now; set GHOSTIP_EXPECT_W1=0 to test a tree that predates them.
+EXPECT_W1 = os.environ.get("GHOSTIP_EXPECT_W1", "1") != "0"
 THEMES = ["midnight-cipher", "emerald-vault", "high-contrast", "paper-light"]
 
 BTC_NET = "bip122:000000000019d6689c085ae165831e93"
@@ -526,6 +532,170 @@ def run_browser(p, name, secure_base, insecure_base, emulated_insecure, rep):
         fb = page.inner_text("#studio-addr-feedback")
         ok("[W1] foreign-chain hint shown verbatim", "Ethereum" in fb or "not a valid" in fb, fb)
         ctx.close()
+
+    # ---------------------------------------------------------------- integration round 2 (R1, R2, R3, R6, W5-11, W5-12)
+    # R1: a destination tag typed for XRP must not follow the creator to another coin
+    ctx, page, errors = new_page()
+    page.goto(f"{secure_base}/index.html", wait_until="networkidle")
+    page.evaluate("document.querySelectorAll('details').forEach(d => { d.open = true; })")
+    page.select_option("#studio-asset", "XRP")
+    page.select_option("#studio-network", page.eval_on_selector_all("#studio-network option", "els => els[0].value"))
+    page.fill("#studio-address", XRP)
+    page.fill("#studio-tag", "12345")
+    page.check("#studio-require-tag")
+    page.wait_for_timeout(300)
+    page.click("#apply-checkout-btn")
+    page.wait_for_timeout(300)
+    xrp_uri = page.inner_text("#checkout-uri-box")
+    ok("[R1] XRP checkout keeps its destination tag", "12345" in page.inner_text("#checkout-tag-display") + page.inner_text("#checkout-review-list") + xrp_uri)
+    page.select_option("#studio-asset", "BTC")
+    page.wait_for_timeout(200)
+    ok("[R1] switching to BTC clears the stale tag field", page.input_value("#studio-tag") == "")
+    ok("[R1] switching to BTC clears the require-tag box", page.is_checked("#studio-require-tag") is False)
+    ok("[R1] no stale aria-invalid on the tag field", page.get_attribute("#studio-tag", "aria-invalid") is None)
+    page.fill("#studio-address", BTC)
+    page.wait_for_timeout(300)
+    page.click("#generate-widget-btn")
+    page.wait_for_timeout(300)
+    code = page.input_value("#embed-code-output")
+    ok("[R1] snippets still generate after XRP -> BTC", len(code) > 40 and "banner-err" not in (page.get_attribute("#embed-status", "class") or ""), page.inner_text("#embed-status"))
+    ok("[R1] BTC snippet carries no destination tag", "12345" not in code)
+    page.click("#apply-checkout-btn")
+    page.wait_for_timeout(300)
+    ok("[R1] BTC checkout prepares (no tag error)", "Locked" in page.inner_text("#checkout-review-state") and "dt=" not in page.inner_text("#checkout-uri-box") and "12345" not in page.inner_text("#checkout-uri-box"), page.inner_text("#checkout-status"))
+    page.select_option("#studio-asset", "XRP")
+    page.wait_for_timeout(200)
+    ok("[R1] back on XRP the tag field is empty and usable", page.input_value("#studio-tag") == "" and page.is_enabled("#studio-tag"))
+    ok("[R1] no page errors", not errors, str(errors))
+    ctx.close()
+
+    # R2: creator names reach the URI label sanitised; right-to-left names with ZWNJ must work, BiDi overrides must not throw
+    for label, creator, expect_label in (
+        ("Persian name with ZWNJ", "سلام‌دنیا", True),
+        ("name with a BiDi override", "Zed‮evil", True),
+        ("name with emoji ZWJ sequence", "Ana \U0001F469‍\U0001F4BB", True),
+    ):
+        ctx, page, errors = new_page()
+        page.goto(f"{secure_base}/index.html", wait_until="networkidle")
+        fill_studio(page, BTC)
+        page.fill("#studio-name", creator)
+        page.click("#generate-widget-btn")
+        page.wait_for_timeout(300)
+        ok(f"[R2] {label}: snippets generate", len(page.input_value("#embed-code-output")) > 40 and "banner-err" not in (page.get_attribute("#embed-status", "class") or ""), page.inner_text("#embed-status"))
+        page.click("#apply-checkout-btn")
+        page.wait_for_timeout(300)
+        ok(f"[R2] {label}: checkout prepares", "Locked" in page.inner_text("#checkout-review-state"), page.inner_text("#checkout-status"))
+        href = page.get_attribute("#open-wallet-uri-link", "href") or ""
+        ok(f"[R2] {label}: wallet link has a safe label", href.startswith("bitcoin:") and ("label=" in href) == expect_label and "%E2%80%AE" not in href and "‮" not in href, href[:120])
+        ok(f"[R2] {label}: no page errors", not errors, str(errors))
+        ctx.close()
+
+    # R3: payment links that cannot be honoured exactly are explained, never silently changed or ignored
+    ctx, page, errors = new_page()
+    page.goto(f"{secure_base}/index.html?asset=BTC&network={BTC_NET}&to={BTC}&tag=77", wait_until="networkidle")
+    banner = page.inner_text("#link-loaded") if page.is_visible("#link-loaded") else ""
+    ok("[R3] tag on a non-XRP link is called out", "destination tag" in banner and "ignored" in banner, banner)
+    ok("[R3] ...and the rest of the link still loads", BTC in page.inner_text("#checkout-address-display"))
+    ctx.close()
+    for label, query in (
+        ("garbage address", f"asset=BTC&network={BTC_NET}&to=not-a-real-address"),
+        ("incomplete link", "asset=BTC"),
+        ("unknown coin", f"asset=NOPE&network={BTC_NET}&to={BTC}"),
+    ):
+        ctx, page, errors = new_page()
+        page.goto(f"{secure_base}/index.html?{query}", wait_until="networkidle")
+        banner = page.inner_text("#link-loaded") if page.is_visible("#link-loaded") else ""
+        ok(f"[R3] {label}: visible error", "banner-err" in (page.get_attribute("#link-loaded", "class") or "") and len(banner) > 20 and "nothing was loaded" in banner, banner)
+        ok(f"[R3] {label}: announced assertively", "nothing was loaded" in (page.text_content("#a11y-live-assertive") or ""))
+        ok(f"[R3] {label}: no page errors", not errors, str(errors))
+        ctx.close()
+
+    # R6: over-maximum amounts get a live human error in checkout and in the widget
+    ctx, page, errors = new_page()
+    page.goto(f"{secure_base}/index.html#asset=BTC&network={BTC_NET}&to={BTC}", wait_until="networkidle")
+    page.fill("#donate-amount", "21000001")
+    page.wait_for_timeout(1000)
+    amt = page.inner_text("#donate-amount-feedback")
+    ok("[R6] checkout: over-max amount explained", "larger than" in amt and page.get_attribute("#donate-amount", "aria-invalid") == "true", amt)
+    ctx.close()
+
+    # W5-12 / R6 widget: signed profile -> fingerprint next to "verified"; tampering is never "verified"
+    ctx, page, errors = new_page()
+    page.goto(f"{secure_base}/index.html", wait_until="networkidle")
+    fill_studio(page, BTC)
+    page.fill("#studio-name", "Zed")
+    page.click("#gen-keypair-btn")
+    page.wait_for_timeout(300)
+    page.click("#sign-profile-btn")
+    page.wait_for_timeout(500)
+    page.click("#share-hash-btn")
+    page.wait_for_timeout(500)
+    link = page.input_value("#share-link-output")
+    ok("[W5-12] signed share link produced", "#profile=" in link, link[:60])
+    ctx.close()
+    if "#profile=" in link:
+        import base64, json, re
+        frag = link.split("#profile=", 1)[1]
+        pad = "=" * (-len(frag) % 4)
+        signed = json.loads(base64.urlsafe_b64decode(frag + pad))
+        key = signed["publicKeyHex"]
+        fp_re = re.compile(r"ED25519 (?:SIGNATURE )?VERIFIED · KEY ([0-9a-f]{8})…([0-9a-f]{8})")
+        tampered = json.loads(json.dumps(signed))
+        tampered["profile"]["targets"][0]["address"] = "bc1q" + "q" * 38
+        tfrag = base64.urlsafe_b64encode(json.dumps(tampered, separators=(",", ":")).encode()).decode().rstrip("=")
+        for where, path, pill, status_sel in (
+            ("checkout", "index.html", "#checkout-sig-pill", "#checkout-sig-status"),
+            ("widget", "widget.html", "#w-sig", "#w-sig-note"),
+        ):
+            ctx, page, errors = new_page()
+            page.goto(f"{secure_base}/{path}#profile={frag}", wait_until="networkidle")
+            text = page.inner_text(pill)
+            m = fp_re.match(text)
+            ok(f"[W5-12] {where}: verified pill shows the signer fingerprint", bool(m) and key.startswith(m.group(1)) and key.endswith(m.group(2)), text)
+            advice = page.inner_text(status_sel)
+            ok(f"[W5-12] {where}: wording asks to verify the key with the creator", "verify this key with the creator" in advice.lower() and "signature valid for key" in advice.lower(), advice)
+            keyfield = "#checkout-sig-key" if where == "checkout" else "#w-sig-key"
+            ok(f"[W5-12] {where}: full key shown in a readonly selectable field", page.input_value(keyfield) == key and page.get_attribute(keyfield, "readonly") is not None)
+            copybtn = "#copy-sig-key-btn" if where == "checkout" else "#w-sig-copy"
+            page.click(copybtn)
+            page.wait_for_timeout(300)
+            cmsg = page.inner_text("#checkout-sig-key-status" if where == "checkout" else "#w-sig-key-status")
+            ok(f"[W5-12] {where}: copy key gives feedback", ("copied" in cmsg.lower()) or ("selected" in cmsg.lower()), cmsg)
+            if where == "widget":
+                page.fill("#w-amount", "21000001")
+                page.wait_for_timeout(300)
+                wfb = page.inner_text("#w-amount-feedback")
+                ok("[R6] widget: over-max amount explained live", "larger than" in wfb and page.get_attribute("#w-amount", "aria-invalid") == "true", wfb)
+            ok(f"[W5-12] {where}: no page errors", not errors, str(errors))
+            ctx.close()
+            ctx, page, errors = new_page()
+            page.goto(f"{secure_base}/{path}#profile={tfrag}", wait_until="networkidle")
+            tt = page.inner_text(pill)
+            ok(f"[W5-12] {where}: tampered profile is never VERIFIED", "VERIFIED" not in tt.upper().replace("INVALID", "") or "TAMPERED" in tt.upper(), tt)
+            ok(f"[W5-12] {where}: tampered profile shows no payable address", BTC not in page.inner_text("#checkout-address-display" if where == "checkout" else "#w-address"))
+            ctx.close()
+
+    # W5-11: "hosted on Tor/I2P" comes from the page's own host name, never from the transport-policy menu
+    ctx, page, errors = new_page()
+    page.goto(f"{secure_base}/index.html", wait_until="networkidle")
+    page.evaluate("document.querySelectorAll('details').forEach(d => { d.open = true; })")
+    ok("[W5-11] transport menu explains where the verdict comes from", "address" in (page.inner_text("#priv-transport-help") or "").lower())
+    page.select_option("#studio-asset", "XMR")
+    page.select_option("#priv-profile-select", "anonymous")
+    for mode in ("tor-only", "i2p-only"):
+        page.select_option("#priv-transport-mode", mode)
+        page.click("#eval-privacy-btn")
+        page.wait_for_timeout(200)
+        out = page.inner_text("#privacy-output")
+        try:
+            data = json.loads(out)
+        except Exception:
+            data = {}
+        host = data.get("pageHost", {})
+        ok(f"[W5-11] {mode}: page host reported as clearnet, not Tor/I2P", host.get("onionOrI2p") is False and bool(host.get("hostname")), out[:160])
+        ok(f"[W5-11] {mode}: anonymous profile is NOT allowed on a clearnet page", data.get("privacyProfile", {}).get("allowed") is False, out[:200])
+    ok("[W5-11] no page errors", not errors, str(errors))
+    ctx.close()
 
     browser.close()
     if leaks:
