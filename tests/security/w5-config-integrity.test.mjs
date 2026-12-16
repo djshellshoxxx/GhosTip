@@ -13,7 +13,7 @@ import { evaluatePrivacyProfile } from '../../.build/esm/packages/privacy/index.
 import { createHash } from 'node:crypto';
 import { encodeProfileToHash, generateCreatorKeypair, signCreatorProfile } from '../../.build/esm/packages/profile/index.js';
 import { runBrowserBundle } from './w5-dom-harness.mjs';
-import { BTC_ADDR, BTC_NET, ROOT, XRP_ADDR, XRP_NET, read, rel, walk, expectOpenDefect } from './w5-helpers.mjs';
+import { BTC_ADDR, BTC_NET, ROOT, XRP_ADDR, XRP_NET, read, rel, walk } from './w5-helpers.mjs';
 
 const LICENSE_NAME_RE = /^(?:licen[sc]e|copying|unlicen[sc]e|copyright|notice|patents)(?:[._-].*)?$/i;
 
@@ -102,9 +102,8 @@ test('W5 CONFIG: FHE capability gate is unqualified, frozen and cannot encrypt; 
   }
 });
 
-expectOpenDefect(
-  'W5-10',
-  'caller-supplied qualifiedFheRuntime flag must not be able to unlock confidential/maximum profiles (gate is the single source of truth)',
+test(
+  'W5-10 caller-supplied qualifiedFheRuntime flag must not be able to unlock confidential/maximum profiles (gate is the single source of truth)',
   () => {
     for (const flag of [true, 'false', 1, {}]) {
       for (const profile of ['confidential', 'maximum']) {

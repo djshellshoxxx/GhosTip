@@ -224,12 +224,9 @@ export function assertNoPrototypePollution(assert, before) {
  * identical). When a defect is fixed: turn its expectOpenDefect() into an ordinary test(), delete the entry here and
  * mark the report row "**fixed**".
  */
-export const OPEN_DEFECTS = Object.freeze({
-  'W5-01': { owner: 'W2', severity: 'Low', where: 'packages/embed sanitizeHostedOrigin / hostedCheckoutUrl' },
-  'W5-02': { owner: 'W2', severity: 'Low', where: 'packages/embed generateAllEmbeds, escapeHtml' },
-  'W5-03': { owner: 'W2', severity: 'Low', where: 'packages/embed hugoJekyllSnippet / wordpressBlock (SSTI / shortcode injection on the creator site)' },
-  'W5-10': { owner: 'W2', severity: 'Low', where: 'packages/privacy evaluatePrivacyProfile derives qualification from caller input instead of createFheCapabilityGate().qualified' },
-});
+// Empty since W2 round 2 fixed W5-01, W5-02, W5-03 and W5-10: no W5 defect is open. Add `'W5-nn': { owner, severity, where }` here
+// (and a row ending in `open` in the audit report) together with an expectOpenDefect() test when a new defect is found.
+export const OPEN_DEFECTS = Object.freeze({});
 
 /**
  * Builds the expected-failure wrapper for open defects. node:test's `todo` option reports a FIXED defect as
