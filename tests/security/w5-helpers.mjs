@@ -1,7 +1,9 @@
 // Wave 6 / Worker 5 shared helpers for independent security tests.
 // Not a test file (no `.test.` in name) so `node --test tests/security/*.test.mjs` does not execute it.
+import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
+import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 export const ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
@@ -215,3 +217,64 @@ export function assertNoPrototypePollution(assert, before) {
   assert.deepEqual(after, before, 'Object.prototype/Array.prototype must be unchanged');
   assert.equal(Object.getPrototypeOf({}), Object.prototype);
 }
+
+/**
+ * Registry of the W5 defects that are still open (one entry per `expectOpenDefect` call site and per row marked
+ * "open" in docs/SECURITY_AUDIT_REPORT.md, "Wave 6 independent review"; `w5-open-defects.test.mjs` keeps the three
+ * identical). When a defect is fixed: turn its expectOpenDefect() into an ordinary test(), delete the entry here and
+ * mark the report row "**fixed**".
+ */
+export const OPEN_DEFECTS = Object.freeze({
+  'W5-01': { owner: 'W2', severity: 'Low', where: 'packages/embed sanitizeHostedOrigin / hostedCheckoutUrl' },
+  'W5-02': { owner: 'W2', severity: 'Low', where: 'packages/embed generateAllEmbeds, escapeHtml' },
+  'W5-03': { owner: 'W2', severity: 'Low', where: 'packages/embed hugoJekyllSnippet / wordpressBlock (SSTI / shortcode injection on the creator site)' },
+  'W5-04': { owner: 'W1', severity: 'Low', where: 'packages/registry validateAddressForPair memo handling, packages/profile sanitizePublicProfile (createDonationIntent scans memos but profile/embed paths do not)' },
+  'W5-04b': { owner: 'W1', severity: 'Low', where: 'packages/registry validateMaintainerConfig / core createDonationIntent clonedMaintainerRecipient' },
+  'W5-05': { owner: 'W1', severity: 'Low', where: 'packages/registry address-check validateAddressForPair (griefing / creator typo)' },
+  'W5-06': { owner: 'W1', severity: 'Low', where: 'packages/profile verifySignedProfile + rotation certs (use zip215:false or explicit small-order rejection)' },
+  'W5-06b': { owner: 'W1', severity: 'Low', where: 'packages/memberships verifySupporterCredential (verifier must already trust the weak key)' },
+  'W5-06c': { owner: 'W1', severity: 'Low', where: 'packages/campaigns tallySignedVotes (the weak key must already be on the eligibility list)' },
+  'W5-08': { owner: 'W1/W3', severity: 'Low', where: 'packages/ui/vault.ts DASHBOARD_KDF_ITERATIONS = 310_000, packages/receipts KDF_ITERATIONS (keep decrypt bounds [100k, 2M] for backward compatibility)' },
+  'W5-10': { owner: 'W2', severity: 'Low', where: 'packages/privacy evaluatePrivacyProfile derives qualification from caller input instead of createFheCapabilityGate().qualified' },
+});
+
+/**
+ * Builds the expected-failure wrapper for open defects. node:test's `todo` option reports a FIXED defect as
+ * "ok ... # TODO" and nobody notices; this wrapper makes the suite fail instead:
+ *   - body fails an assertion  -> the defect is still present: the test passes and prints "OPEN DEFECT <id> ...";
+ *   - body passes              -> fails with "remove todo marker from <id>";
+ *   - body dies another way    -> fails (a broken test or a changed API is not evidence that the defect is open).
+ * `registry` and `testFn` are parameters only so that w5-open-defects.test.mjs can exercise the wrapper on fixtures.
+ */
+export function makeExpectOpenDefect(registry, testFn = test) {
+  return function expectOpenDefect(id, title, body) {
+    if (!Object.hasOwn(registry, id)) {
+      throw new Error(`expectOpenDefect: ${id} is not in OPEN_DEFECTS (tests/security/w5-helpers.mjs); register it there and in docs/SECURITY_AUDIT_REPORT.md`);
+    }
+    const meta = registry[id];
+    testFn(`${id} ${title} [open defect, owner ${meta.owner}: passes while the defect exists, fails once it is fixed]`, async (t) => {
+      let threw = false;
+      let failure;
+      try {
+        await body(t);
+      } catch (err) {
+        threw = true;
+        failure = err;
+      }
+      if (!threw) {
+        assert.fail(
+          `remove todo marker from ${id}: the body now passes, so the defect is fixed. Turn this into an ordinary test(), delete ${id} from OPEN_DEFECTS (tests/security/w5-helpers.mjs) and mark the row "**fixed**" in docs/SECURITY_AUDIT_REPORT.md (Wave 6 independent review).`,
+        );
+      }
+      if (!(failure instanceof assert.AssertionError)) {
+        const what = failure instanceof Error ? `${failure.name}: ${failure.message}` : `a non-Error value (${String(failure)})`;
+        throw new assert.AssertionError({
+          message: `${id}: the body threw ${what} instead of failing an assertion. A real open defect shows up as a failed assertion; this is a broken test or a changed API (or a fix with a different failure mode). Update the test.`,
+        });
+      }
+      t.diagnostic(`OPEN DEFECT ${id} (${meta.owner}, ${meta.severity}): ${String(failure.message).split('\n')[0].slice(0, 200)}`);
+    });
+  };
+}
+
+export const expectOpenDefect = makeExpectOpenDefect(OPEN_DEFECTS);

@@ -13,7 +13,7 @@ import { evaluatePrivacyProfile } from '../../.build/esm/packages/privacy/index.
 import { createHash } from 'node:crypto';
 import { encodeProfileToHash, generateCreatorKeypair, signCreatorProfile } from '../../.build/esm/packages/profile/index.js';
 import { runBrowserBundle } from './w5-dom-harness.mjs';
-import { BTC_ADDR, BTC_NET, ROOT, XRP_ADDR, XRP_NET, read, rel, walk } from './w5-helpers.mjs';
+import { BTC_ADDR, BTC_NET, ROOT, XRP_ADDR, XRP_NET, read, rel, walk, expectOpenDefect } from './w5-helpers.mjs';
 
 const LICENSE_NAME_RE = /^(?:licen[sc]e|copying|unlicen[sc]e|copyright|notice|patents)(?:[._-].*)?$/i;
 
@@ -102,9 +102,9 @@ test('W5 CONFIG: FHE capability gate is unqualified, frozen and cannot encrypt; 
   }
 });
 
-test(
-  'W5-10 caller-supplied qualifiedFheRuntime flag must not be able to unlock confidential/maximum profiles (gate is the single source of truth)',
-  { todo: 'owner: W2 (packages/privacy evaluatePrivacyProfile derives qualification from caller input instead of createFheCapabilityGate().qualified) - Low severity' },
+expectOpenDefect(
+  'W5-10',
+  'caller-supplied qualifiedFheRuntime flag must not be able to unlock confidential/maximum profiles (gate is the single source of truth)',
   () => {
     for (const flag of [true, 'false', 1, {}]) {
       for (const profile of ['confidential', 'maximum']) {
@@ -155,7 +155,6 @@ test('W5 UI harness (control): built widget and app bundles run in the fake DOM 
 
 test(
   'W5-11 Privacy Lab "hosted on Tor/I2P" assurance must come from the real page origin, not from the user-selected transport dropdown (behaviour: XMR + anonymous on a clearnet origin with the dropdown set to tor-only)',
-  { todo: 'owner: W3 (apps/web/main.ts eval-privacy-btn passes hostedOnTorOrI2p: mode === tor-only|i2p-only) - Medium severity (false anonymity assurance for XMR on a clearnet origin)' },
   () => {
     for (const mode of ['tor-only', 'i2p-only']) {
       const res = privacyLabResult('example.com', mode);
@@ -166,7 +165,6 @@ test(
 
 test(
   'W5-12 "ED25519 VERIFIED" in the checkout and widget UI must show WHICH key signed (a fingerprint of the signer key must appear on the page), otherwise an attacker self-signed profile looks identical to the creator\'s',
-  { todo: 'owner: W3 (apps/web/main.ts loadCheckoutTarget, apps/web/widget.ts) - Medium severity (verification without key pinning is not authentication; the embed standalone page already prints the key prefix)' },
   () => {
     const kp = generateCreatorKeypair();
     const signed = signCreatorProfile(
