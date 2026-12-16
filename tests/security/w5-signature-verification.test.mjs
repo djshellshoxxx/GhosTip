@@ -3,7 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { hex } from '@scure/base';
+import { hex, utf8 } from '@scure/base';
+import { sha256 } from '@noble/hashes/sha2.js';
 
 import {
   canonicalJson,
@@ -227,24 +228,26 @@ test('W5 SIG: signed profile embedded in #profile= fragment round-trips and any 
   );
 });
 
+const TRIVIAL_SIGNATURES = ['01' + '00'.repeat(63), '00'.repeat(64)];
+
 test(
   'W5-06 small-order (weak) Ed25519 public keys must be rejected: identity key + all-zero-S signature verifies ANY profile without a private key',
   { todo: 'owner: W1 (packages/profile verifySignedProfile + rotation certs; use zip215:false or explicit small-order rejection) - Low severity' },
   () => {
+    // Controls: the envelope shape below is accepted when genuine, and a trivial signature under an ORDINARY key is rejected,
+    // so the weak-key loop can only be decided by the small-order-key check.
+    const { kp, signed } = signedFixture();
+    assert.equal(verifySignedProfile(signed).valid, true, 'control: genuine envelope must verify');
+    for (const sig of TRIVIAL_SIGNATURES) {
+      assert.equal(verifySignedProfile({ ...clone(signed), publicKeyHex: kp.publicKeyHex, signatureHex: sig }).valid, false, 'control: trivial signature under an ordinary key must be rejected');
+    }
     const prof = sanitizePublicProfile(baseProfile());
     const digestHex = computeProfileDigest(prof);
     const accepted = [];
     for (const [label, pub] of Object.entries(SMALL_ORDER_POINTS)) {
-      for (const sig of ['01' + '00'.repeat(63), '00'.repeat(64)]) {
-        const res = verifySignedProfile({
-          schema: 'ghostip.signed-profile.v1',
-          profile: prof,
-          profileDigestHex: digestHex,
-          publicKeyHex: pub,
-          signatureHex: sig,
-          rotations: [],
-        });
-        if (res.valid) accepted.push(label);
+      for (const sig of TRIVIAL_SIGNATURES) {
+        const forged = { ...clone(signed), profile: prof, profileDigestHex: digestHex, publicKeyHex: pub, signatureHex: sig, rotations: [] };
+        if (verifySignedProfile(forged).valid) accepted.push(label);
       }
     }
     assert.deepEqual([...new Set(accepted)], [], `weak keys accepted as valid signers: ${[...new Set(accepted)].join(', ')}`);
@@ -252,37 +255,43 @@ test(
 );
 
 test(
-  'W5-06b small-order keys must also be refused in supporter credentials, revocations and ballots',
-  { todo: 'owner: W1 (packages/memberships, packages/campaigns signature checks) - Low severity (verifier must already trust the weak key)' },
+  'W5-06b small-order issuer key must be refused for supporter credentials (a credential no private key ever signed must not verify)',
+  { todo: 'owner: W1 (packages/memberships verifySupporterCredential) - Low severity (verifier must already trust the weak key)' },
   () => {
     const weak = SMALL_ORDER_POINTS['order-1 identity'];
-    const sig = '01' + '00'.repeat(63);
+    const kp = generateCreatorKeypair();
+    const other = generateCreatorKeypair();
     const tier = createMembershipTier({ id: 't', name: 'T', assetId: 'BTC', networkId: BTC_NET, minAmountDecimal: '0.01', durationDays: 30, perks: [] });
-    const cred = {
-      schema: 'ghostip.credential.v1',
-      credentialId: 'gtc_x',
-      tierId: tier.id,
-      tierName: tier.name,
-      passType: 'lifetime',
-      issuedAtIso: '2026-01-01T00:00:00.000Z',
-      expiresAtIso: null,
-      receiptTxHash: '0x' + 'a'.repeat(64),
-      publicBadge: { tierName: 'T', displayName: 'x', publicOptIn: false },
-      issuerPublicKeyHex: weak,
-      signatureHex: sig,
-    };
-    assert.equal(verifySupporterCredential(cred, weak).valid, false, 'weak issuer key must not validate a credential');
-    const ballot = {
-      schema: 'ghostip.vote.v1',
-      campaignId: 'c',
-      choice: 'yes',
-      voterPublicKeyHex: weak,
-      nullifierHex: '0'.repeat(64),
-      castAtIso: '2026-01-01T00:00:00.000Z',
-      signatureHex: sig,
-    };
-    const tally = tallySignedVotes('c', [ballot], [weak]);
-    assert.equal(tally.validVoteCount, 0);
+    const now = Date.UTC(2026, 0, 2);
+    const genuine = issueSupporterCredential({ tier, passType: 'lifetime', supporterHandle: 'x', publicBadgeOptIn: false, receiptTxHash: '0x' + 'a'.repeat(64), creatorPrivateKeyHex: kp.privateKeyHex, issuedAtMs: Date.UTC(2026, 0, 1) });
+    assert.equal(verifySupporterCredential(genuine, kp.publicKeyHex, [], now).valid, true, 'control: genuine credential must verify');
+    for (const sig of TRIVIAL_SIGNATURES) {
+      const ordinary = { ...clone(genuine), issuerPublicKeyHex: other.publicKeyHex, signatureHex: sig };
+      assert.equal(verifySupporterCredential(ordinary, other.publicKeyHex, [], now).valid, false, 'control: trivial signature under an ordinary key must be rejected');
+      const forged = { ...clone(genuine), issuerPublicKeyHex: weak, signatureHex: sig };
+      assert.equal(verifySupporterCredential(forged, weak, [], now).valid, false, 'weak issuer key must not validate a credential');
+    }
+  }
+);
+
+test(
+  'W5-06c small-order voter key must be refused in ballots (correct nullifier, eligible key, trivial signature: only the weak-key check can decide)',
+  { todo: 'owner: W1 (packages/campaigns tallySignedVotes) - Low severity (the weak key must already be on the eligibility list)' },
+  () => {
+    const weak = SMALL_ORDER_POINTS['order-1 identity'];
+    const voter = generateCreatorKeypair();
+    const genuine = castSignedVote({ campaignId: 'c', choice: 'yes', voterPrivateKeyHex: voter.privateKeyHex });
+    const control = tallySignedVotes('c', [genuine], [voter.publicKeyHex]);
+    assert.equal(control.validVoteCount, 1, 'control: genuine ballot must be counted');
+    const nullifierFor = (pubHex) => hex.encode(sha256(utf8.decode(`GhosTip-VoteNullifier-v1:c:${pubHex}`)));
+    for (const sig of TRIVIAL_SIGNATURES) {
+      const ordinary = { ...clone(genuine), voterPublicKeyHex: voter.publicKeyHex, nullifierHex: nullifierFor(voter.publicKeyHex), signatureHex: sig };
+      assert.equal(tallySignedVotes('c', [ordinary], [voter.publicKeyHex]).validVoteCount, 0, 'control: trivial signature under an ordinary key must be rejected');
+      const forged = { ...clone(genuine), voterPublicKeyHex: weak, nullifierHex: nullifierFor(weak), signatureHex: sig };
+      const tally = tallySignedVotes('c', [forged], [weak]);
+      assert.equal(tally.validVoteCount, 0, `weak voter key counted (rejectedInvalid=${tally.rejectedInvalidCount}, rejectedDuplicate=${tally.rejectedDuplicateCount})`);
+      assert.equal(tally.rejectedDuplicateCount, 0);
+    }
   }
 );
 

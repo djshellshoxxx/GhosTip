@@ -10,6 +10,9 @@ import { createMaintainerPaymentRequest } from '../../.build/esm/packages/adapte
 import { createEscrowPolicy } from '../../.build/esm/packages/campaigns/index.js';
 import { createFheCapabilityGate } from '../../.build/esm/packages/zk/index.js';
 import { evaluatePrivacyProfile } from '../../.build/esm/packages/privacy/index.js';
+import { createHash } from 'node:crypto';
+import { encodeProfileToHash, generateCreatorKeypair, signCreatorProfile } from '../../.build/esm/packages/profile/index.js';
+import { runBrowserBundle } from './w5-dom-harness.mjs';
 import { BTC_ADDR, BTC_NET, ROOT, XRP_ADDR, XRP_NET, read, rel, walk } from './w5-helpers.mjs';
 
 const LICENSE_NAME_RE = /^(?:licen[sc]e|copying|unlicen[sc]e|copyright|notice|patents)(?:[._-].*)?$/i;
@@ -111,14 +114,82 @@ test(
   }
 );
 
+const ONION_V3 = `${'a'.repeat(55)}d.onion`;
+
+function privacyLabResult(hostname, mode, profile = 'anonymous') {
+  const page = runBrowserBundle('assets/ghostip-app.js', { hostname });
+  assert.equal(page.thrown, undefined, `app bundle must load in the harness: ${page.thrown?.message}`);
+  page.el('priv-profile-select').value = profile;
+  page.el('priv-transport-mode').value = mode;
+  page.el('priv-endpoint-input').value = '';
+  page.el('studio-asset').value = 'XMR';
+  page.el('studio-network').value = 'monero:mainnet';
+  page.click('eval-privacy-btn');
+  const out = page.textOf('privacy-output');
+  assert.ok(out, 'privacy lab produced output');
+  return JSON.parse(out).privacyProfile;
+}
+
+test('W5 UI harness (control): built widget and app bundles run in the fake DOM and show the real verification text', () => {
+  const kp = generateCreatorKeypair();
+  const signed = signCreatorProfile(
+    { schema: 'ghostip.profile.v1', id: 'w5', name: 'Alice', bio: 'b', targets: [{ assetId: 'BTC', networkId: BTC_NET, address: BTC_ADDR }], updatedAtIso: '2026-01-01T00:00:00.000Z' },
+    kp.privateKeyHex
+  );
+  const hash = `#profile=${encodeProfileToHash(signed)}`;
+  const widget = runBrowserBundle('assets/ghostip-widget.js', { hash });
+  assert.equal(widget.thrown, undefined);
+  assert.match(widget.textOf('w-sig') ?? '', /^ED25519 SIGNATURE VERIFIED/); // prefix only: a fix may append the signer fingerprint
+  assert.equal(widget.textOf('w-name'), 'Alice');
+  const app = runBrowserBundle('assets/ghostip-app.js', { hash });
+  assert.equal(app.thrown, undefined);
+  assert.match(app.textOf('checkout-sig-pill') ?? '', /^ED25519 VERIFIED/);
+  assert.equal(app.textOf('checkout-creator-name'), 'Alice');
+  const at = hash.length - 12;
+  const tamperedHash = `${hash.slice(0, at)}${hash[at] === 'A' ? 'B' : 'A'}${hash.slice(at + 1)}`;
+  const tampered = runBrowserBundle('assets/ghostip-widget.js', { hash: tamperedHash });
+  assert.doesNotMatch(tampered.textOf('w-sig') ?? '', /VERIFIED/, 'a tampered fragment must not show as verified');
+  // privacy lab control: clearnet + clearnet policy is never "anonymous"
+  assert.equal(privacyLabResult('example.com', 'clearnet-allowed').allowed, false);
+});
+
 test(
-  'W5-11 Privacy Lab "hosted on Tor/I2P" assurance must be derived from the real page origin (location.hostname), not from the user-selected transport dropdown',
+  'W5-11 Privacy Lab "hosted on Tor/I2P" assurance must come from the real page origin, not from the user-selected transport dropdown (behaviour: XMR + anonymous on a clearnet origin with the dropdown set to tor-only)',
   { todo: 'owner: W3 (apps/web/main.ts eval-privacy-btn passes hostedOnTorOrI2p: mode === tor-only|i2p-only) - Medium severity (false anonymity assurance for XMR on a clearnet origin)' },
   () => {
-    const src = read('apps/web/main.ts');
-    const m = /hostedOnTorOrI2p:\s*([^,\n]+)/.exec(src);
-    assert.ok(m, 'hostedOnTorOrI2p wiring present');
-    assert.ok(/location\.hostname|\.onion|\.i2p|isValidTorV3OnionHost|isValidI2pHost/.test(m[1]), `hostedOnTorOrI2p derived from UI selection only: ${m[1]}`);
+    for (const mode of ['tor-only', 'i2p-only']) {
+      const res = privacyLabResult('example.com', mode);
+      assert.equal(res.allowed, false, `clearnet origin example.com + dropdown "${mode}" must not certify the anonymous profile (${res.reason})`);
+    }
+  }
+);
+
+test(
+  'W5-12 "ED25519 VERIFIED" in the checkout and widget UI must show WHICH key signed (a fingerprint of the signer key must appear on the page), otherwise an attacker self-signed profile looks identical to the creator\'s',
+  { todo: 'owner: W3 (apps/web/main.ts loadCheckoutTarget, apps/web/widget.ts) - Medium severity (verification without key pinning is not authentication; the embed standalone page already prints the key prefix)' },
+  () => {
+    const kp = generateCreatorKeypair();
+    const signed = signCreatorProfile(
+      { schema: 'ghostip.profile.v1', id: 'w5', name: 'Mallory', bio: 'self-signed', targets: [{ assetId: 'BTC', networkId: BTC_NET, address: BTC_ADDR }], updatedAtIso: '2026-01-01T00:00:00.000Z' },
+      kp.privateKeyHex
+    );
+    const hash = `#profile=${encodeProfileToHash(signed)}`;
+    const pubHex = kp.publicKeyHex.toLowerCase();
+    const digestHex = createHash('sha256').update(Buffer.from(pubHex, 'hex')).digest('hex');
+    // accept a prefix/any 8+ hex window of the key itself or of its SHA-256 (a hash-based fingerprint), ignoring separators and case
+    const showsFingerprint = (texts) => {
+      const flat = texts.join('\n').toLowerCase().replace(/[^0-9a-f\n]/g, '');
+      for (const source of [pubHex, digestHex]) {
+        for (let i = 0; i + 8 <= source.length; i++) if (flat.includes(source.slice(i, i + 8))) return true;
+      }
+      return false;
+    };
+    for (const [bundle, pill] of [['assets/ghostip-widget.js', 'w-sig'], ['assets/ghostip-app.js', 'checkout-sig-pill']]) {
+      const page = runBrowserBundle(bundle, { hash });
+      assert.equal(page.thrown, undefined);
+      assert.match(page.textOf(pill) ?? '', /VERIFIED/, `${bundle}: precondition (self-signed profile shows as verified)`);
+      assert.ok(showsFingerprint(page.texts()), `${bundle}: shows "${page.textOf(pill)}" but nothing identifies the signer key ${pubHex.slice(0, 16)}...`);
+    }
   }
 );
 
@@ -165,16 +236,3 @@ test('W5 CONFIG: package.json pins exact versions, has no lifecycle scripts, and
   assert.ok(!existsSync(join(ROOT, '.yarnrc.yml')) && !existsSync(join(ROOT, 'yarn.lock')) && !existsSync(join(ROOT, 'pnpm-lock.yaml')), 'single lockfile source of truth');
 });
 
-test(
-  'W5-12 "ED25519 VERIFIED" in the checkout/widget UI must show WHICH key signed (fingerprint), otherwise an attacker self-signed profile looks identical to the creator\'s',
-  { todo: 'owner: W3 (apps/web/main.ts loadCheckoutTarget, apps/web/widget.ts) - Medium severity (verification without key pinning is not authentication; the embed standalone page already prints the key prefix)' },
-  () => {
-    for (const [file, anchor] of [['apps/web/main.ts', 'ED25519 VERIFIED'], ['apps/web/widget.ts', 'ED25519 SIGNATURE VERIFIED']]) {
-      const src = read(file);
-      const at = src.indexOf(anchor);
-      assert.ok(at !== -1, `${file} verified-state string moved; update this test`);
-      const window = src.slice(Math.max(0, at - 600), at + 900);
-      assert.match(window, /publicKey|fingerprint|signerKey|genesisPublicKey/i, `${file}: verified badge shows no signer key / fingerprint`);
-    }
-  }
-);
