@@ -20,6 +20,7 @@ const linesOf = (t) => t.split('\n');
 /** The branch-protection context. The aggregate job below MUST keep exactly this name (renaming it silently un-requires the check). */
 const REQUIRED_CHECK = 'Chromium, Firefox and WebKit (local fixtures)';
 const STEP_GUARD = "${{ !cancelled() && steps.setup_browsers.conclusion == 'success' }}";
+const PRIVACY_GUARD = "${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && matrix.browser == 'chromium' }}";
 
 /** Top-level jobs: the fixed two-space indentation under `jobs:`. */
 function jobsOf(text) {
@@ -229,7 +230,8 @@ const RULES = {
         const cond = /^ {8}if:\s*(.+?)\s*$/m.exec(step)?.[1];
         const runsE2e = /tests\/e2e\/run_/.exec(step)?.[0];
         const first = /run_playwright\.py/.test(step);
-        if (cond !== undefined && cond !== STEP_GUARD) v.push(`unexpected step condition: ${cond}`);
+        const privacy = /npm run test:privacy-browser/.test(step);
+        if (cond !== undefined && cond !== STEP_GUARD && !(privacy && cond === PRIVACY_GUARD)) v.push(`unexpected step condition: ${cond}`);
         if (runsE2e && !first && cond !== STEP_GUARD) v.push(`an e2e script step must carry the guard "${STEP_GUARD}": ${/name:\s*(.+)/.exec(step)?.[1]}`);
         if (first && cond !== undefined) v.push('the first journey step must run on plain success()');
         if (runsE2e && !/^ {8}timeout-minutes:\s*\d+\s*$/m.test(step)) v.push(`an e2e script step needs its own timeout-minutes: ${/name:\s*(.+)/.exec(step)?.[1]}`);
@@ -317,6 +319,26 @@ const RULES = {
       if (!py(script).includes(pass)) v.push(`${script} no longer prints "${pass}..."; update the workflow check together with the script`);
       if (!/SKIP \[/.test(py(script))) v.push(`${script} no longer skips unavailable engines; revisit the exact-line guard`);
     }
+    return v;
+  },
+
+  'privacy-browser-tests-run': (t) => {
+    const v = [];
+    const flows = jobNamed(t, 'flows');
+    if (!flows) return ['flows job missing'];
+    const step = stepsOf(flows.body).find((x) => /npm run test:privacy-browser/.test(x));
+    if (!step) return ['no step runs `npm run test:privacy-browser` (tests/privacy/browser.test.mjs would never run in CI: pages.yml skips it)'];
+    const cond = /^ {8}if:\s*(.+?)\s*$/m.exec(step)?.[1];
+    if (cond !== PRIVACY_GUARD) v.push(`the privacy browser step must run only on the chromium leg, after a successful install: got ${cond}`);
+    if (!/^ {8}timeout-minutes:\s*\d+\s*$/m.test(step)) v.push('the privacy browser step needs its own timeout-minutes');
+    if (!/^ {10}GHOSTIP_REQUIRE_BROWSER_TESTS:\s*'1'\s*$/m.test(step)) v.push("GHOSTIP_REQUIRE_BROWSER_TESTS: '1' must be set so a missing browser fails instead of skipping");
+    if (!/NODE_PATH="\$shim" npm run test:privacy-browser/.test(step) || !/playwright\.__file__/.test(step) || !/"driver" \/ "package"/.test(step)) v.push("the node `playwright` package must come from the hash-verified wheel's driver/package through NODE_PATH");
+    if (/\bnpm (?:install|i|add)\b|\bnpx\b|\bpnpm\b|\byarn\b/.test(step)) v.push('the privacy browser step must not download an unpinned package');
+    // the script it runs must still require a browser and cover both browser-level privacy suites
+    const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+    const script = pkg.scripts?.['test:privacy-browser'] ?? '';
+    if (!/GHOSTIP_REQUIRE_BROWSER_TESTS=1/.test(script)) v.push('package.json test:privacy-browser must set GHOSTIP_REQUIRE_BROWSER_TESTS=1');
+    for (const f of ['tests/privacy/browser.test.mjs', 'tests/privacy/hosting-headers.test.mjs']) if (!script.includes(f)) v.push(`package.json test:privacy-browser must run ${f}`);
     return v;
   },
 
@@ -440,6 +462,13 @@ const MUTANTS = [
   ['e2e-scripts-must-really-run', BROWSER, 'PASSED-line check for UI flows dropped', (s) => s.replace('          grep -qxF "UI FLOWS PASSED (browsers run: $BROWSER)" "$log"\n', '')],
   ['e2e-scripts-must-really-run', BROWSER, 'PASSED-line check for the audit expects a different text', (s) => s.replace('A11Y AUDIT PASSED (browsers run: $BROWSER)', 'A11Y OK $BROWSER')],
   ['e2e-scripts-must-really-run', BROWSER, 'pipefail dropped so tee hides a failing script', (s) => s.replace('          set -euo pipefail\n          log="$RUNNER_TEMP/ui-flows-$BROWSER.log"', '          log="$RUNNER_TEMP/ui-flows-$BROWSER.log"')],
+  ['privacy-browser-tests-run', BROWSER, 'privacy browser step removed', (s) => s.replace('NODE_PATH="$shim" npm run test:privacy-browser', 'true')],
+  ['privacy-browser-tests-run', BROWSER, 'privacy browser step runs on every leg', (s) => s.replace(" && matrix.browser == 'chromium' }}", ' }}')],
+  ['privacy-browser-tests-run', BROWSER, 'privacy browser step may run after a failed install', (s) => s.replace("if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && matrix.browser == 'chromium' }}", "if: ${{ matrix.browser == 'chromium' }}")],
+  ['privacy-browser-tests-run', BROWSER, 'a missing browser would skip instead of fail', (s) => s.replace("          GHOSTIP_REQUIRE_BROWSER_TESTS: '1'\n", '')],
+  ['privacy-browser-tests-run', BROWSER, 'privacy browser step loses its timeout', (s) => s.replace('        timeout-minutes: 8\n        env:\n          GHOSTIP_REQUIRE_BROWSER_TESTS', '        env:\n          GHOSTIP_REQUIRE_BROWSER_TESTS')],
+  ['privacy-browser-tests-run', BROWSER, 'playwright installed from npm without a lockfile', (s) => s.replace('          NODE_PATH="$shim" npm run test:privacy-browser', '          npm install playwright\n          NODE_PATH="$shim" npm run test:privacy-browser')],
+  ['privacy-browser-tests-run', BROWSER, 'node playwright no longer taken from the wheel', (s) => s.replace('NODE_PATH="$shim" npm run test:privacy-browser', 'npm run test:privacy-browser')],
   ['token-confined-to-scope-step', BROWSER, 'token leaked into the Playwright install step', (s) => s.replace('        id: setup_browsers\n', '        id: setup_browsers\n        env:\n          GH_TOKEN: ${{ github.token }}\n')],
   ['token-confined-to-scope-step', BROWSER, 'token handed to the aggregate job', (s) => s.replace('        env:\n          SCOPE: ${{ needs.scope.result }}', '        env:\n          GH_TOKEN: ${{ github.token }}\n          SCOPE: ${{ needs.scope.result }}')],
   ['token-confined-to-scope-step', BROWSER, 'token-holding scope job checks out code', (s) => s.replace('    steps:\n      # No checkout', '    steps:\n      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2\n        with:\n          fetch-depth: 1\n          persist-credentials: false\n      # No checkout')],

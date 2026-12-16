@@ -9,7 +9,8 @@ name: GhosTip browser qualification
 #   scope     classifies the change once (the only job that holds a token, read-only);
 #   journeys  run_playwright.py + run_mobile_standalone.py (these two scripts hard-code all three engines, so they cannot be
 #             split by browser) with all three browsers installed;
-#   flows     matrix chromium | firefox | webkit: run_ui_flows.py + run_a11y_audit.py for ONE engine, installing only that engine;
+#   flows     matrix chromium | firefox | webkit: run_ui_flows.py + run_a11y_audit.py for ONE engine, installing only that engine
+#             (the chromium leg also runs the privacy browser tests, `npm run test:privacy-browser`);
 #   browsers  the aggregate. Its name, "Chromium, Firefox and WebKit (local fixtures)", is the required status check and must
 #             never change. It always runs (`if: always()`), and it fails unless every job it depends on succeeded, or the
 #             scope job decided the pull request is Markdown-only and the browser jobs were skipped. A cancelled, failed or
@@ -196,6 +197,22 @@ jobs:
           log="$RUNNER_TEMP/a11y-audit-$BROWSER.log"
           "$RUNNER_TEMP/ghostip-browser-venv/bin/python" tests/e2e/run_a11y_audit.py 2>&1 | tee "$log"
           grep -qxF "A11Y AUDIT PASSED (browsers run: $BROWSER)" "$log"
+      # tests/privacy/browser.test.mjs and hosting-headers.test.mjs drive Chromium through the node `playwright` package, which the
+      # repository does not depend on, so pages.yml (`npm test`) skips them with a loud notice. GHOSTIP_REQUIRE_BROWSER_TESTS=1 turns that
+      # skip into a failure. The package comes from the hash-verified wheel that installed the browsers above (its driver/package is
+      # playwright-core of the same version), so there is no unpinned `npm install`. Chromium only: these tests do not drive the other engines.
+      - name: Verify privacy browser tests (Chromium, loopback only)
+        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && matrix.browser == 'chromium' }}
+        timeout-minutes: 8
+        env:
+          GHOSTIP_REQUIRE_BROWSER_TESTS: '1'
+        run: |
+          set -euo pipefail
+          venv="$RUNNER_TEMP/ghostip-browser-venv"
+          shim="$RUNNER_TEMP/node-playwright"
+          mkdir -p "$shim"
+          ln -s "$("$venv/bin/python" -c 'import pathlib, playwright; print(pathlib.Path(playwright.__file__).parent / "driver" / "package")')" "$shim/playwright"
+          NODE_PATH="$shim" npm run test:privacy-browser
   # The required status check. Keep this job id and name: branch protection matches the name.
   browsers:
     name: Chromium, Firefox and WebKit (local fixtures)
