@@ -50,7 +50,13 @@
     }
   ],
   "errors": [
-    "Prove functions throw for out-of-range values or scalars, non-matching commitment points, invalid blinding/secret keys, duplicate commitments or ring keys, empty input/output sets and non-members of the voting ring.",
+    "createPedersenCommitment throws for a value outside the non-negative scalar range and for a zero blinding scalar.",
+    "proveCommitmentOpening throws for an invalid or zero blinding scalar, a value outside the scalar range and a commitment point that does not match the committed value and blinding scalar.",
+    "proveConservation throws for empty input or output commitment sets, invalid blinding scalars, values outside the scalar range, commitment points that do not match, totals that overflow the secp256k1 scalar order and unequal input and output totals.",
+    "proveTierThreshold throws for a bit width outside 1..64, tierMinAtomic or a committed value outside the scalar range, a committed amount that does not satisfy the threshold range above tierMin, an invalid or zero blinding scalar, and an invalid or non-matching commitment point.",
+    "proveBalanceThreshold throws for an empty commitment list, an invalid or duplicate commitment point, an invalid blinding scalar, a value outside the scalar range, a commitment that does not match, a total at or above the scalar order, a combined blinding scalar that cancels to zero and a combined commitment at infinity; threshold failures from proveTierThreshold propagate. proveReputationThreshold delegates to it and throws the same errors.",
+    "proveAnonymousVote throws for an empty campaign id or choice, an invalid or zero secret key, a ring of fewer than two members or with duplicate keys, an invalid public key point in the ring and a voter key that is not a member of the ring.",
+    "createFheCapabilityGate itself never throws; encryptConfidentialAmount on the returned gate always throws, because confidential FHE amounts are disabled in static browser mode.",
     "Verify functions return false (never throw) for malformed or tampered proofs.",
     "buildMerkleRoot throws for an empty leaf list."
   ],

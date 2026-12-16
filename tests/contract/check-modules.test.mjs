@@ -891,6 +891,25 @@ test('(SEAM-6) docs/MODULES.md embeds exactly the diagram that `check-modules --
   assert.equal(dotted, typeOnly, 'dotted (type-only) edges in the doc must match the graph');
 });
 
+test('(SEAM-8) docs/MODULES.md lists exactly the ERRORS_GAP warnings the checker reports for this repository', async () => {
+  const md = readFileSync(join(REPO_ROOT, 'docs/MODULES.md'), 'utf8');
+  const table = /\| Module \| Functions that throw but are not named in `errors\[\]` \|\n\| --- \| --- \|\n((?:\|.*\|\n?)*)/.exec(md);
+  assert.ok(table, 'docs/MODULES.md must keep the ERRORS_GAP gap table (section 6.2)');
+  const documented = {};
+  for (const row of table[1].split('\n').filter(Boolean)) {
+    const [, mod, fns] = /^\|\s*`([^`]+)`\s*\|(.*)\|\s*$/.exec(row) ?? [];
+    if (mod) documented[mod] = [...fns.matchAll(/`([^`]+)`/g)].map((m) => m[1]).sort();
+  }
+  const res = await checkModules({ root: REPO_ROOT });
+  const actual = {};
+  for (const w of res.warnings.filter((x) => x.code === 'ERRORS_GAP')) {
+    const m = /not named in errors\[\]: ([^;.]+)\./.exec(w.message);
+    actual[w.module] = m ? m[1].split(',').map((x) => x.trim()).sort() : [`(classes) ${w.message}`];
+  }
+  assert.deepEqual(documented, actual, 'update the gap table in docs/MODULES.md section 6.2 (or fix the manifest errors[])');
+  assert.deepEqual(res.warnings.filter((x) => x.code === 'ERRORS_DUPLICATE'), [], 'a shipped manifest has near-duplicate errors[] bullets');
+});
+
 test('real repository: every package directory has a manifest and the foundation modules are leaves/near-leaves', async () => {
   const res = await checkModules({ root: REPO_ROOT });
   const mods = res.graph.modules;

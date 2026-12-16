@@ -56,6 +56,7 @@
   ],
   "errors": [
     "createCampaign throws for unsupported asset/network pairs, invalid recipient addresses, split shares not summing to 10000 bps, duplicate milestone ids.",
+    "evaluateCampaignProgress throws for a negative donation amount and a SyntaxError (from BigInt) for a donation string that is not an integer.",
     "splitAmountExact throws for empty recipient lists, negative totals and invalid shareBps.",
     "calculateQuadraticFunding/calculateDonationMatch throw for empty or prohibited identifiers, negative pools or donations and invalid caps/ratios.",
     "createPaymentStreamSchedule throws for invalid intervals/duration/cliff or startIso.",

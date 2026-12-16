@@ -24,8 +24,7 @@
   ],
   "externalDeps": [],
   "errors": [
-    "parseDecimalToAtomic rejects anything outside plain positive ASCII decimal digits (sign, comma, exponent, hex, leading zeros, bare dot, interior whitespace, non-ASCII digits), more than 30 integer digits, more fractional digits than the asset supports, zero, and (when the optional maxAtomic argument is passed) amounts above it. Surrounding whitespace is trimmed.",
-    "parseDecimalToAtomic rejects anything outside plain positive decimal digits (sign, comma, exponent, leading zeros, bare dot, whitespace-only), more than 30 integer digits, more fractional digits than the asset supports, and zero.",
+    "parseDecimalToAtomic rejects anything outside plain positive ASCII decimal digits (sign, comma, exponent, hex, leading zeros, bare dot, interior whitespace, non-ASCII digits, empty or whitespace-only input), more than 30 integer digits, more fractional digits than the asset supports, zero, and (when the optional maxAtomic argument is passed) amounts above it, and decimals outside 0..18. Surrounding whitespace is trimmed.",
     "formatAtomicToDecimal rejects negative atomic values and any string that is not a canonical non-negative decimal integer (fractions, exponents, text, \"0x10\", \"\", \" 1\", \"+1\", \"01\").",
     "assertNoFiatAllowed throws for fiat/legacy-processor codes and unknown assets.",
     "createDonationIntent throws for unsupported asset/network pairs, invalid creator destinations, memos the adapters would refuse (control/BiDi/invisible/malformed Unicode, secret-like, over 1024 characters; the accepted memo is truncated to 120 code points, never mid surrogate pair), creator amounts above the per-chain maximum (getMaxAtomicAmount from registry), TTL outside 1 ms..7 days and invalid nowMs, so an intent that is created can always be rendered into a payment request.",

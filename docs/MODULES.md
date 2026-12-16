@@ -171,13 +171,13 @@ Errors (fail the build):
 | `EXPORT_UNDOCUMENTED` | The entry file exports a value or type (including `export *`, `export * as`, string-named exports) that the manifest does not list. This is an error: the manifest is the documented API, so a new export must be added to `MODULE.json` in the same commit |
 | `ERRORS_UNDOCUMENTED` | Code throws but the manifest `errors` list is empty |
 
-Warnings (printed, non-fatal): `DEEP_IMPORT`, `RUNTIME_UNDECLARED`, `DETERMINISM_UNDECLARED`, and the script-assisted `ERRORS_GAP`: an exported function whose body contains a direct `throw`, or a thrown class other than plain `Error`, whose name does not occur in `errors[]`. It is a heuristic (a throw inside a helper that the function calls is not seen; prose that documents a family of functions generically, such as "prove functions throw ...", does not name each function). Current gaps, listed here so they are visible:
+Warnings (printed, non-fatal): `DEEP_IMPORT`, `RUNTIME_UNDECLARED`, `DETERMINISM_UNDECLARED`, `ERRORS_DUPLICATE` (two `errors[]` bullets that start with the same word and share at least half of their words, which is how a stale near-duplicate `parseDecimalToAtomic` bullet in `core` went unnoticed; the shipped manifests score at most 0.3 for any pair) and the script-assisted `ERRORS_GAP`: an exported function whose body contains a direct `throw`, or a thrown class other than plain `Error`, whose name does not occur in `errors[]`. It is a heuristic (a throw inside a helper that the function calls is not seen; prose that documents a family of functions generically, such as "prove functions throw ...", does not name each function). Current gaps, listed here so they are visible:
 
 | Module | Functions that throw but are not named in `errors[]` |
 | --- | --- |
-| `adapters` | `requireValidPairAndTarget` (covered in prose by the `createPaymentRequest` entry) |
-| `campaigns` | `evaluateCampaignProgress` (throws on a negative donation amount; not documented) |
-| `zk` | `createFheCapabilityGate`, `createPedersenCommitment`, `proveBalanceThreshold`, `proveCommitmentOpening`, `proveConservation`, `proveTierThreshold` (covered by the generic "prove functions throw" entry) |
+| `adapters` | `requireValidPairAndTarget` |
+
+`campaigns` (`evaluateCampaignProgress`) and `zk` (`createFheCapabilityGate`, `createPedersenCommitment`, `proveBalanceThreshold`, `proveCommitmentOpening`, `proveConservation`, `proveTierThreshold`) were gaps in the first round; their `errors[]` now name each function and its conditions. The one remaining warning is deliberate: `requireValidPairAndTarget` is the shared validation helper that the five chain adapters call from `createPaymentRequest`, it is exported only for those sibling files, and its conditions (non-allowlisted pair, invalid destination, non-positive or over-maximum amount) are already listed under the `createPaymentRequest` entry. Naming it needs an edit to `packages/adapters/MODULE.json`, which other workers change in the same round, so it stays a warning rather than a merge conflict. It does not fail the run, and `ERRORS_GAP` is a heuristic by design (section 12).
 
 `MODULE.json` fields: `name`, `version` (semver), `description`, `entry`, `exports`, `typeExports`, `dependsOn`, `externalDeps[{name,version,license}]`, `errors`, `runtimeRequirements`, `determinism` (`clock`/`random`, empty = pure), `status` (`experimental`/`stable`), optional `tests[]` and `vectors[]` (paths must exist). The files are not `package.json`; nothing here makes a package installable.
 
@@ -205,7 +205,7 @@ Recommendation R6 below removes the need for these exemptions.
 
 ### 6.5 Test strength
 
-The checker's tests (`tests/contract/check-modules.test.mjs`, `check-modules-rules.test.mjs`, `check-modules-lexer.test.mjs`, shared helper `_synthetic-tree.mjs`; 214 tests) build synthetic module trees in the OS temp directory, negative cases first, and assert the exact set of findings per scenario, so a rule that stops firing, fires twice or leaks into another rule fails. The real repository is checked three times per run (correctness on every run, best-of-three timing).
+The checker's tests (`tests/contract/check-modules.test.mjs`, `check-modules-rules.test.mjs`, `check-modules-lexer.test.mjs`, shared helper `_synthetic-tree.mjs`; 218 tests) build synthetic module trees in the OS temp directory, negative cases first, and assert the exact set of findings per scenario, so a rule that stops firing, fires twice or leaks into another rule fails. The real repository is checked three times per run (correctness on every run, best-of-three timing).
 
 Mutation testing (a throwaway runner that applied one token mutation at a time to a copy of `tools/check-modules.mjs`: `===`/`!==`, `&&`/`||`, `>=`/`>`, `<=`/`<`, `??`, `some`/`every`, dropping `continue`, dropping `err()`/`warn()` calls, removing a leading `!`; mutants of string and comment text are excluded because the lexer masks them): first run, before this work, 246 of 374 mutants killed (65.8%); after adding the lexer, rule and CLI tests and fixing the defects they exposed, 346 of 367 killed (94.3%). The 21 survivors were each inspected and are equivalent or purely defensive, not test gaps:
 
