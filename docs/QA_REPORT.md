@@ -134,14 +134,14 @@ Sections 1 to 6 describe Waves 1 to 5 and were not re-measured. This section rec
 |---|---|---|
 | Typecheck | `npm run typecheck` | 0 errors |
 | Build | `npm run build` | `assets/*.js` unchanged after rebuild (`git status` clean) |
-| Combined tests | `npm test` | **1638 tests: 1607 pass, 0 fail, 31 `todo`** on the merged integration tree (was 131/131 at baseline); none of the 31 `todo` is a W5 test. Wall time 86 to 142 s on a shared 4-core sandbox at load average 27 to 60. Under that load `tests/contract/check-modules.test.mjs` "fast (< 2 s)" (W4) failed twice at 2.2 s (it takes 0.3 s alone, and the whole suite passed on the next run); a fixed time budget is load-sensitive and is reported, not changed (not a W5 file) |
+| Combined tests | `npm test` | **1716 tests: 1687 pass, 0 fail, 1 skipped, 28 `todo`** on the merged integration tree (was 131/131 at baseline); none of the 28 `todo` is a W5 test, the skip is W2's real-Markdown-renderer check (needs an external renderer directory, not run in CI). Wall time 72 to 142 s on a shared 4-core sandbox at load average 27 to 60. Under that load `tests/contract/check-modules.test.mjs` "fast (< 2 s)" (W4) failed twice at 2.2 s (it takes 0.3 s alone, and the whole suite passed on the next run); a fixed time budget is load-sensitive and is reported, not changed (not a W5 file) |
 | Static gates | `npm run audit:static` | 7 / 7 PASS, hardened (see `docs/SECURITY_AUDIT_REPORT.md` section 6.5) |
 | Flake check | each new test file run 12 times, `w5-uri-fuzz` 15 times, full `npm test` 4 times | 0 flaky failures after the fix below |
 
-Open defects are guarded by `expectOpenDefect` (they pass while the defect exists and fail with `remove todo marker from <id>` once it is fixed; `w5-open-defects` prints the index and checks it against the audit report). Still open: W5-01, W5-02, W5-03 (W2 embed), W5-10 (W2 FHE flag). Fixed and now ordinary tests: W5-04, W5-04b, W5-05, W5-06, W5-06b, W5-06c, W5-08 (W1 round 2), W5-07 (build, W5), W5-11, W5-12 (W3). Repro and severity are in the audit report.
+No W5 defect is open: W5-01, 02, 03, 10 (W2 round 2), W5-04, 04b, 05, 06, 06b, 06c, 08 (W1 round 2), W5-07 (build, W5), W5-11, W5-12 (W3) are fixed and run as ordinary regression tests. While they were open they were guarded by `expectOpenDefect` (pass while the defect exists, fail with `remove todo marker from <id>` once it is fixed; the guard fired for every merge and `w5-open-defects` checks the registry against the audit report). The guard stays for the next defect.
 
-W5 suites (274 tests): `w5-embed-injection` 13, `w5-uri-fuzz` 6, `w5-signature-verification` 12, `w5-imports-secrets` 15,
-`w5-config-integrity` 11, `w5-build-reproducibility` 8, `w5-audit-gate` 103, `w5-ci-workflow-policy` 96, `w5-open-defects` 10.
+W5 suites (287 tests): `w5-embed-injection` 13, `w5-uri-fuzz` 6, `w5-signature-verification` 12, `w5-imports-secrets` 15,
+`w5-config-integrity` 11, `w5-build-reproducibility` 8, `w5-audit-gate` 103, `w5-ci-workflow-policy` 104, `w5-open-defects` 10, `w5-docs-headers` 5.
 
 QA finding in my own test: the first version of the URI mutation property sampled randomly and failed once in about 7 runs
 (BTC `amount=10` mutated to `1.0`, a valid re-amounted URI, not a redirect). It now checks every seed x mutation x magnitude

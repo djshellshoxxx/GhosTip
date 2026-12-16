@@ -55,7 +55,7 @@ both started 2026-12-11T06:02:29Z. Durations are `completed_at - started_at`, wh
   through `upload-artifact`/`download-artifact` would cost 2 to 4 s per hop. **Not adopted: it would be slower.**
   The two workflows are separate runs, so they cannot share an artifact without a `workflow_run` trigger, which is
   forbidden by the policy test in section 4.
-- Local `npm test` is now 1638 tests on the merged integration tree (131 before Wave 6). Measured on this 4-core sandbox: 86 to 142 s at host load
+- Local `npm test` is now 1716 tests on the merged integration tree (131 before Wave 6). Measured on this 4-core sandbox: 86 to 142 s at host load
   27 to 60 (earlier, with 358 tests: 14 s idle, 38 to 53 s at load 17 to 19), so the local number is not a CI prediction. The real
   CI `verify` job with 1537 tests took **34 s** (lead's run on PR #6, against 26 s before Wave 6). Single-file times: `w5-audit-gate` 4.1 s on
   round 1 (42 injected-violation runs; 101 since round 2, 8 to 12 s under load), `w5-uri-fuzz` 2.0 s, `w5-build-reproducibility` 1.8 s;
@@ -77,9 +77,10 @@ both started 2026-12-11T06:02:29Z. Durations are `completed_at - started_at`, wh
 | 10 | Cache `~/.cache/ms-playwright` and `~/.cache/pip`, key = `hashFiles('tests/e2e/requirements-ci.txt')` (`actions/cache` v4.3.0) | browser | removes the browser download from the 59 s step on a cache hit. `playwright install --with-deps` still runs (apt packages, revision check) and `pip --require-hashes` still verifies every wheel | **estimate** 15 to 30 s on a hit, unmeasured; 0 on a miss |
 | 11 | Markdown-only PRs skip every browser job through a `scope` job (not `paths-ignore`); the aggregate check still reports | browser | saves the whole browser run on docs PRs | about 2 min of wall and all browser runner minutes on docs-only PRs |
 | 12 | `workflow_dispatch` added to the browser workflow | browser | parity with pages | none |
-| 13 | New tests: `tests/security/w5-ci-workflow-policy.test.mjs` (18 rules, 75 mutants that must each trip their rule, 1 coverage check, 2 executed scope-script tests, and the executed aggregate truth table, 96 tests) | tests | CI cannot be run here, so the policy is pinned in `npm test` | none |
+| 13 | New tests: `tests/security/w5-ci-workflow-policy.test.mjs` (19 rules, 82 mutants that must each trip their rule, 1 coverage check, 2 executed scope-script tests, and the executed aggregate truth table, 104 tests) | tests | CI cannot be run here, so the policy is pinned in `npm test` | none |
 | 14 | Browser workflow split into `scope`, `journeys`, a `flows` matrix (chromium, firefox, webkit) and the aggregate `Chromium, Firefox and WebKit (local fixtures)`; adds `run_ui_flows.py` and `run_a11y_audit.py` (section 2.4) | browser | the two new scripts would make one sequential job about 6 minutes | wall about 2.6 to 3.3 min instead of 5.7 to 6.5 min sequential (estimates, section 2.4) |
-| 15 | `printf \| grep -q` replaced by a here-string in the scope classifier | browser | shellcheck SC2337: under `pipefail` a SIGPIPE from `grep -q` plus the leading `!` could classify a code change as Markdown-only (fail-open) on a list larger than the pipe buffer; reproduced by a 2999-file test, then fixed | removes a fail-open path |
+| 15 | The chromium `flows` leg also runs `npm run test:privacy-browser` (`tests/privacy/browser.test.mjs`, `hosting-headers.test.mjs`: 23 tests) with `GHOSTIP_REQUIRE_BROWSER_TESTS=1` | browser | `pages.yml` runs `npm test` where these Chromium tests skip loudly (no node `playwright` package), so no job ever ran them. The package is taken from the hash-verified Python wheel (`playwright/driver/package` is playwright-core 1.62.0, the version whose browsers are installed) through `NODE_PATH`, so there is no unpinned `npm install`; without a browser the step fails instead of skipping (executed locally both ways) | adds about 10 s to the chromium leg (23 s local at load 31, x0.42), which is not the slowest leg |
+| 16 | `printf \| grep -q` replaced by a here-string in the scope classifier | browser | shellcheck SC2337: under `pipefail` a SIGPIPE from `grep -q` plus the leading `!` could classify a code change as Markdown-only (fail-open) on a list larger than the pipe buffer; reproduced by a 2999-file test, then fixed | removes a fail-open path |
 
 ### 2.1 Why not `paths-ignore`
 
@@ -98,7 +99,7 @@ docs-reading tests).
 
 ### 2.2 The single-job fast gate
 
-`verify` in `pages.yml` is the fast gate: typecheck, build, clean-tree reproducibility rebuild, 1638 tests, 7 static
+`verify` in `pages.yml` is the fast gate: typecheck, build, clean-tree reproducibility rebuild, 1716 tests, 7 static
 and bytecode gates. It needs nothing else, runs on every PR, push and dispatch, and its job id is unchanged so an
 existing required-check name still matches. The browser job has no `needs:` edge to it, so wall time stays
 `max(verify, browsers)`, not the sum.
@@ -121,7 +122,7 @@ Workflow `browser-qualification.yml`, four jobs:
 | --- | --- | --- | --- |
 | `scope` | classifier only (no checkout, read-only token) | none | none |
 | `journeys` | `run_playwright.py`, `run_mobile_standalone.py` | chromium, firefox, webkit | `scope`, only if `code == 'true'` |
-| `flows` (matrix `chromium`, `firefox`, `webkit`, `fail-fast: false`) | `run_ui_flows.py`, `run_a11y_audit.py` for that one engine | the matrix browser only | `scope`, only if `code == 'true'` |
+| `flows` (matrix `chromium`, `firefox`, `webkit`, `fail-fast: false`) | `run_ui_flows.py`, `run_a11y_audit.py` for that one engine; the chromium leg also `npm run test:privacy-browser` | the matrix browser only | `scope`, only if `code == 'true'` |
 | `browsers`, named exactly **`Chromium, Firefox and WebKit (local fixtures)`** | evaluates the results | none | `scope`, `journeys`, `flows`; `if: always()` |
 
 The aggregate keeps the old job id and the old name, so a branch-protection rule on that name keeps matching. It fails unless
@@ -153,7 +154,7 @@ scripts scale the same way, which is an assumption.
 | Before (2 scripts, 1 job; CI measured 120 to 130 s of job time, 161 s with queue) | about 2.2 min | baseline, section 1.2 |
 | 4 scripts, one sequential job | about 5.7 to 6.5 min (120 to 130 s + 145 + 94 s + install) | over the 4 min limit |
 | Matrix by suite (journeys / flows / audit, each with all three browsers) | about 3.6 min | flows leg = 10 + 55 + 145 s, unbalanced |
-| **Chosen: `journeys` + `flows` matrix by browser** | **about 2.6 to 3.3 min** | critical path = `scope` (10 s plus queue) + slowest leg (firefox about 8 + 40 + 68 + 26 = 142 s; webkit about 136 s; chromium about 90 s; install of one engine assumed 30 to 40 s, not measured) + aggregate (8 s plus queue); `journeys` about 8 + 55 + 45 + 5 = 113 s |
+| **Chosen: `journeys` + `flows` matrix by browser** | **about 2.6 to 3.3 min** | critical path = `scope` (10 s plus queue) + slowest leg (firefox about 8 + 40 + 68 + 26 = 142 s; webkit about 136 s; chromium about 90 s; install of one engine assumed 30 to 40 s, not measured) + aggregate (8 s plus queue); chromium leg with the privacy tests about 100 s; `journeys` about 8 + 55 + 45 + 5 = 113 s |
 | All four scripts in parallel processes inside one job | not chosen | 4 vCPU shared by up to nine browser processes; the timeouts in these scripts are 30 s per action, and contention here is the likely cause of the flaky failures seen locally (load 30 and Playwright `click` timeouts in `tests/privacy/browser.test.mjs`); no way to measure it on a runner from here |
 
 Cost: runner minutes go from about 2.2 to about 9 (scope 0.2, journeys 1.9, flows 1.5 + 2.4 + 2.3, aggregate 0.2), free on a public
@@ -191,8 +192,8 @@ can read. A PR therefore cannot poison the browser cache that `main` restores.
 - `needs:` graph read and checked: `pages.yml` has `verify` (no needs) and `deploy` (`needs: verify`, off PRs, `main` only);
   `browser-qualification.yml` has `scope` (no needs), `journeys` and `flows` (`needs: scope`) and `browsers` (`needs: scope, journeys, flows`, `if: always()`). No dangling references.
 - Every `uses:` matches `actions/<name>@<40 hex> # vX.Y.Z`.
-- `tests/security/w5-ci-workflow-policy.test.mjs` (96 tests, all pass) holds 18 named rules and proves each with at least one
-  mutant (a mutated copy of the real workflow text must make that rule report; `W5_CI_VERBOSE=1` prints the reason per mutant; 75 mutants, among them the browser-job ones listed after this enumeration: unpinned or third-party action,
+- `tests/security/w5-ci-workflow-policy.test.mjs` (104 tests, all pass) holds 19 named rules and proves each with at least one
+  mutant (a mutated copy of the real workflow text must make that rule report; `W5_CI_VERBOSE=1` prints the reason per mutant; 82 mutants, among them the browser-job ones listed after this enumeration: unpinned or third-party action,
   `persist-credentials: true`, full-depth checkout, `pull_request_target`/`workflow_run`, top-level permission other than
   exactly `contents: read`, a `write` scope in any job but `deploy` (including `deploy` gaining an extra scope), `${{ }}` in
   `run:`, missing timeout, floating runner, `npm ci` with scripts, unconditional or main-cancelling `cancel-in-progress`,
@@ -201,7 +202,7 @@ can read. A PR therefore cannot poison the browser cache that `main` restores.
   `branches: [main]`, workflow-level `paths-ignore`, a foreign skip condition on a browser step, `GH_TOKEN`/`github.token`/
   `secrets.` outside the scope step or anywhere in `pages.yml`, and a weakened scope classifier: no `changed_files`, no 3000
   cap, no count comparison, a pipe into `grep -q`, or a regex that also skips TypeScript or any `docs/` file). A coverage test fails if a rule has no mutant.
-- Browser job mutants (round 3): aggregate renamed, a leg reusing the required name, aggregate without `always()` or not waiting for `flows`, `flows` or `journeys` not gated by `scope`, a dropped matrix browser, `fail-fast: true`, an extra job, the aggregate treating `skipped`, `cancelled`, a failed scope job or an unknown scope output as a pass, a script step without its timeout or without the `!cancelled()` guard, a script not limited to the matrix browser, a dropped or changed PASSED-line check, `pipefail` dropped, and the token leaking into the aggregate job or the scope job checking out code.
+- Browser job mutants (round 3): aggregate renamed, a leg reusing the required name, aggregate without `always()` or not waiting for `flows`, `flows` or `journeys` not gated by `scope`, a dropped matrix browser, `fail-fast: true`, an extra job, the aggregate treating `skipped`, `cancelled`, a failed scope job or an unknown scope output as a pass, a script step without its timeout or without the `!cancelled()` guard, a script not limited to the matrix browser, a dropped or changed PASSED-line check, `pipefail` dropped, and the token leaking into the aggregate job or the scope job checking out code; and for the privacy browser step: removed, run on every leg, allowed after a failed install, missing `GHOSTIP_REQUIRE_BROWSER_TESTS`, no timeout, an unpinned `npm install playwright`, or the node `playwright` no longer taken from the wheel.
 - The scope step's real shell script is extracted from the workflow and executed against a `gh` shim for 15 scenarios
   (Markdown-only, code file, rename from code, truncated list, extra files, exactly 3000 and 4500 files, 0 files,
   non-numeric count, either endpoint failing, escaped control characters in a name, push, dispatch).
@@ -223,9 +224,10 @@ can read. A PR therefore cannot poison the browser cache that `main` restores.
 8. `GET /repos/djshellshoxxx/GhosTip/branches/main/protection` returned 404 "Branch not protected" from this session, so
    no check is currently required. Branch protection was not touched. If the lead adds it, require the exact job names
    `verify` and `Chromium, Firefox and WebKit (local fixtures)`; both always report, so neither can deadlock.
-9. Record the new `verify` duration with 1638 tests (the merged tree takes 86 to 142 s locally at host load 27 to 60; CI is expected well under that) and update section 1.
+9. Record the new `verify` duration with 1716 tests (the merged tree takes 72 to 142 s locally at host load 27 to 60; CI is expected well under that) and update section 1.
 10. Record the real wall time of the browser workflow (target under 4 min) and each `flows` leg, and replace the estimates in section 2.4. If the slowest
     leg is above about 3 min, split `flows` into one job per script.
 11. Confirm that each `flows` leg log ends with `UI FLOWS PASSED (browsers run: <engine>)` and `A11Y AUDIT PASSED (browsers run: <engine>)`, and that
     a leg whose engine was removed from `playwright install` fails instead of skipping.
-12. Open a PR that breaks one `flows` leg on purpose (for example a failing assertion in `run_ui_flows.py` for WebKit): the aggregate must fail, the other two legs must still finish.
+12. Confirm the chromium leg log shows `# tests 23`, `# pass 23`, `# skipped 0` for "Verify privacy browser tests" (a `# SKIP` or `are required ... but unavailable` means the wheel's node package or the browser was not found).
+13. Open a PR that breaks one `flows` leg on purpose (for example a failing assertion in `run_ui_flows.py` for WebKit): the aggregate must fail, the other two legs must still finish.
