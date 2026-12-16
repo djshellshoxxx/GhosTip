@@ -40,8 +40,13 @@ export interface GeneratedEmbeds {
   destinationTag?: number;
   walletUri?: string;
   qrSvg: string;
-  /** true when the QR encodes only the receiving address (no wallet URI exists or it is unsafe to scan, e.g. XRP, TRON, Solana devnet). */
+  /**
+   * true when the QR (if one is shown at all) is NOT a payment request: no wallet URI exists or it is unsafe to scan
+   * (XRP, TRON, Solana devnet). It is therefore true for both `qrPlan.kind === 'address-only'` and `'none'`.
+   */
   qrAddressOnly: boolean;
+  /** The single decision every generated format follows (see `planQr`). `qrSvg` is '' when the kind is 'none'. */
+  qrPlan: QrPlan;
   warnings: string[];
   plainHtmlButton: string;
   styledHtmlCard: string;
@@ -260,6 +265,55 @@ export function selectQrPayload(req: { uri?: string; copyFallbackRequired: boole
   return { payload: req.recipient, addressOnly: true };
 }
 
+/** Shown wherever a network has no wallet URI that is safe to hand to a wallet. `qrShown` says whether an address-only QR follows. */
+export const NO_URI_NOTE = (networkName: string, qrShown: boolean): string =>
+  qrShown
+    ? `${networkName} has no wallet link (URI) that is safe to use, so there is no tap-to-pay button and the QR code cannot carry an amount. ` +
+      `The QR code holds only the address. Copy the address (or scan it), switch your wallet to ${networkName}, and type the amount yourself.`
+    : `${networkName} has no wallet link (URI) that is safe to use, so there is nothing to tap or scan. ` +
+      `Copy the address, switch your wallet to ${networkName}, and type the amount yourself.`;
+
+/**
+ * What a QR area may show. A QR must never silently drop something the sender needs. This ONE pure rule is used by every
+ * generated format (card, WordPress, Hugo/Jekyll, standalone, poster) and is meant to be imported by the live UI
+ * (apps/web) so that the Studio, the widget and the embeds cannot disagree:
+ *  - wallet URI available: QR of the URI (address, amount and tag inside);
+ *  - no URI on a test network: no QR (a bare address would be read as a mainnet payee);
+ *  - no URI and a destination tag or memo: no QR (an address-only QR would lose it; money sent to an exchange without
+ *    its tag can be lost);
+ *  - no URI otherwise: address-only QR, captioned with QR_ADDRESS_ONLY_CAPTION.
+ */
+export type QrPlan = { kind: 'payload' } | { kind: 'address-only' } | { kind: 'none'; reason: string };
+
+export function planQr(
+  hasWalletUri: boolean,
+  testnet: boolean,
+  tag: string | number | undefined,
+  networkName: string,
+  memo?: string
+): QrPlan {
+  if (hasWalletUri) return { kind: 'payload' };
+  if (testnet) return { kind: 'none', reason: `No QR code for ${networkName}. ${NO_URI_NOTE(networkName, false)}` };
+  if (tag !== undefined && String(tag).trim() !== '') {
+    return {
+      kind: 'none',
+      reason:
+        `No QR code is shown for this payment. ${networkName} has no wallet link, and a QR code of the address alone would leave out the destination tag (${tag}). ` +
+        `Money sent to an exchange without its tag can be lost. Copy the address and the destination tag from this page, then type both into your wallet.`,
+    };
+  }
+  const memoText = typeof memo === 'string' ? memo.trim() : '';
+  if (memoText !== '') {
+    return {
+      kind: 'none',
+      reason:
+        `No QR code is shown for this payment. ${networkName} has no wallet link, and a QR code of the address alone would leave out the memo (${Array.from(memoText).slice(0, 64).join('')}). ` +
+        `A payment without its memo can be lost or credited to the wrong account. Copy the address and the memo from this page, then type both into your wallet.`,
+    };
+  }
+  return { kind: 'address-only' };
+}
+
 export function generateQrSvg(payload: string, ariaLabel = 'Cryptocurrency payment QR code'): string {
   const rawSvg = renderSVG(payload, { border: QR_QUIET_ZONE_MODULES, ecc: 'M', pixelSize: 6 });
   // Strip any unexpected tags defensively and attach accessible role + aria-label
@@ -343,13 +397,26 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
   const border = isHighContrast ? '#ffffff' : isLight ? '#b4cbcc' : '#2c464a';
 
   const qrChoice = selectQrPayload({ uri: paymentReq.uri, copyFallbackRequired: paymentReq.copyFallbackRequired, recipient: normalizedAddress });
-  const qrSvg = generateQrSvg(
-    qrChoice.payload,
-    qrChoice.addressOnly
-      ? `Address-only QR code (not a payment request) for ${asset.id} on ${net.name}, ${creatorName}`
-      : `QR code to send ${asset.id} on ${net.name} to ${creatorName}`
+  const memoText = typeof input.target.memo === 'string' ? input.target.memo.trim() : '';
+  const qrPlan = planQr(
+    !qrChoice.addressOnly,
+    net.testnet === true,
+    destinationTag,
+    net.name,
+    memoText || undefined
   );
-  const qrCaption = qrChoice.addressOnly ? escapeHtmlText(QR_ADDRESS_ONLY_CAPTION) : '';
+  // qrPlan decides WHETHER a QR exists; selectQrPayload only decides WHAT it encodes when one does.
+  const qrSvg =
+    qrPlan.kind === 'none'
+      ? ''
+      : generateQrSvg(
+          qrChoice.payload,
+          qrChoice.addressOnly
+            ? `Address-only QR code (not a payment request) for ${asset.id} on ${net.name}, ${creatorName}`
+            : `QR code to send ${asset.id} on ${net.name} to ${creatorName}`
+        );
+  const qrCaption = qrPlan.kind === 'address-only' ? escapeHtmlText(QR_ADDRESS_ONLY_CAPTION) : '';
+  const qrNotice = qrPlan.kind === 'none' ? escapeHtmlText(qrPlan.reason) : '';
 
   const queryParts = [
     `asset=${encodeRfc3986(asset.id)}`,
@@ -390,8 +457,9 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
     ? `<p style="margin:6px 0;font-size:12px;color:${tagColor}"><strong>Required Destination Tag:</strong> <code>${escapeHtml(String(destinationTag))}</code></p>`
     : '';
   const qrBlock = input.includeQr !== false
-    ? `<div style="margin:12px 0">${qrSvg}</div>` +
-      (qrCaption ? `<p style="margin:0 0 8px;font-size:12px;color:${muted}">${qrCaption}</p>` : '')
+    ? (qrSvg ? `<div style="margin:12px 0">${qrSvg}</div>` : '') +
+      (qrCaption ? `<p style="margin:0 0 8px;font-size:12px;color:${muted}">${qrCaption}</p>` : '') +
+      (qrNotice ? `<p style="margin:12px 0 8px;font-size:12px;color:${muted}">${qrNotice}</p>` : '')
     : '';
   const walletLinkBlock = paymentReq.uri && !paymentReq.copyFallbackRequired
     ? `<p style="margin:12px 0 8px"><a href="${escapeHtml(paymentReq.uri)}" ${LINK_PRIVACY_ATTRS} style="display:inline-block;padding:9px 14px;border-radius:8px;background:${accentColor};color:${buttonInk};font-weight:700;text-decoration:none">Open in ${safeAsset} Wallet</a></p>`
@@ -634,14 +702,15 @@ h1{font-size:22px;margin:0 0 6px}
   <p class="muted"><strong>Asset:</strong> ${safeAsset} &middot; <strong>Network:</strong> ${safeNetName}</p>
   ${safeContract ? `<p class="muted"><strong>Verified ${escapeHtml(pair.namespace.toUpperCase())} Contract:</strong> <code>${safeContract}</code></p>` : ''}
   ${destinationTag !== undefined ? `<p class="warn"><strong>Required Destination Tag:</strong> <code>${escapeHtml(String(destinationTag))}</code></p>` : ''}
-  <div style="margin:14px 0">${qrSvg}</div>
+  ${qrSvg ? `<div style="margin:14px 0">${qrSvg}</div>` : ''}
   ${qrCaption ? `<p class="muted">${qrCaption}</p>` : ''}
+  ${qrNotice ? `<p class="warn">${qrNotice}</p>` : ''}
   <p class="muted">Public receiving address:</p>
   <div id="addr" class="box">${safeAddr}</div>
   <button id="copy-btn" class="btn" type="button">Copy public address</button>
   ${paymentReq.uri && !paymentReq.copyFallbackRequired ? `<a class="btn sec" href="${escapeHtml(paymentReq.uri)}" ${LINK_PRIVACY_ATTRS}>Open in ${safeAsset} Wallet</a>` : ''}
   <p id="copy-status" role="status" class="muted" aria-live="polite"></p>
-  <noscript><p class="warn">JavaScript is disabled (e.g., Tor Browser Safest mode). Select and copy the address above or scan the QR code; all payment details remain usable without JavaScript.</p></noscript>
+  <noscript><p class="warn">JavaScript is disabled (e.g., Tor Browser Safest mode). ${qrSvg ? 'Select and copy the address above or scan the QR code' : 'Select and copy the address (and the destination tag or memo, if shown) above'}; all payment details remain usable without JavaScript.</p></noscript>
   ${extraTargetsHtml}
   <div class="warn"><strong>Security check:</strong> Zero remote scripts, zero trackers, zero network calls. Always verify the exact network, contract, and every address character in your own wallet before signing.</div>
 </main>
@@ -674,8 +743,9 @@ code{display:block;padding:12px;background:#f3f5f5;border:1px solid #bbb;border-
   <p><strong>${safeAsset}</strong> on <strong>${safeNetName}</strong></p>
   ${safeContract ? `<p style="font-size:12px">Contract: <code>${safeContract}</code></p>` : ''}
   ${destinationTag !== undefined ? `<p style="font-size:13px"><strong>Required Destination Tag:</strong> ${escapeHtml(String(destinationTag))}</p>` : ''}
-  <div class="qr">${qrSvg}</div>
+  ${qrSvg ? `<div class="qr">${qrSvg}</div>` : ''}
   ${qrCaption ? `<p style="font-size:12px;color:#333">${qrCaption}</p>` : ''}
+  ${qrNotice ? `<p style="font-size:13px;color:#222">${qrNotice}</p>` : ''}
   <code>${safeAddr}</code>
   <p style="font-size:11px;color:#444;margin-top:14px">Verify the network and address characters in your wallet before sending. Generated offline with GhosTip.</p>
 </div>
@@ -691,7 +761,8 @@ code{display:block;padding:12px;background:#f3f5f5;border:1px solid #bbb;border-
     destinationTag,
     walletUri: paymentReq.uri,
     qrSvg,
-    qrAddressOnly: qrChoice.addressOnly,
+    qrAddressOnly: qrPlan.kind !== 'payload',
+    qrPlan,
     warnings: paymentReq.warnings,
     plainHtmlButton,
     styledHtmlCard,

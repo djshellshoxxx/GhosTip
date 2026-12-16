@@ -477,7 +477,9 @@ test('embeds enforce RFC 3986 Markdown URL safety, WCAG contrast ink, light-them
     /<details style="margin-top:12px"><summary>Additional Supported Cryptocurrencies \(1\)<\/summary>/
   );
   assert.match(multiTagEmbeds.standaloneHtmlFile, /<code>200<\/code>/);
-  assert.equal((multiTagEmbeds.standaloneHtmlFile.match(/<svg\b/g) ?? []).length, 1);
+  // XRP has no wallet URI and a destination tag is set: an address-only QR would drop the tag, so NO QR is embedded (planQr).
+  assert.equal((multiTagEmbeds.standaloneHtmlFile.match(/<svg\b/g) ?? []).length, 0);
+  assert.match(multiTagEmbeds.standaloneHtmlFile, /No QR code is shown for this payment/);
 
   // 7. Signed XRP X-Address profile without redundant explicit destinationTag succeeds cleanly and omits duplicate from <details>
   const xPayload = new Uint8Array(31);

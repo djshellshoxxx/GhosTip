@@ -47,7 +47,16 @@ Links to the Studio-hosted checkout look like `<hostedOrigin>/#asset=XRP&network
 
 ## QR codes
 
-The QR code is a vector SVG with a 4-module quiet zone (ISO/IEC 18004), generated offline. It encodes the wallet payment URI (`bitcoin:`, `ethereum:`, ...) whenever the network has one. For networks without a payment-URI scheme (Solana devnet/testnets, XRP, TRX, ...), and whenever the adapter requires a copy fallback, the QR holds **only the receiving address**, and the styled card, standalone and poster outputs print: "Address only: this QR holds just the receiving address (no amount, destination tag or payment request). Verify the network and every character in your wallet." (`selectQrPayload()` and `QR_ADDRESS_ONLY_CAPTION`, `packages/embed`). `tests/unit/w2-qr-decode.test.mjs` decodes the generated SVG with an independent decoder on light, dark and high-contrast card themes.
+The QR code is a vector SVG with a 4-module quiet zone (ISO/IEC 18004), generated offline. **One pure rule, `planQr()` in `packages/embed`, decides whether a QR exists, in every generated format** (styled card, WordPress, Hugo/Jekyll, standalone HTML, poster; the Markdown snippet, plain button, iframe and signed badge never contain a QR). The live Studio, checkout and widget (`apps/web`) follow the same rule, and `tests/unit/w2-qr-plan.test.mjs` runs both implementations against each other.
+
+| Situation | QR | What the page prints instead |
+|---|---|---|
+| A wallet URI exists (`bitcoin:`, `ethereum:`, `monero:`, Solana mainnet `solana:`) | QR of the URI (address, amount and tag inside) | nothing extra |
+| No URI, **test network** (Solana devnet, XRP testnet, TRON Shasta, ...) | **none**: a bare address would be read as a mainnet payee | "No QR code for <network>. ... Copy the address, switch your wallet to <network>, and type the amount yourself." |
+| No URI, a **destination tag or memo** is set (XRP, TRON, ...) | **none**: an address-only QR would silently drop the tag; money sent to an exchange without its tag can be lost | "No QR code is shown for this payment. ... would leave out the destination tag (12345) ... Copy the address and the destination tag from this page, then type both into your wallet." The tag stays printed and visible. |
+| No URI otherwise (XRP or TRON without tag) | QR of the bare **address only** | "Address only: this QR holds just the receiving address (no amount, destination tag or payment request). Verify the network and every character in your wallet." |
+
+`GeneratedEmbeds.qrPlan` carries the decision, `qrSvg` is `''` when it is `none`, and `qrAddressOnly` is true whenever the QR (if any) is not a payment request. `includeQr: false` still removes the card QR and its explanation, because the creator asked for no QR. The standalone page's no-JavaScript notice only tells people to scan a QR when one is present. `tests/unit/w2-qr-decode.test.mjs` decodes the generated SVG with an independent decoder on light, dark and high-contrast card themes, and a property test generates XRP classic and X-addresses with random destination tags and asserts that none of the eight outputs contains an `<svg`.
 
 ## Exact generated CSP strings
 
