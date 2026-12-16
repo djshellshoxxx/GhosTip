@@ -42,7 +42,10 @@
   ],
   "status": "experimental",
   "tests": [
-    "tests/unit/registry-core.test.mjs"
+    "tests/unit/registry-core.test.mjs",
+    "tests/contract/amount-conversion.test.mjs"
   ],
-  "vectors": []
+  "vectors": [
+    "fixtures/vectors/amount-conversion.json"
+  ]
 }

@@ -60,7 +60,10 @@
   "status": "experimental",
   "tests": [
     "tests/unit/adapters.test.mjs",
-    "tests/unit/qr-roundtrip.test.mjs"
+    "tests/unit/qr-roundtrip.test.mjs",
+    "tests/contract/payment-uri.test.mjs"
   ],
-  "vectors": []
+  "vectors": [
+    "fixtures/vectors/payment-uri.json"
+  ]
 }

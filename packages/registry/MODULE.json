@@ -76,7 +76,12 @@
   "determinism": [],
   "status": "experimental",
   "tests": [
-    "tests/unit/registry-core.test.mjs"
+    "tests/unit/registry-core.test.mjs",
+    "tests/contract/address-validation.test.mjs",
+    "tests/contract/vectors-integrity.test.mjs"
   ],
-  "vectors": []
+  "vectors": [
+    "fixtures/vectors/address-validation.json",
+    "fixtures/vectors/eip55-checksum.json"
+  ]
 }
