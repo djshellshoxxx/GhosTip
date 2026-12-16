@@ -542,3 +542,128 @@ test('importing the module has no side effects (no CLI run, no output)', () => {
   assert.equal(r.stdout.trim(), 'imported');
   assert.equal(r.stderr, '');
 });
+
+// --- mutation survivors: scenarios that pin down double reporting and suppression ---------------------------------------------
+
+test('a non-literal import() that expands to real files (esbuild glob) is exactly one DYNAMIC_IMPORT, not also IMPORT_HIDDEN', async () => {
+  const res = await run(core("void import('./h/' + A + '.ts');\n", {}, { 'packages/core/h/a.ts': 'export const a = 1;\n' }));
+  assert.deepEqual(codes(res), ['DYNAMIC_IMPORT'], JSON.stringify(res.errors));
+});
+
+test('a hidden require() of a specifier that is also imported normally is still REQUIRE_CALL', async () => {
+  const res = await run(
+    coreWith(
+      `import { h } from './helper.ts';\ndeclare const require: (n: string) => unknown;\n${EVADE}void require('./helper.ts'); export const g = h;\n`,
+      { exportsExtra: ['g'] },
+      { 'packages/core/helper.ts': 'export const h = 1;\n' },
+    ),
+  );
+  assert.ok(codes(res).includes('REQUIRE_CALL'), JSON.stringify(res.errors));
+});
+
+test('a hidden non-literal import() is suspect even when the lexer reported another non-literal call on a different line, or an ordinary import on the same line', async () => {
+  const other = await run(coreWith(`void import(String(A));\n${EVADE}void import(String(A) + '/x'); export const g = A;\n`, { exportsExtra: ['g'] }));
+  assert.ok(codes(other).includes('IMPORT_SUSPECT'), JSON.stringify(other.errors));
+  assert.equal(codes(other).filter((c) => c === 'DYNAMIC_IMPORT').length, 1);
+
+  const sameLine = await run(coreWith(`import { h } from './helper.ts';\n${EVADE}void import(String(h) + '/x'); export const g = A;\n`, { exportsExtra: ['g'] }, { 'packages/core/helper.ts': 'export const h = 1;\n' }));
+  assert.ok(codes(sameLine).includes('IMPORT_SUSPECT'), JSON.stringify(sameLine.errors));
+});
+
+test('OUTSIDE_IMPORT names where the import resolves; an unresolved file in a sibling package adds no graph edge', async () => {
+  const outside = await run(core("import '../../tools/x.ts';\n", {}, { 'tools/x.ts': 'export {};\n' }));
+  assert.match(outside.errors[0].message, /resolves to tools\/x\.ts/);
+
+  const stray = await run(
+    build({
+      'packages/ext/index.ts': "import '../registry/nothere.ts';\nexport const Z = 1;\n",
+      'packages/ext/MODULE.json': manifest('ext', { exports: ['Z'] }),
+    }),
+  );
+  assert.deepEqual(codes(stray), ['UNRESOLVED_IMPORT'], JSON.stringify(stray.errors));
+  assert.deepEqual(stray.graph.modules.ext.dependsOn, []);
+});
+
+test('the same banned global used twice on one line is reported once; on two lines, twice (with the right lines)', async () => {
+  const one = await run(core('void window; void window;\n'));
+  assert.equal(one.errors.filter((e) => e.code === 'DOM_GLOBAL').length, 1);
+  const two = await run(core('void window;\nvoid window;\n'));
+  assert.deepEqual(two.errors.filter((e) => e.code === 'DOM_GLOBAL').map((e) => e.line), [3, 4]);
+});
+
+test('banned globals report the original line, also inside multi-line expressions', async () => {
+  const body = ['export const o = [', '  1,', '  2,', '  document,', '  4,', '];', 'export const p = f(', '  A,', '  window,', ');', 'declare function f(...a: unknown[]): unknown;'].join('\n');
+  const res = await run(coreWith(body, { exportsExtra: ['o', 'p'] }));
+  const lines = res.errors.filter((e) => e.code === 'DOM_GLOBAL').map((e) => `${e.message.match(/browser global "(\w+)"/)?.[1]}:${e.line}`);
+  assert.deepEqual(lines, ['document:5', 'window:10']);
+});
+
+test('MODULE.json missing or unparsable is exactly one finding (the manifest checks stop for that module)', async () => {
+  const missing = await run(build({ 'packages/ext/MODULE.json': null }));
+  assert.deepEqual(codes(missing), ['MANIFEST_MISSING'], JSON.stringify(missing.errors));
+  assert.equal(missing.errors[0].module, 'ext');
+  const broken = await run(build({ 'packages/ext/MODULE.json': '{ not json' }));
+  assert.deepEqual(codes(broken), ['MANIFEST_INVALID'], JSON.stringify(broken.errors));
+  assert.match(broken.errors[0].message, /not valid JSON/);
+});
+
+test('a stale externalDeps entry is exactly one finding; a non-exact pin names the pin package.json really has', async () => {
+  const stale = await run(build({ 'packages/core/MODULE.json': manifest('core', { exports: ['f'], dependsOn: ['registry'], errors: ['f throws'], externalDeps: [{ name: 'dep-a', version: '1.2.3', license: 'MIT' }] }) }));
+  assert.deepEqual(codes(stale), ['EXTERNAL_MISMATCH'], JSON.stringify(stale.errors));
+
+  const range = await run(
+    build({
+      'package.json': JSON.stringify({ name: 'syn', dependencies: { 'dep-a': '4.5.6' } }),
+      'package-lock.json': lock({ 'node_modules/dep-a': { version: '4.5.6', license: 'MIT' } }),
+      'packages/ext/MODULE.json': extManifest({ externalDeps: [{ name: 'dep-a', version: '~4.5.6', license: 'MIT' }] }),
+    }),
+  );
+  const pin = range.errors.find((e) => /not an exact pin/.test(e.message));
+  assert.ok(pin, JSON.stringify(range.errors));
+  assert.match(pin.fix, /e\.g\. "4\.5\.6"/);
+});
+
+test('the same transitive copyleft package reached from two declared dependencies is reported once per module', async () => {
+  const res = await run(
+    build({
+      'package.json': JSON.stringify({ name: 'syn', dependencies: { 'dep-a': '1.2.3', 'dep-e': '2.0.0' } }),
+      'package-lock.json': lock({
+        'node_modules/dep-a': { version: '1.2.3', license: 'MIT', dependencies: { 'dep-d': '1' } },
+        'node_modules/dep-e': { version: '2.0.0', license: 'MIT', dependencies: { 'dep-d': '1' } },
+        'node_modules/dep-d': { version: '1.0.0', license: 'AGPL-3.0-only' },
+      }),
+      'packages/ext/index.ts': "import { z } from 'dep-a';\nimport { y } from 'dep-e';\nexport const Z = [z, y];\n",
+      'packages/ext/MODULE.json': extManifest({ externalDeps: [{ name: 'dep-a', version: '1.2.3', license: 'MIT' }, { name: 'dep-e', version: '2.0.0', license: 'MIT' }] }),
+    }),
+  );
+  assert.deepEqual(codes(res), ['LICENSE_COPYLEFT'], JSON.stringify(res.errors));
+});
+
+test('DEEP_IMPORT names the dependency entry it bypassed and how to fix it', async () => {
+  const res = await run(
+    build({
+      'packages/registry/src/main.ts': 'export const A = 1;\nexport interface T { a: number }\n',
+      'packages/registry/src/inner.ts': 'export const B = 2;\n',
+      'packages/registry/index.ts': null,
+      'packages/registry/MODULE.json': manifest('registry', { entry: 'src/main.ts', exports: ['A'], typeExports: ['T'] }),
+      'packages/core/index.ts': "import { A } from '../registry/src/main.ts';\nimport { B } from '../registry/src/inner.ts';\nexport function f(): number {\n  if (!A) throw new Error('bad');\n  return A + B;\n}\n",
+    }),
+  );
+  const hit = res.warnings.find((w) => w.code === 'DEEP_IMPORT');
+  assert.ok(hit, JSON.stringify(res.warnings));
+  assert.match(hit.message, /packages\/registry\/src\/inner\.ts directly instead of its public entry \(src\/main\.ts\)/);
+  assert.match(hit.fix, /src\/main/);
+  assert.equal(res.warnings.filter((w) => w.code === 'DEEP_IMPORT').length, 1, 'the import through the entry is not deep');
+});
+
+test('ERRORS_GAP only looks at functions the manifest documents as exports', async () => {
+  const res = await run(core("export function hidden() {\n  throw new Error('x');\n}\n", { errors: ['f is a constant and never throws'] }));
+  assert.deepEqual(codes(res), ['EXPORT_UNDOCUMENTED']);
+  assert.deepEqual(warnCodes(res), [], 'an undocumented export is already an error; it is not also a gap');
+});
+
+test('a stale externalDeps entry with a bad version is only stale (no follow-up pin/lockfile findings)', async () => {
+  const res = await run(build({ 'packages/core/MODULE.json': manifest('core', { exports: ['f'], dependsOn: ['registry'], errors: ['f throws'], externalDeps: [{ name: 'dep-a', version: '^9.9.9', license: 'GPL-3.0-only' }] }) }));
+  assert.deepEqual(codes(res), ['EXTERNAL_MISMATCH'], JSON.stringify(res.errors));
+  assert.match(res.errors[0].message, /Stale externalDeps entry/);
+});

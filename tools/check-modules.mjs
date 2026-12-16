@@ -821,8 +821,10 @@ export async function checkModules({ root, portableModules = PORTABLE_MODULES, g
           if (!cur.line) cur.line = line;
         }
       };
+      const dynamicLines = new Set();
       for (const imp of imports) {
         if (imp.kind === 'dynamic-nonliteral' || imp.kind === 'require-nonliteral') {
+          dynamicLines.add(imp.line);
           err('DYNAMIC_IMPORT', name, file, imp.line, `${imp.kind === 'require-nonliteral' ? 'require()' : 'import()'} with a non-literal argument (variable, concatenation or template literal) cannot be analysed.`, 'Use a string-literal specifier; runtime-built specifiers can reach any file and are not allowed in packages.');
           continue;
         }
@@ -836,7 +838,8 @@ export async function checkModules({ root, portableModules = PORTABLE_MODULES, g
       const metaImports = analysis.ok ? (analysis.imports.get(fileRel) ?? []) : [];
       for (const mi of metaImports) {
         if (mi.spec.includes('*')) {
-          err('DYNAMIC_IMPORT', name, file, lineOfSpec(mi.spec.split('*')[0]), `esbuild expands "${mi.spec}" as a glob: an import() specifier is built at runtime.`, 'Use a string-literal specifier.');
+          const globLine = lineOfSpec(mi.spec.split('*')[0]);
+          if (!dynamicLines.has(globLine)) err('DYNAMIC_IMPORT', name, file, globLine, `esbuild expands "${mi.spec}" as a glob: an import() specifier is built at runtime.`, 'Use a string-literal specifier.');
           continue;
         }
         if (mi.kind === 'require-call' || mi.kind === 'require-resolve') {
