@@ -911,6 +911,14 @@ export function validateAddressForPair(
     }
   }
 
+  if (net.family !== 'xrpl' && target?.requireDestinationTag === true) {
+    return {
+      valid: false,
+      error: `requireDestinationTag is only valid for XRP Ledger recipients; ${net.name} does not use destination tags.`,
+      warnings,
+    };
+  }
+
   let result: ValidationResult;
   switch (net.family) {
     case 'utxo':
