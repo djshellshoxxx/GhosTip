@@ -3,10 +3,12 @@ import { createPaymentRequest, toSafeUriLabel, validateDestination } from '../..
 import { generateQrSvg, selectQrPayload } from '../../packages/embed/index.ts';
 import { ASSET_DUST_MIN_ATOMIC, getAsset, getNetwork, getSupportedPair } from '../../packages/registry/index.ts';
 import { explainAmountProblem, parseAmountAtomic } from './amounts.ts';
+import { cleanDisplayText } from './guards.ts';
 import {
   applyNetworkBadge,
   copyWithFeedback,
   keyFingerprint,
+  planQr,
   registerClipboard,
   signatureAdvice,
   mountSafeSvg,
@@ -14,6 +16,7 @@ import {
   renderReviewList,
   setQrCaption,
   setStatus,
+  showNoQr,
   watchStatusRegions,
   type ReviewRow,
 } from './ui-helpers.ts';
@@ -64,6 +67,7 @@ function initWidget(): void {
   const qrEl = $('w-qr');
   const addrEl = $('w-address');
   const copyBtn = $('w-copy-btn') as HTMLButtonElement;
+  const copyTagBtn = $('w-copy-tag-btn') as HTMLButtonElement;
   const walletLink = $('w-wallet-link') as HTMLAnchorElement;
   const statusEl = $('w-status');
   const warningsEl = $('w-warnings');
@@ -103,8 +107,10 @@ function initWidget(): void {
     return;
   }
 
-  nameEl.textContent = profile.name;
-  bioEl.textContent = profile.bio;
+  // Names and bios come from the link: clean them once so a BiDi override or invisible character cannot reorder the page.
+  const shownName = cleanDisplayText(profile.name, 80) || 'Creator';
+  nameEl.textContent = shownName;
+  bioEl.textContent = cleanDisplayText(profile.bio, 280);
   if (signedVerified) {
     const fp = keyFingerprint(signerKeyHex);
     sigEl.textContent = `ED25519 SIGNATURE VERIFIED · KEY ${fp}`;
@@ -166,7 +172,7 @@ function initWidget(): void {
         networkId: target.networkId,
         target: { address: currentAddress, destinationTag: target.destinationTag, memo: target.memo },
         amountAtomic: atomic,
-        label: toSafeUriLabel(profile.name),
+        label: toSafeUriLabel(shownName),
       });
 
       amountInput.removeAttribute('aria-invalid');
@@ -175,16 +181,12 @@ function initWidget(): void {
       // A wallet URI is only encoded when the adapter says it is safe to hand to a wallet; otherwise address-only.
       const qrChoice = selectQrPayload({ uri: req.uri, copyFallbackRequired: req.copyFallbackRequired, recipient: currentAddress });
       const qrPayload = qrChoice.payload;
-      if (!req.uri && net.testnet) {
-        // No wallet URI on a test network: a bare-address QR would be read as a mainnet payee, so show text instead.
-        qrEl.replaceChildren();
-        const note = document.createElement('span');
-        note.className = 'muted small-text';
-        note.textContent = `No QR code for ${net.name}. It has no wallet link that is safe to use: copy the address below, switch your wallet to ${net.name}, and type the amount yourself.`;
-        qrEl.appendChild(note);
-        $('w-qr-caption').replaceChildren();
+      const qrPlan = planQr(!qrChoice.addressOnly, net.testnet === true, req.destinationTag, net.name);
+      if (qrPlan.kind === 'none') {
+        // No wallet URI on a test network, or an address-only QR that would lose the destination tag: text and Copy only.
+        showNoQr(qrEl, $('w-qr-caption'), qrPlan.reason);
       } else {
-        mountSafeSvg(qrEl, generateQrSvg(qrPayload, `${target.assetId} QR for ${profile.name} on ${net.name}`));
+        mountSafeSvg(qrEl, generateQrSvg(qrPayload, `${target.assetId} QR for ${shownName} on ${net.name}`));
         qrEl.querySelector('svg')?.setAttribute('aria-describedby', 'w-qr-caption');
         setQrCaption($('w-qr-caption'), qrPayload, {
           addressOnly: qrChoice.addressOnly,
@@ -226,11 +228,12 @@ function initWidget(): void {
       reviewEl.classList.add('hidden');
       warningsEl.replaceChildren();
       warningsEl.classList.add('hidden');
-      if (net.testnet) {
+      if (net.testnet || target.destinationTag !== undefined || target.memo !== undefined) {
+        // Until the amount is valid there is no request to scan; an address-only QR would also lose a tag or memo.
         qrEl.replaceChildren();
         $('w-qr-caption').replaceChildren();
       } else {
-        mountSafeSvg(qrEl, generateQrSvg(currentAddress, `${target.assetId} QR for ${profile.name} on ${net.name}`));
+        mountSafeSvg(qrEl, generateQrSvg(currentAddress, `${target.assetId} QR for ${shownName} on ${net.name}`));
         qrEl.querySelector('svg')?.setAttribute('aria-describedby', 'w-qr-caption');
         setQrCaption($('w-qr-caption'), currentAddress, { addressOnly: true, destinationTag: target.destinationTag });
       }
@@ -264,8 +267,10 @@ function initWidget(): void {
     if (validation.embeddedDestinationTag !== undefined) {
       tagEl.textContent = `Required Destination Tag: ${validation.embeddedDestinationTag}`;
       tagEl.classList.remove('hidden');
+      copyTagBtn.classList.remove('hidden');
     } else {
       tagEl.classList.add('hidden');
+      copyTagBtn.classList.add('hidden');
     }
 
     const defaultDec = asset?.isStablecoin
@@ -320,6 +325,11 @@ function initWidget(): void {
   amountInput.addEventListener('input', () => {
     amountInput.dataset.userEdited = '1';
     renderAmountView();
+  });
+  copyTagBtn.addEventListener('click', async () => {
+    const tag = tagEl.textContent?.replace(/^.*?:\s*/, '') ?? '';
+    if (!tag) return;
+    await copyWithFeedback(tag, tagEl, statusEl, 'Destination tag copied. Enter it in the tag field of your wallet or exchange, exactly as shown.', 'destination tag');
   });
   copyBtn.addEventListener('click', async () => {
     if (!currentAddress) return;

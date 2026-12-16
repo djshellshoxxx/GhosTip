@@ -9,6 +9,9 @@
  * Nothing here touches the network and nothing uses innerHTML.
  */
 
+import { QR_ADDRESS_ONLY_CAPTION } from '../../packages/embed/index.ts';
+import { assertSafeSvgMarkup } from './guards.ts';
+
 export type StatusKind = 'ok' | 'err' | 'info' | 'muted';
 
 const STATUS_CLASS: Readonly<Record<StatusKind, string>> = Object.freeze({
@@ -33,7 +36,7 @@ let svgPolicy: { createHTML(input: string): unknown } | null | undefined;
  * The single DOM-parser sink in the app. Under a CSP with `require-trusted-types-for 'script'` the browser
  * only accepts TrustedHTML here, so markup goes through one named policy (`ghostip-svg`, usable with
  * `trusted-types ghostip-svg`). Browsers without Trusted Types (Firefox < 148, Tor Browser ESR) skip it.
- * The policy refuses anything that is not a plain <svg> document without script, foreignObject or handlers.
+ * The policy refuses anything that is not a plain <svg> document built from allow-listed elements.
  */
 function toParserInput(markup: string): string {
   if (svgPolicy === undefined) {
@@ -43,9 +46,8 @@ function toParserInput(markup: string): string {
       try {
         svgPolicy = tt.createPolicy('ghostip-svg', {
           createHTML: (input: string) => {
-            if (!/^\s*<svg[\s>]/i.test(input) || /<script|<foreignObject|javascript:|\son[a-z]+\s*=/i.test(input)) {
-              throw new TypeError('Refused to parse non-SVG or active markup.');
-            }
+            // Structure (elements and attribute names), never label text: see assertSafeSvgMarkup.
+            assertSafeSvgMarkup(input);
             return input;
           },
         });
@@ -62,6 +64,7 @@ export function mountSafeSvg(container: HTMLElement, svgMarkup: string): void {
   const cleanMarkup = svgMarkup.replace(/\sstyle="[^"]*"/gi, '');
   let doc: Document;
   try {
+    assertSafeSvgMarkup(cleanMarkup);
     doc = new DOMParser().parseFromString(toParserInput(cleanMarkup), 'image/svg+xml');
   } catch {
     return;
@@ -211,11 +214,14 @@ export async function copyWithFeedback(
   selectTarget: HTMLElement,
   statusEl: HTMLElement,
   okMsg: string,
-  subject = 'text'
+  subject = 'text',
+  /** Appended to the message whichever way the copy went (for example "This link contains the address ..."). */
+  extra = ''
 ): Promise<CopyResult> {
   const result = await copyText(text, selectTarget);
+  const tail = extra ? ` ${extra}` : '';
   if (result === 'copied') {
-    setStatus(statusEl, 'ok', okMsg);
+    setStatus(statusEl, 'ok', `${okMsg}${tail}`);
     return result;
   }
   const why = detectCapabilities().secureContext
@@ -225,7 +231,7 @@ export async function copyWithFeedback(
   setStatus(
     statusEl,
     'info',
-    `Clipboard blocked; ${subject} selected. ${why}${tried} If pasting gives nothing: ${copyShortcutHint()}.`
+    `Clipboard blocked; ${subject} selected. ${why}${tried} If pasting gives nothing: ${copyShortcutHint()}.${tail}`
   );
   return result;
 }
@@ -412,6 +418,45 @@ export function renderReviewList(dl: HTMLElement, rows: ReviewRow[], fine?: stri
   }
 }
 
+export const NO_URI_NOTE = (networkName: string, qrShown: boolean): string =>
+  qrShown
+    ? `${networkName} has no wallet link (URI) that is safe to use, so there is no tap-to-pay button and the QR code cannot carry an amount. ` +
+      `The QR code holds only the address. Copy the address (or scan it), switch your wallet to ${networkName}, and type the amount yourself.`
+    : `${networkName} has no wallet link (URI) that is safe to use, so there is nothing to tap or scan. ` +
+      `Copy the address, switch your wallet to ${networkName}, and type the amount yourself.`;
+
+/**
+ * What the QR area may show. A QR must never silently drop something the sender needs:
+ *  - wallet URI available: QR of the URI (address, amount and tag inside);
+ *  - no URI on a test network: no QR (a bare address would be read as a mainnet payee);
+ *  - no URI and a destination tag: no QR (an address-only QR would lose the tag, which can lose exchange deposits);
+ *  - no URI otherwise: address-only QR, captioned as such.
+ */
+export type QrPlan = { kind: 'payload' } | { kind: 'address-only' } | { kind: 'none'; reason: string };
+
+export function planQr(hasWalletUri: boolean, testnet: boolean, tag: string | number | undefined, networkName: string): QrPlan {
+  if (hasWalletUri) return { kind: 'payload' };
+  if (testnet) return { kind: 'none', reason: `No QR code for ${networkName}. ${NO_URI_NOTE(networkName, false)}` };
+  if (tag !== undefined && String(tag) !== '') {
+    return {
+      kind: 'none',
+      reason:
+        `No QR code is shown for this payment. ${networkName} has no wallet link, and a QR code of the address alone would leave out the destination tag (${tag}). ` +
+        `Money sent to an exchange without its tag can be lost. Copy the address and the destination tag with the buttons, then type both into your wallet.`,
+    };
+  }
+  return { kind: 'address-only' };
+}
+
+export function showNoQr(box: HTMLElement, caption: HTMLElement, reason: string): void {
+  box.replaceChildren();
+  const note = document.createElement('span');
+  note.className = 'muted small-text';
+  note.textContent = reason;
+  box.appendChild(note);
+  caption.replaceChildren();
+}
+
 /** Text alternative for a QR code: the exact payload, plus what the QR does NOT carry. */
 export function setQrCaption(
   caption: HTMLElement,
@@ -423,8 +468,7 @@ export function setQrCaption(
   if (opts.addressOnly) {
     const hasTag = opts.destinationTag !== undefined;
     intro.textContent =
-      `Text version of this QR code (address only. It does not include the amount${hasTag ? ` or the destination tag ${opts.destinationTag}` : ''}, ` +
-      `so enter ${hasTag ? 'both' : 'the amount'} in your wallet yourself): `;
+      `${QR_ADDRESS_ONLY_CAPTION}${hasTag ? ` The destination tag ${opts.destinationTag} is NOT inside it; enter it yourself.` : ''} Text version: `;
   } else {
     intro.textContent = 'Text version of this QR code (the payment link your wallet will read): ';
   }
