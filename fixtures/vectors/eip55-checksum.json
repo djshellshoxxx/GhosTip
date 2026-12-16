@@ -1,0 +1,24 @@
+{
+  "$schema": "ghostip.vectors/eip55-checksum/1",
+  "description": "EIP-55 mixed-case checksum encoding. input is any-case hex (with or without 0x); expect is the checksummed 0x-prefixed form.",
+  "function": "toEip55Checksum(addressHex) in packages/registry/address-check.ts",
+  "pinnedSources": {
+    "https://github.com/ethereum/ercs/blob/5653da1b018f9e1a54eb18cb425ab7de2f34cff4/ERCS/erc-55.md": {
+      "sha256": "54a9b25ffcd12966c60d6abd6584734d2793734f266fbe41118e6ee52b05dc9e",
+      "licenseNote": "CC0-1.0 (ethereum/ERCs LICENSE.md)",
+      "retrieved": "2026-12-16"
+    }
+  },
+  "vectors": [
+    {"id":"eip55.erc55.001","input":"0x52908400098527886e0f7030069857d2e4169ee7","expect":"0x52908400098527886E0F7030069857D2E4169EE7","kind":"derived","source":{"url":"https://github.com/ethereum/ercs/blob/5653da1b018f9e1a54eb18cb425ab7de2f34cff4/ERCS/erc-55.md","license":"CC0-1.0","locator":"ERC-55 Test Cases (all caps)","derivation":"Checksummed form computed by an independent keccak-256 implementation following the ERC-55 rule; the ERC lists this address without checksum."}},
+    {"id":"eip55.erc55.002","input":"0x8617e340b3d01fa5f11f306f4090fd50e238070d","expect":"0x8617E340B3D01FA5F11F306F4090FD50E238070D","kind":"derived","source":{"url":"https://github.com/ethereum/ercs/blob/5653da1b018f9e1a54eb18cb425ab7de2f34cff4/ERCS/erc-55.md","license":"CC0-1.0","locator":"ERC-55 Test Cases (all caps)","derivation":"Checksummed form computed by an independent keccak-256 implementation following the ERC-55 rule; the ERC lists this address without checksum."}},
+    {"id":"eip55.erc55.003","input":"0xde709f2102306220921060314715629080e2fb77","expect":"0xde709f2102306220921060314715629080e2fb77","kind":"derived","source":{"url":"https://github.com/ethereum/ercs/blob/5653da1b018f9e1a54eb18cb425ab7de2f34cff4/ERCS/erc-55.md","license":"CC0-1.0","locator":"ERC-55 Test Cases (all lower)","derivation":"Checksummed form computed by an independent keccak-256 implementation following the ERC-55 rule; the ERC lists this address without checksum."}},
+    {"id":"eip55.erc55.004","input":"0x27b1fdb04752bbc536007a920d24acb045561c26","expect":"0x27b1fdb04752bbc536007a920d24acb045561c26","kind":"derived","source":{"url":"https://github.com/ethereum/ercs/blob/5653da1b018f9e1a54eb18cb425ab7de2f34cff4/ERCS/erc-55.md","license":"CC0-1.0","locator":"ERC-55 Test Cases (all lower)","derivation":"Checksummed form computed by an independent keccak-256 implementation following the ERC-55 rule; the ERC lists this address without checksum."}},
+    {"id":"eip55.erc55.005","input":"0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed","expect":"0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed","kind":"spec","source":{"url":"https://github.com/ethereum/ercs/blob/5653da1b018f9e1a54eb18cb425ab7de2f34cff4/ERCS/erc-55.md","license":"CC0-1.0","locator":"ERC-55 Test Cases (normal)"}},
+    {"id":"eip55.erc55.006","input":"0xfb6916095ca1df60bb79ce92ce3ea74c37c5d359","expect":"0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359","kind":"spec","source":{"url":"https://github.com/ethereum/ercs/blob/5653da1b018f9e1a54eb18cb425ab7de2f34cff4/ERCS/erc-55.md","license":"CC0-1.0","locator":"ERC-55 Test Cases (normal)"}},
+    {"id":"eip55.erc55.007","input":"0xdbf03b407c01e7cd3cbea99509d93f8dddc8c6fb","expect":"0xdbF03B407c01E7cD3CBea99509d93f8DDDC8C6FB","kind":"spec","source":{"url":"https://github.com/ethereum/ercs/blob/5653da1b018f9e1a54eb18cb425ab7de2f34cff4/ERCS/erc-55.md","license":"CC0-1.0","locator":"ERC-55 Test Cases (normal)"}},
+    {"id":"eip55.erc55.008","input":"0xd1220a0cf47c7b9be7a2e6ba89f429762e7b9adb","expect":"0xD1220A0cf47c7B9Be7A2E6BA89F429762e7b9aDb","kind":"spec","source":{"url":"https://github.com/ethereum/ercs/blob/5653da1b018f9e1a54eb18cb425ab7de2f34cff4/ERCS/erc-55.md","license":"CC0-1.0","locator":"ERC-55 Test Cases (normal)"}},
+    {"id":"eip55.erc55.009","input":"0xfb6916095ca1df60bb79ce92ce3ea74c37c5d359","expect":"0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359","kind":"spec","source":{"url":"https://github.com/ethereum/ercs/blob/5653da1b018f9e1a54eb18cb425ab7de2f34cff4/ERCS/erc-55.md","license":"CC0-1.0","locator":"Implementation section: toChecksumAddress('0xfb69...') example output"}},
+    {"id":"eip55.erc55.010","input":"5AAEB6053F3E94C9B9A09F33669435E7EF1BEAED","expect":"0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed","kind":"derived","source":{"url":"https://github.com/ethereum/ercs/blob/5653da1b018f9e1a54eb18cb425ab7de2f34cff4/ERCS/erc-55.md","license":"CC0-1.0","locator":"Specification: hash of the lower-case hex address","derivation":"Upper-case input without 0x; checksum depends only on the lower-case digits."}}
+  ]
+}

@@ -1,0 +1,62 @@
+{
+  "name": "ui",
+  "version": "0.1.0",
+  "description": "Five-locale i18n, WCAG themes, pair-aware accounting summaries with CSV/tax exports, AES-GCM encrypted dashboard backups and an EncryptedLocalVault with pluggable storage (memory or IndexedDB).",
+  "entry": "index.ts",
+  "exports": [
+    "EncryptedLocalVault",
+    "SUPPORTED_LOCALES",
+    "THEMES",
+    "VaultConflictError",
+    "createIndexedDbVaultStorage",
+    "createMemoryVaultStorage",
+    "decryptDashboardState",
+    "encryptDashboardState",
+    "exportReceiptsCsv",
+    "exportTaxLedgerCsv",
+    "summarizeAccounting",
+    "t"
+  ],
+  "typeExports": [
+    "CoinAccountingSummary",
+    "EncryptedDashboardBlob",
+    "I18nStrings",
+    "Locale",
+    "ReceiptRecord",
+    "ThemeSpec",
+    "VaultRecordEnvelope",
+    "VaultStorageAdapter"
+  ],
+  "dependsOn": [
+    "core",
+    "receipts",
+    "registry"
+  ],
+  "externalDeps": [
+    {
+      "name": "@scure/base",
+      "version": "2.4.0",
+      "license": "MIT"
+    }
+  ],
+  "errors": [
+    "encryptDashboardState/decryptDashboardState throw for passphrases shorter than 8 characters, unsupported backup format or KDF, out-of-bounds KDF iterations and malformed salt/IV/ciphertext.",
+    "EncryptedLocalVault throws VaultConflictError on compare-and-swap conflicts and rejects corrupt record envelopes.",
+    "createIndexedDbVaultStorage rejects when IndexedDB is unavailable or fails."
+  ],
+  "runtimeRequirements": [
+    "ECMAScript 2022 runtime (native BigInt, Uint8Array)",
+    "WebCrypto (crypto.subtle AES-GCM + PBKDF2, globalThis.crypto.getRandomValues)",
+    "IndexedDB (createIndexedDbVaultStorage only; memory storage works without it)",
+    "TextEncoder/TextDecoder (WHATWG Encoding)"
+  ],
+  "determinism": [
+    "clock",
+    "random"
+  ],
+  "status": "experimental",
+  "tests": [
+    "tests/unit/accounting-i18n.test.mjs"
+  ],
+  "vectors": []
+}

@@ -1,0 +1,63 @@
+{
+  "name": "receipts",
+  "version": "0.1.0",
+  "description": "Chain-evidence verification and donation receipts: per-family read-only RPC evidence parsers (EVM, UTXO, Solana, XRPL, TRON, Monero proof), ReplayGuard, guarded read-only RPC provider and AES-GCM/PBKDF2 receipt bundle encryption.",
+  "entry": "index.ts",
+  "exports": [
+    "ReplayGuard",
+    "canonicalTxHash",
+    "canonicalTxKey",
+    "createGuardedRpcProvider",
+    "createReceipt",
+    "decryptReceiptBundle",
+    "encryptReceiptBundle",
+    "parseEvmReceiptEvidence",
+    "parseMoneroTxProofEvidence",
+    "parseSolanaTxEvidence",
+    "parseTronTxEvidence",
+    "parseUtxoTxEvidence",
+    "parseXrplTxEvidence",
+    "verifyChainEvidence",
+    "verifyViaProvider"
+  ],
+  "typeExports": [
+    "ChainEvidence",
+    "DonationReceipt",
+    "EncryptedReceiptBundle",
+    "ReadOnlyRpcProvider",
+    "VerificationStatus",
+    "VerifiedPayment"
+  ],
+  "dependsOn": [
+    "core",
+    "privacy",
+    "registry"
+  ],
+  "externalDeps": [
+    {
+      "name": "@scure/base",
+      "version": "2.4.0",
+      "license": "MIT"
+    }
+  ],
+  "errors": [
+    "createReceipt throws when asked to issue a receipt for an unverified payment.",
+    "createGuardedRpcProvider/verifyViaProvider throw for endpoints blocked by the transport policy or a provider network that differs from the intent network.",
+    "encryptReceiptBundle/decryptReceiptBundle throw for passphrases shorter than 8 characters, unsupported bundle format or KDF, weak or excessive KDF iteration counts, malformed salt/IV/ciphertext and corrupt payloads.",
+    "verifyChainEvidence and parse*Evidence return unverified/failed statuses (not exceptions) for mismatched recipients, amounts, assets, networks, confirmations or replayed transaction keys."
+  ],
+  "runtimeRequirements": [
+    "ECMAScript 2022 runtime (native BigInt, Uint8Array)",
+    "WebCrypto (crypto.subtle AES-GCM + PBKDF2, globalThis.crypto.getRandomValues)",
+    "TextEncoder/TextDecoder (WHATWG Encoding)"
+  ],
+  "determinism": [
+    "clock",
+    "random"
+  ],
+  "status": "experimental",
+  "tests": [
+    "tests/unit/receipts.test.mjs"
+  ],
+  "vectors": []
+}

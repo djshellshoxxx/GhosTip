@@ -1,0 +1,59 @@
+{
+  "name": "embed",
+  "version": "0.1.0",
+  "description": "Copy-paste embed generator (HTML, iframe, button, markdown, poster, signed SVG badge), offline QR SVG encoding, HTML/Markdown escaping, WCAG contrast helper and hosted-origin sanitizer.",
+  "entry": "index.ts",
+  "exports": [
+    "escapeHtml",
+    "escapeMarkdown",
+    "generateAllEmbeds",
+    "generateQrSvg",
+    "generateSignedBadgeSvg",
+    "pickContrastInk",
+    "sanitizeHexColor",
+    "sanitizeHostedOrigin"
+  ],
+  "typeExports": [
+    "EmbedGeneratorInput",
+    "GeneratedEmbeds"
+  ],
+  "dependsOn": [
+    "adapters",
+    "core",
+    "privacy",
+    "profile",
+    "registry"
+  ],
+  "externalDeps": [
+    {
+      "name": "@noble/hashes",
+      "version": "2.5.0",
+      "license": "MIT"
+    },
+    {
+      "name": "@scure/base",
+      "version": "2.4.0",
+      "license": "MIT"
+    },
+    {
+      "name": "uqr",
+      "version": "0.1.3",
+      "license": "MIT"
+    }
+  ],
+  "errors": [
+    "generateAllEmbeds throws for a missing creator name, unsupported asset/network pair, invalid receiving address or extra target, a signedProfile that fails Ed25519 verification or does not contain the validated address, and an invalid hostedOrigin.",
+    "sanitizeHostedOrigin throws for malformed URLs, embedded credentials, invalid Tor v3 .onion / I2P hosts and non-https non-local origins."
+  ],
+  "runtimeRequirements": [
+    "ECMAScript 2022 runtime (native BigInt, Uint8Array)",
+    "WHATWG URL (new URL)"
+  ],
+  "determinism": [],
+  "status": "experimental",
+  "tests": [
+    "tests/unit/profile-embed.test.mjs",
+    "tests/unit/qr-roundtrip.test.mjs"
+  ],
+  "vectors": []
+}
