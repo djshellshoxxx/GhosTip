@@ -449,6 +449,29 @@ test('ERRORS_GAP: a thrown class alone, a function alone, neither; non-exported 
   assert.deepEqual(warnCodes(named), []);
 });
 
+test('(SEAM-8) ERRORS_DUPLICATE: near-identical errors[] bullets about one function warn once; distinct bullets and exact repeats are told apart', async () => {
+  const a = 'parseThing rejects anything outside plain positive decimal digits (sign, comma, exponent, leading zeros, bare dot), more than 30 integer digits, and zero.';
+  const b = 'parseThing rejects anything outside plain positive ASCII decimal digits (sign, comma, exponent, hex, leading zeros, bare dot, interior whitespace), more than 30 integer digits, and zero. Surrounding whitespace is trimmed.';
+  const body = 'export function parseThing() {\n  if (!A) throw new Error(\'bad\');\n  return A;\n}\n';
+  const opts = { exportsExtra: ['parseThing'] };
+  const near = await run(core(body, { ...opts, errors: [a, b] }));
+  const dups = near.warnings.filter((w) => w.code === 'ERRORS_DUPLICATE');
+  assert.equal(dups.length, 1, JSON.stringify(near.warnings));
+  assert.match(dups[0].message, /errors\[0\].*errors\[1\]/);
+  assert.deepEqual(near.errors, []);
+
+  const exact = await run(core(body, { ...opts, errors: [a, a] }));
+  assert.equal(exact.warnings.filter((w) => w.code === 'ERRORS_DUPLICATE').length, 1, 'an exact repeat is a duplicate');
+
+  // Two bullets about the same function that describe different conditions are legitimate (privacy and registry do this).
+  const distinct = await run(core(body, { ...opts, errors: ['parseThing returns {valid:false} when the asset is unknown or the address is empty.', 'parseThing also refuses destinations that cannot receive funds, such as program accounts.'] }));
+  assert.deepEqual(warnCodes(distinct).filter((c) => c === 'ERRORS_DUPLICATE'), []);
+
+  // Similar wording about two different functions is not a duplicate.
+  const different = await run(core(body, { ...opts, errors: ['parseThing rejects empty input and zero.', 'formatThing rejects empty input and zero.'] }));
+  assert.deepEqual(warnCodes(different).filter((c) => c === 'ERRORS_DUPLICATE'), []);
+});
+
 test('RUNTIME_UNDECLARED and DETERMINISM_UNDECLARED are per-signal warnings; declaring silences them', async () => {
   const body = "export const f = A;\nexport const now = () => Date.now();\nexport const rnd = () => globalThis.crypto.getRandomValues(new Uint8Array(1));\nexport const u = new URL('https://e.example');\nexport const te = new TextEncoder();\nexport const db = () => 1;\n";
   const none = await run(coreWith(body, { exportsExtra: ['now', 'rnd', 'u', 'te', 'db'] }));

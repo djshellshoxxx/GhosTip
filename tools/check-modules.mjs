@@ -32,7 +32,7 @@
  * not seen; type-only edges come from the text lexer alone.
  *
  * Findings carry {code, module, file, line, message, fix}. Errors fail the run; warnings never do.
- * Warnings: DEEP_IMPORT, RUNTIME_UNDECLARED, DETERMINISM_UNDECLARED, ERRORS_GAP.
+ * Warnings: DEEP_IMPORT, RUNTIME_UNDECLARED, DETERMINISM_UNDECLARED, ERRORS_GAP, ERRORS_DUPLICATE.
  *
  * Usage:
  *   node tools/check-modules.mjs [--root DIR] [--json] [--mermaid]
@@ -1213,6 +1213,11 @@ export async function checkModules({ root, portableModules = PORTABLE_MODULES, g
     if (errorList && e.hasThrow && errorList.length === 0) {
       err('ERRORS_UNDOCUMENTED', name, mfile, 0, `packages/${name} contains throw statements but MODULE.json "errors" is empty.`, 'Document each caller-visible error condition in "errors".');
     }
+    if (errorList && errorList.length > 1) {
+      for (const [i, j] of nearDuplicateErrors(errorList)) {
+        warn('ERRORS_DUPLICATE', name, mfile, 0, `errors[${i}] and errors[${j}] describe the same condition for the same function (near-identical wording).`, 'Keep the more precise bullet and delete the other, or reword them so each states a different condition.');
+      }
+    }
     if (errorList && errorList.length > 0) {
       const gaps = errorGaps(e, errorList, exportsList ?? [], rel);
       if (gaps.classes.length || gaps.functions.length) {
@@ -1289,6 +1294,30 @@ function errorGaps(modInfo, errorList, exportedValues, rel) {
     }
   }
   return { classes, functions: [...new Set(functions)].sort() };
+}
+
+/**
+ * Pairs [i, j] of errors[] entries that start with the same subject word (normally the function name) and share at
+ * least half of their words (Jaccard on lower-cased alphanumeric tokens). The shipped manifests never exceed 0.3 for
+ * a pair; the stale duplicate that motivated the rule scored 0.62.
+ * @param {string[]} list
+ * @returns {Array<[number, number]>}
+ */
+export function nearDuplicateErrors(list) {
+  const tokens = list.map((e) => new Set(String(e).toLowerCase().match(/[a-z0-9]+/g) ?? []));
+  const pairs = [];
+  for (let i = 0; i < list.length; i++) {
+    for (let j = i + 1; j < list.length; j++) {
+      const a = tokens[i];
+      const b = tokens[j];
+      if (a.size === 0 || b.size === 0) continue;
+      if (String(list[i]).trim().split(/\s+/)[0] !== String(list[j]).trim().split(/\s+/)[0]) continue;
+      let shared = 0;
+      for (const t of a) if (b.has(t)) shared++;
+      if (shared / (a.size + b.size - shared) >= 0.5) pairs.push([i, j]);
+    }
+  }
+  return pairs;
 }
 
 export function renderMermaid(graph) {
