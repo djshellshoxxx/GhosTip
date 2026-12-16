@@ -1,0 +1,70 @@
+{
+  "name": "zk",
+  "version": "0.1.0",
+  "description": "secp256k1 Pedersen commitments with Schnorr opening/conservation proofs, tier/balance/reputation threshold proofs, LSAG anonymous voting, Merkle root and an unqualified FHE capability gate.",
+  "entry": "index.ts",
+  "exports": [
+    "buildMerkleRoot",
+    "createFheCapabilityGate",
+    "createPedersenCommitment",
+    "proveAnonymousVote",
+    "proveBalanceThreshold",
+    "proveCommitmentOpening",
+    "proveConservation",
+    "proveReputationThreshold",
+    "proveTierThreshold",
+    "verifyAnonymousVote",
+    "verifyBalanceThreshold",
+    "verifyCommitmentOpening",
+    "verifyConservation",
+    "verifyReputationThreshold",
+    "verifyTierThreshold"
+  ],
+  "typeExports": [
+    "AnonymousVoteProof",
+    "BalanceThresholdProof",
+    "BitOrProof",
+    "ConservationProof",
+    "FheCapabilityGate",
+    "OpeningProof",
+    "PedersenCommitmentSecret",
+    "ReputationThresholdProof",
+    "TierThresholdProof"
+  ],
+  "dependsOn": [],
+  "externalDeps": [
+    {
+      "name": "@noble/curves",
+      "version": "2.5.0",
+      "license": "MIT"
+    },
+    {
+      "name": "@noble/hashes",
+      "version": "2.5.0",
+      "license": "MIT"
+    },
+    {
+      "name": "@scure/base",
+      "version": "2.4.0",
+      "license": "MIT"
+    }
+  ],
+  "errors": [
+    "Prove functions throw for out-of-range values or scalars, non-matching commitment points, invalid blinding/secret keys, duplicate commitments or ring keys, empty input/output sets and non-members of the voting ring.",
+    "Verify functions return false (never throw) for malformed or tampered proofs.",
+    "buildMerkleRoot throws for an empty leaf list."
+  ],
+  "runtimeRequirements": [
+    "ECMAScript 2022 runtime (native BigInt, Uint8Array)",
+    "WebCrypto (globalThis.crypto.getRandomValues for random scalars/ids)"
+  ],
+  "determinism": [
+    "random"
+  ],
+  "status": "experimental",
+  "tests": [
+    "tests/unit/privacy-zk.test.mjs",
+    "tests/security/adversarial.test.mjs"
+  ],
+  "vectors": []
+}

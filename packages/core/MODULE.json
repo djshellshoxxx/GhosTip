@@ -1,0 +1,48 @@
+{
+  "name": "core",
+  "version": "0.1.0",
+  "description": "Exact BigInt decimal<->atomic amount conversion, donation intent construction and state machine, informational-only FX preview, fiat/legacy-processor blocklist.",
+  "entry": "index.ts",
+  "exports": [
+    "assertNoFiatAllowed",
+    "computeMaintainerAtomicUnits",
+    "createDonationIntent",
+    "detectSecretLeak",
+    "formatAtomicToDecimal",
+    "formatInformationalFx",
+    "parseDecimalToAtomic",
+    "transitionIntent"
+  ],
+  "typeExports": [
+    "CreateIntentInput",
+    "DonationIntent",
+    "IntentState",
+    "SupportContribution"
+  ],
+  "dependsOn": [
+    "registry"
+  ],
+  "externalDeps": [],
+  "errors": [
+    "Invalid decimals: not an integer in 0..18.",
+    "parseDecimalToAtomic rejects anything outside plain positive decimal digits (sign, comma, exponent, leading zeros, bare dot, whitespace-only), more than 30 integer digits, more fractional digits than the asset supports, and zero.",
+    "formatAtomicToDecimal rejects negative atomic values and non-integer strings.",
+    "assertNoFiatAllowed throws for fiat/legacy-processor codes and unknown assets.",
+    "createDonationIntent throws for unsupported asset/network pairs, invalid creator destinations, secret-like or control/BiDi memos, TTL outside 1 ms..7 days and invalid nowMs.",
+    "transitionIntent throws for illegal state transitions, expired intents and invalid nowMs.",
+    "formatInformationalFx throws for negative inputs or an empty quote label."
+  ],
+  "runtimeRequirements": [
+    "ECMAScript 2022 runtime (native BigInt, Uint8Array)",
+    "WebCrypto (globalThis.crypto.getRandomValues for random scalars/ids)"
+  ],
+  "determinism": [
+    "clock",
+    "random"
+  ],
+  "status": "experimental",
+  "tests": [
+    "tests/unit/registry-core.test.mjs"
+  ],
+  "vectors": []
+}

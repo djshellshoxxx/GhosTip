@@ -1,0 +1,82 @@
+{
+  "name": "registry",
+  "version": "0.1.0",
+  "description": "Asset and network registry (CAIP-2 ids, decimals, allowlisted stablecoin contracts/mints), per-family address validators (BTC, DOGE, EVM EIP-55, XMR, SOL, XRP classic/X-address, TRX), watch-only xpub check, secret-input detection and maintainer-config validation.",
+  "entry": "index.ts",
+  "exports": [
+    "ASSETS",
+    "ASSET_DUST_MIN_ATOMIC",
+    "DEFAULT_MAINTAINER_CONFIG",
+    "MAINTAINER_SUGGESTED_UNITS",
+    "NETWORKS",
+    "SUPPORTED_PAIRS",
+    "decodeXrpCanonicalAccount",
+    "detectSecretInput",
+    "getAsset",
+    "getMaintainerEconomicAssessment",
+    "getNetwork",
+    "getSupportedPair",
+    "listSupportedPairs",
+    "toEip55Checksum",
+    "validateAddressForPair",
+    "validateBtcAddress",
+    "validateDogeAddress",
+    "validateEvmAddress",
+    "validateMaintainerConfig",
+    "validateSolAddress",
+    "validateTrxAddress",
+    "validateWatchOnlyExtendedPubKey",
+    "validateXmrAddress",
+    "validateXrpAddress",
+    "validateXrpDestinationTag"
+  ],
+  "typeExports": [
+    "AssetDef",
+    "AssetId",
+    "AssetNamespace",
+    "AssetNetworkPair",
+    "ChainFamily",
+    "MaintainerConfig",
+    "MaintainerRecipientEntry",
+    "MaintainerValidationResult",
+    "NetworkDef",
+    "ReceivingTarget",
+    "ValidationResult"
+  ],
+  "dependsOn": [],
+  "externalDeps": [
+    {
+      "name": "@noble/curves",
+      "version": "2.5.0",
+      "license": "MIT"
+    },
+    {
+      "name": "@noble/hashes",
+      "version": "2.5.0",
+      "license": "MIT"
+    },
+    {
+      "name": "@scure/base",
+      "version": "2.4.0",
+      "license": "MIT"
+    }
+  ],
+  "errors": [
+    "Validators never throw: they return {valid:false, error} for empty input, secret-like material (seed phrase, WIF, xprv, nsec, keystore, raw 32-byte hex key), BiDi/zero-width/control/non-ASCII characters and whitespace.",
+    "validateAddressForPair returns {valid:false} when the asset is not allowlisted on the network, the network is unknown, the checksum/version byte/HRP does not match, or the address belongs to the other network (mainnet vs testnet).",
+    "EVM: not 0x+40 hex, mixed-case EIP-55 checksum mismatch, zero or burn (0x...dead) address rejected.",
+    "XRP: destination tag outside uint32, tag supplied with an X-address, or X-address tag conflicting with an explicit tag.",
+    "validateMaintainerConfig returns {valid:false, errors[]} for wrong schema, non-boolean enabled flag, prototype-pollution keys, enabled without recipients or ownerVerifiedAt, non-allowlisted pair keys and invalid recipient addresses.",
+    "getAsset/getNetwork/getSupportedPair return undefined for unknown identifiers."
+  ],
+  "runtimeRequirements": [
+    "ECMAScript 2022 runtime (native BigInt, Uint8Array)",
+    "TextEncoder/TextDecoder (WHATWG Encoding)"
+  ],
+  "determinism": [],
+  "status": "experimental",
+  "tests": [
+    "tests/unit/registry-core.test.mjs"
+  ],
+  "vectors": []
+}

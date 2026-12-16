@@ -1,0 +1,76 @@
+{
+  "name": "campaigns",
+  "version": "0.1.0",
+  "description": "Crowdfunding campaigns, exact atomic splits, quadratic funding, donation matching, payment-stream schedules, signed ballots and tallies, bounties and escrow policy (smart-contract escrow stays non-deployable).",
+  "entry": "index.ts",
+  "exports": [
+    "advanceBounty",
+    "calculateDonationMatch",
+    "calculateQuadraticFunding",
+    "castSignedVote",
+    "createBounty",
+    "createCampaign",
+    "createEscrowPolicy",
+    "createPaymentStreamSchedule",
+    "evaluateCampaignProgress",
+    "splitAmountExact",
+    "tallySignedVotes"
+  ],
+  "typeExports": [
+    "BountyStatus",
+    "CampaignBounty",
+    "CampaignMilestone",
+    "CampaignProgress",
+    "CrowdfundingCampaign",
+    "DonationMatchResult",
+    "EscrowPolicy",
+    "PaymentStreamSchedule",
+    "PaymentStreamTranche",
+    "QfContribution",
+    "QfResult",
+    "SignedVoteBallot",
+    "SplitAllocation",
+    "SplitRecipient"
+  ],
+  "dependsOn": [
+    "core",
+    "profile",
+    "registry"
+  ],
+  "externalDeps": [
+    {
+      "name": "@noble/curves",
+      "version": "2.5.0",
+      "license": "MIT"
+    },
+    {
+      "name": "@noble/hashes",
+      "version": "2.5.0",
+      "license": "MIT"
+    },
+    {
+      "name": "@scure/base",
+      "version": "2.4.0",
+      "license": "MIT"
+    }
+  ],
+  "errors": [
+    "createCampaign throws for unsupported asset/network pairs, invalid recipient addresses, split shares not summing to 10000 bps, duplicate milestone ids.",
+    "splitAmountExact throws for empty recipient lists, negative totals and invalid shareBps.",
+    "calculateQuadraticFunding/calculateDonationMatch throw for empty or prohibited identifiers, negative pools or donations and invalid caps/ratios.",
+    "createPaymentStreamSchedule throws for invalid intervals/duration/cliff or startIso.",
+    "castSignedVote throws for an invalid or prohibited ballot choice; advanceBounty throws for illegal status transitions.",
+    "createEscrowPolicy throws for unsupported pairs and for 2-of-3 multisig policies without exactly three distinct signers; smart-contract mode always returns deployable:false."
+  ],
+  "runtimeRequirements": [
+    "ECMAScript 2022 runtime (native BigInt, Uint8Array)"
+  ],
+  "determinism": [
+    "clock"
+  ],
+  "status": "experimental",
+  "tests": [
+    "tests/unit/campaigns.test.mjs"
+  ],
+  "vectors": []
+}

@@ -1,0 +1,64 @@
+{
+  "name": "profile",
+  "version": "0.1.0",
+  "description": "Signed portable creator profiles: canonical JSON, Ed25519 signing/verification, key-rotation chains, public-profile sanitizer and URL-fragment codec.",
+  "entry": "index.ts",
+  "exports": [
+    "canonicalJson",
+    "computeProfileDigest",
+    "decodeProfileFromHash",
+    "encodeProfileToHash",
+    "generateCreatorKeypair",
+    "rotateCreatorKey",
+    "sanitizePublicProfile",
+    "signCreatorProfile",
+    "verifySignedProfile"
+  ],
+  "typeExports": [
+    "CreatorKeypair",
+    "CreatorProfile",
+    "CreatorTarget",
+    "KeyRotationCertificate",
+    "ProfileVerificationResult",
+    "SignedCreatorProfile"
+  ],
+  "dependsOn": [
+    "registry"
+  ],
+  "externalDeps": [
+    {
+      "name": "@noble/curves",
+      "version": "2.5.0",
+      "license": "MIT"
+    },
+    {
+      "name": "@noble/hashes",
+      "version": "2.5.0",
+      "license": "MIT"
+    },
+    {
+      "name": "@scure/base",
+      "version": "2.4.0",
+      "license": "MIT"
+    }
+  ],
+  "errors": [
+    "sanitizePublicProfile throws for non-object input, missing display name, unsupported preferredAsset, invalid targets (address validation failure), unsafe customDomain and prototype-pollution keys.",
+    "signCreatorProfile/rotateCreatorKey throw for invalid private-key hex, key mismatches, rotation to the same key or an invalid current signed profile.",
+    "verifySignedProfile returns {valid:false, error} for signature, canonical-form, rotation-chain or target failures.",
+    "encodeProfileToHash/decodeProfileFromHash throw for oversized (>4096) or malformed fragments, non-object payloads and tampered signed profiles."
+  ],
+  "runtimeRequirements": [
+    "ECMAScript 2022 runtime (native BigInt, Uint8Array)",
+    "WebCrypto (globalThis.crypto.getRandomValues; crypto.subtle for AES-GCM/PBKDF2 where noted)"
+  ],
+  "determinism": [
+    "clock",
+    "random"
+  ],
+  "status": "experimental",
+  "tests": [
+    "tests/unit/profile-embed.test.mjs"
+  ],
+  "vectors": []
+}
