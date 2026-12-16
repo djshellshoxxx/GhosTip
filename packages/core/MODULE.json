@@ -25,10 +25,10 @@
   "externalDeps": [],
   "errors": [
     "Invalid decimals: not an integer in 0..18.",
-    "parseDecimalToAtomic rejects anything outside plain positive decimal digits (sign, comma, exponent, leading zeros, bare dot, whitespace-only), more than 30 integer digits, more fractional digits than the asset supports, and zero.",
-    "formatAtomicToDecimal rejects negative atomic values and strings BigInt() cannot parse (fractions, exponents, text); it also accepts non-canonical strings such as \"0x10\", \"\", \" 1\", \"+1\" and \"01\" (KCF-2 in docs/MODULES.md).",
+    "parseDecimalToAtomic rejects anything outside plain positive ASCII decimal digits (sign, comma, exponent, hex, leading zeros, bare dot, interior whitespace, non-ASCII digits), more than 30 integer digits, more fractional digits than the asset supports, zero, and (when the optional maxAtomic argument is passed) amounts above it. Surrounding whitespace is trimmed.",
+    "formatAtomicToDecimal rejects negative atomic values and any string that is not a canonical non-negative base-10 integer (hex, empty, padded, signed, fractional, exponent, text).",
     "assertNoFiatAllowed throws for fiat/legacy-processor codes and unknown assets.",
-    "createDonationIntent throws for unsupported asset/network pairs, invalid creator destinations, secret-like or control/BiDi memos, TTL outside 1 ms..7 days and invalid nowMs.",
+    "createDonationIntent throws for unsupported asset/network pairs, invalid creator destinations, secret-like or control/BiDi memos, creator amounts above the per-chain maximum (getMaxAtomicAmount from registry), TTL outside 1 ms..7 days and invalid nowMs.",
     "transitionIntent throws for illegal state transitions, expired intents and invalid nowMs.",
     "formatInformationalFx throws for negative inputs or an empty quote label."
   ],

@@ -4,20 +4,30 @@
   "description": "Privacy profile evaluation (fail-closed), transport endpoint policy for Tor v3 / I2P / localhost / clearnet, onion/I2P/IPFS CID validation, public URL sanitizer, BIP-340 Nostr profile/announcement events, GhostPay boundary stub and PIR interface descriptor.",
   "entry": "index.ts",
   "exports": [
+    "WebCryptoUnavailableError",
     "createGhostPayAdapterV1",
     "createSignedNostrAnnouncementEvent",
     "createSignedNostrProfileEvent",
     "deriveTorV3OnionFromPubkey",
+    "describeDegradation",
     "describePirDiscoveryInterface",
     "evaluatePrivacyProfile",
+    "explainVaultError",
+    "isTrailingDotOverlayHost",
     "isValidI2pHost",
     "isValidTorV3OnionHost",
+    "probeCapabilities",
+    "requireSubtleCrypto",
     "sanitizeSafePublicUrl",
     "validateIpfsCid",
     "validateTransportEndpoint",
     "verifyNostrEvent"
   ],
   "typeExports": [
+    "CapabilityDegradation",
+    "CapabilityEnvironment",
+    "CapabilityReport",
+    "DegradedFeature",
     "EndpointValidationResult",
     "GhostPayAdapterV1",
     "NostrEvent",
@@ -25,6 +35,7 @@
     "PrivacyEvaluationInput",
     "PrivacyEvaluationResult",
     "PrivacyProfileLevel",
+    "StorageStatus",
     "TransportPolicyMode"
   ],
   "dependsOn": [
@@ -49,15 +60,17 @@
   ],
   "errors": [
     "evaluatePrivacyProfile and validateTransportEndpoint do not throw: they return {allowed:false, reason} for unknown networks, public-ledger assets under the anonymous profile, missing Tor/I2P transport, offline-only policy, invalid onion/I2P hosts, embedded credentials, unsupported schemes and policy-violating clearnet endpoints.",
-    "sanitizeSafePublicUrl throws for empty/oversized URLs, control or BiDi characters, dangerous or unsupported schemes, embedded credentials and invalid onion/I2P hosts.",
+    "sanitizeSafePublicUrl throws for empty/oversized URLs, control or BiDi characters, dangerous or unsupported schemes, embedded credentials, invalid onion/I2P hosts and trailing-dot .onion./.i2p. hostnames.",
     "deriveTorV3OnionFromPubkey throws for keys that are not 32-byte valid Ed25519 subgroup points.",
     "createSignedNostr*Event throws for invalid private keys or empty announcement content.",
-    "validateIpfsCid returns {valid:false, error} for malformed CIDs."
+    "validateIpfsCid returns {valid:false, error} for malformed CIDs.",
+    "requireSubtleCrypto throws WebCryptoUnavailableError when crypto.subtle is missing (plain-http origins other than localhost are not secure contexts); probeCapabilities, describeDegradation and explainVaultError do not throw and never write to storage."
   ],
   "runtimeRequirements": [
     "ECMAScript 2022 runtime (native BigInt, Uint8Array)",
     "WHATWG URL (new URL)",
-    "WebCrypto (globalThis.crypto.getRandomValues, used by noble key generation)"
+    "WebCrypto (globalThis.crypto.getRandomValues, used by noble key generation)",
+    "Optional: probeCapabilities reads an injected environment object (navigator, indexedDB, localStorage, sessionStorage, crypto, isSecureContext; default globalThis) read-only"
   ],
   "determinism": [
     "clock",

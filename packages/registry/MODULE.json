@@ -1,7 +1,7 @@
 {
   "name": "registry",
   "version": "0.1.0",
-  "description": "Asset and network registry (CAIP-2 ids, decimals, allowlisted stablecoin contracts/mints), per-family address validators (BTC, DOGE, EVM EIP-55, XMR, SOL, XRP classic/X-address, TRX), watch-only xpub check, secret-input detection and maintainer-config validation.",
+  "description": "Asset and network registry (CAIP-2 ids, decimals, allowlisted stablecoin contracts/mints), per-family address validators (BTC, DOGE, EVM EIP-55, XMR, SOL, XRP classic/X-address, TRX), watch-only xpub check, secret-input detection per-chain maximum atomic amounts (getMaxAtomicAmount) and maintainer-config validation.",
   "entry": "index.ts",
   "exports": [
     "ASSETS",
@@ -14,6 +14,7 @@
     "detectSecretInput",
     "getAsset",
     "getMaintainerEconomicAssessment",
+    "getMaxAtomicAmount",
     "getNetwork",
     "getSupportedPair",
     "listSupportedPairs",
@@ -67,7 +68,8 @@
     "EVM: not 0x+40 hex, mixed-case EIP-55 checksum mismatch, zero or burn (0x...dead) address rejected.",
     "XRP: destination tag outside uint32, tag supplied with an X-address, or X-address tag conflicting with an explicit tag.",
     "validateMaintainerConfig returns {valid:false, errors[]} for wrong schema, non-boolean enabled flag, prototype-pollution keys, enabled without recipients or ownerVerifiedAt, non-allowlisted pair keys and invalid recipient addresses.",
-    "getAsset/getNetwork/getSupportedPair return undefined for unknown identifiers."
+    "getAsset/getNetwork/getSupportedPair return undefined for unknown identifiers.",
+    "getMaxAtomicAmount returns undefined for pairs that are not allowlisted; otherwise the per-transfer ceiling: UTXO MAX_MONEY (BTC 21,000,000 BTC; DOGE 10,000,000,000 DOGE), EVM uint256, Solana and Monero u64, XRPL 10^17 drops, TRON int64 (TRX) or uint256 (TRC-20)."
   ],
   "runtimeRequirements": [
     "ECMAScript 2022 runtime (native BigInt, Uint8Array)",

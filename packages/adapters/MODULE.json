@@ -4,6 +4,8 @@
   "description": "Chain-family wallet adapters: destination validation, payment request and URI generation (BIP-21, EIP-681, Solana Pay, monero:), strict payment-URI parser, wallet capability detection and approval-free EIP-1193 / Solana / TronLink hand-off executors.",
   "entry": "index.ts",
   "exports": [
+    "URI_TEXT_FORBIDDEN",
+    "cleanUriText",
     "createMaintainerPaymentRequest",
     "createPaymentRequest",
     "detectWalletCapabilities",
@@ -18,6 +20,7 @@
     "parsePaymentUri",
     "requireValidPairAndTarget",
     "solanaAdapter",
+    "toSafeUriLabel",
     "tronAdapter",
     "utxoAdapter",
     "validateDestination",
@@ -46,11 +49,12 @@
   ],
   "externalDeps": [],
   "errors": [
-    "createPaymentRequest throws for non-allowlisted asset/network pairs, non-positive amounts, invalid destination addresses, UTXO amounts below the dust threshold and EVM networks without a numeric chainId.",
-    "parsePaymentUri never throws: it returns {valid:false, error} for empty input, control/BiDi characters, unsupported schemes, authority slashes, duplicate/empty/unsupported query parameters, BIP-70 r= and req-* parameters, EIP-681 functions other than transfer, data= calldata, unsupported chain ids, non-allowlisted ERC-20 contracts or SPL mints, malformed amounts and uint256 overflow.",
+    "createPaymentRequest throws for non-allowlisted asset/network pairs, non-bigint or non-positive amounts, amounts above the per-chain maximum, invalid destination addresses, label/message/memo text containing control, BiDi, zero-width or malformed Unicode characters, UTXO amounts below the dust threshold and EVM networks without a numeric chainId.",
+    "parsePaymentUri never throws: it returns {valid:false, error} for empty or over-long (4096 characters) input, interior whitespace (leading/trailing is trimmed), control/BiDi/zero-width characters, unsupported schemes, authority slashes, duplicate/empty/unsupported query parameters, BIP-70 r= and req-* parameters, EIP-681 functions other than transfer, data= calldata, non-numeric gas parameters, unsupported chain ids, non-allowlisted ERC-20 contracts or SPL mints, invalid Solana Pay reference keys, malformed or over-maximum amounts. An EIP-681 URI without @chain_id parses with networkAssumed:true and a warning.",
     "executeEip1193Payment/executeSolanaWalletPayment/executeTronLinkPayment throw for missing providers, chain/cluster mismatch, non-allowlisted contracts or mints, approval/permit selectors, invalid recipients or amounts and malformed wallet responses.",
     "getAdapter throws for unknown networks or assets with no registered adapter family.",
-    "encodeErc20TransferCalldata throws for invalid recipients and amounts outside 1..uint256 max."
+    "encodeErc20TransferCalldata throws for invalid recipients and amounts outside 1..uint256 max.",
+    "cleanUriText throws for a non-string or a value containing forbidden characters; toSafeUriLabel never throws (it strips them)."
   ],
   "runtimeRequirements": [
     "ECMAScript 2022 runtime (native BigInt, Uint8Array)",
