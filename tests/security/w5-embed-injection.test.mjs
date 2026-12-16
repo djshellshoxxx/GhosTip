@@ -217,7 +217,6 @@ test('W5 Markdown: escapeMarkdown output never creates a link, image, autolink, 
 
 test(
   'W5-01 Markdown link breakout through hostedOrigin path: ")[x](https://evil)" must not add a second link or alter the link target',
-  { todo: 'owner: W2 (packages/embed sanitizeHostedOrigin / hostedCheckoutUrl) - Low severity' },
   () => {
     const evilOrigin = 'https://example.com/x)[click here](https://evil.example/';
     let out;
@@ -234,7 +233,6 @@ test(
 
 test(
   'W5-02 BiDi/control characters in creator name and bio must not survive into HTML snippets or the wallet URI label',
-  { todo: 'owner: W2 (packages/embed generateAllEmbeds, escapeHtml) - Low severity' },
   () => {
     const nasty = 'Ali‮ce\u0000​⁦x';
     const out = generateAllEmbeds(baseInput({ creatorName: nasty, bio: nasty }));
@@ -248,7 +246,6 @@ test(
 
 test(
   'W5-03 static-site template delimiters ({{ }}, {% %}) and WordPress [shortcodes] from creator input must be neutralised in Hugo/Jekyll/WordPress snippets',
-  { todo: 'owner: W2 (packages/embed hugoJekyllSnippet / wordpressBlock) - Low severity (SSTI / shortcode injection on the creator site)' },
   () => {
     const out = generateAllEmbeds(
       baseInput({ creatorName: '{{ .Site.Params.secret }}{% include x %}', bio: '[gallery ids="1"] {# c #}' })

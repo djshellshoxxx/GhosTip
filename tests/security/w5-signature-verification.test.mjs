@@ -232,7 +232,6 @@ const TRIVIAL_SIGNATURES = ['01' + '00'.repeat(63), '00'.repeat(64)];
 
 test(
   'W5-06 small-order (weak) Ed25519 public keys must be rejected: identity key + all-zero-S signature verifies ANY profile without a private key',
-  { todo: 'owner: W1 (packages/profile verifySignedProfile + rotation certs; use zip215:false or explicit small-order rejection) - Low severity' },
   () => {
     // Controls: the envelope shape below is accepted when genuine, and a trivial signature under an ORDINARY key is rejected,
     // so the weak-key loop can only be decided by the small-order-key check.
@@ -256,7 +255,6 @@ test(
 
 test(
   'W5-06b small-order issuer key must be refused for supporter credentials (a credential no private key ever signed must not verify)',
-  { todo: 'owner: W1 (packages/memberships verifySupporterCredential) - Low severity (verifier must already trust the weak key)' },
   () => {
     const weak = SMALL_ORDER_POINTS['order-1 identity'];
     const kp = generateCreatorKeypair();
@@ -276,7 +274,6 @@ test(
 
 test(
   'W5-06c small-order voter key must be refused in ballots (correct nullifier, eligible key, trivial signature: only the weak-key check can decide)',
-  { todo: 'owner: W1 (packages/campaigns tallySignedVotes) - Low severity (the weak key must already be on the eligibility list)' },
   () => {
     const weak = SMALL_ORDER_POINTS['order-1 identity'];
     const voter = generateCreatorKeypair();
