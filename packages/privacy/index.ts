@@ -6,6 +6,8 @@ import { base32, base32nopad, base58, hex, utf8 } from '@scure/base';
 import { getNetwork } from '../registry/index.ts';
 import type { AssetId } from '../registry/index.ts';
 
+export * from './capabilities.ts';
+
 export type PrivacyProfileLevel = 'standard' | 'enhanced' | 'anonymous' | 'confidential' | 'maximum';
 
 export type TransportPolicyMode = 'offline-only' | 'tor-only' | 'i2p-only' | 'tor-or-i2p' | 'user-rpc-opt-in';
