@@ -113,6 +113,14 @@ test('W5 URI: parsePaymentUri is total and self-consistent on arbitrary unicode 
 });
 
 test('W5 URI: no mutation of a valid URI can redirect funds (different recipient, network, contract or amount) while still parsing valid', () => {
+  // Edits of the amount token itself may legitimately yield a DIFFERENT but well-formed amount (e.g. BTC `amount=10` -> `1.0`);
+  // an unauthenticated URI can always be re-amounted. Those are only required to stay plain decimal (no sign, exponent, hex, comma; surrounding whitespace is trimmed by parseDecimalToAtomic).
+  const amountEdits = new Set();
+  const amountEdit = (repl) => {
+    const f = (u) => u.replace(/(uint256|value|amount|tx_amount)=(\d)/, repl);
+    amountEdits.add(f);
+    return f;
+  };
   const mutations = [
     (u) => u + '&amount=1',
     (u) => u + '&amount=1&amount=2',
@@ -143,35 +151,45 @@ test('W5 URI: no mutation of a valid URI can redirect funds (different recipient
     (u) => u.replace(/@\d+/, '@1.0'),
     (u) => u.replace(/@\d+/, '@01'),
     (u) => u.replace(/@\d+/, '@1e0'),
-    (u) => u.replace(/(uint256|value|amount|tx_amount)=(\d)/, '$1=-$2'),
-    (u) => u.replace(/(uint256|value|amount|tx_amount)=(\d)/, '$1=0$2'),
-    (u) => u.replace(/(uint256|value|amount|tx_amount)=(\d)/, '$1=+$2'),
-    (u) => u.replace(/(uint256|value|amount|tx_amount)=(\d)/, '$1=$2e3'),
-    (u) => u.replace(/(uint256|value|amount|tx_amount)=(\d)/, '$1=0x$2'),
-    (u) => u.replace(/(uint256|value|amount|tx_amount)=(\d)/, '$1=$2.'),
-    (u) => u.replace(/(uint256|value|amount|tx_amount)=(\d)/, '$1=$2,0'),
-    (u) => u.replace(/(uint256|value|amount|tx_amount)=(\d)/, '$1=%20$2'),
+    amountEdit('$1=-$2'),
+    amountEdit('$1=0$2'),
+    amountEdit('$1=+$2'),
+    amountEdit('$1=$2e3'),
+    amountEdit('$1=0x$2'),
+    amountEdit('$1=$2.'),
+    amountEdit('$1=$2,0'),
+    amountEdit('$1=%20$2'),
     (u) => u.replace(/spl-token=[^&]+/, 'spl-token=So11111111111111111111111111111111111111112'),
   ];
+  const check = (seed, amt, mi) => {
+    const req = seedRequest(seed, amt);
+    const mutated = mutations[mi](req.uri);
+    const res = parsePaymentUri(mutated);
+    assertValidParseIsConsistent(res);
+    if (!res.valid) return;
+    const ctx = `mutation #${mi} on ${seed.assetId}@${seed.networkId}: ${mutated}`;
+    assert.equal(res.recipient, req.recipient, `recipient redirected by ${ctx}`);
+    assert.equal(res.networkId, req.networkId, `network changed by ${ctx}`);
+    assert.equal(res.assetId, req.assetId, `asset changed by ${ctx}`);
+    assert.equal(res.contractOrMint, req.contractOrMint, `contract changed by ${ctx}`);
+    if (res.amountAtomic === undefined) return;
+    if (amountEdits.has(mutations[mi])) {
+      const raw = /(?:uint256|value|amount|tx_amount)=([^&#]*)/.exec(mutated);
+      const decoded = raw ? decodeURIComponent(raw[1]) : '';
+      // parseDecimalToAtomic trims surrounding whitespace (benign, same value); nothing else may slip through.
+      assert.match(decoded, /^\s*(?:0|[1-9]\d*)(?:\.\d+)?\s*$/, `non-plain-decimal amount accepted by ${ctx}`);
+    } else {
+      assert.equal(res.amountAtomic, req.amountAtomic, `amount changed by ${ctx}`);
+    }
+  };
+  // Deterministic exhaustive pass (no sampling luck): every seed x every mutation x three magnitudes.
+  for (const seed of SEEDS) {
+    for (const amt of [1_000_000_000n, 1_234_567_890_123n, 10n ** 20n]) {
+      for (let mi = 0; mi < mutations.length; mi++) check(seed, amt, mi);
+    }
+  }
   fc.assert(
-    fc.property(
-      fc.constantFrom(...SEEDS),
-      fc.bigInt({ min: 1_000_000_000n, max: 10n ** 20n }),
-      fc.nat({ max: mutations.length - 1 }),
-      (seed, amt, mi) => {
-        const req = seedRequest(seed, amt);
-        const mutated = mutations[mi](req.uri);
-        const res = parsePaymentUri(mutated);
-        assertValidParseIsConsistent(res);
-        if (res.valid) {
-          assert.equal(res.recipient, req.recipient, `recipient redirected by mutation #${mi}: ${mutated}`);
-          assert.equal(res.networkId, req.networkId, `network changed by mutation #${mi}: ${mutated}`);
-          assert.equal(res.assetId, req.assetId, `asset changed by mutation #${mi}: ${mutated}`);
-          assert.equal(res.contractOrMint, req.contractOrMint, `contract changed by mutation #${mi}: ${mutated}`);
-          if (res.amountAtomic !== undefined) assert.equal(res.amountAtomic, req.amountAtomic, `amount changed by mutation #${mi}: ${mutated}`);
-        }
-      }
-    ),
+    fc.property(fc.constantFrom(...SEEDS), fc.bigInt({ min: 1_000_000_000n, max: 10n ** 20n }), fc.nat({ max: mutations.length - 1 }), check),
     { numRuns: 1500 }
   );
 });
