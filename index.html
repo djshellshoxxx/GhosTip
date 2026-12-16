@@ -23,44 +23,52 @@
       </div>
     </div>
     <nav aria-label="Primary navigation">
-      <a href="#studio">1-Min Widget Studio</a>
-      <a href="#donate">Donor Checkout</a>
-      <a href="#dashboard">Local Dashboard</a>
-      <a href="#ecosystem">Memberships &amp; Campaigns</a>
+      <a href="#studio">Create widget</a>
+      <a href="#donate">Donate</a>
+      <a href="#dashboard">Receipts</a>
+      <a href="#ecosystem">Memberships</a>
       <a href="#privacy-lab">Privacy &amp; ZK</a>
-      <label class="skip" for="locale-select">Language</label>
-      <select id="locale-select" class="toolbar-select" aria-label="Language">
+      <a href="https://github.com/djshellshoxxx/GhosTip" rel="noopener noreferrer">Source</a>
+    </nav>
+    <div class="toolbar" role="group" aria-label="Display settings">
+      <label class="sr-only" for="locale-select">Language</label>
+      <select id="locale-select" class="toolbar-select">
         <option value="en">EN</option>
         <option value="es">ES</option>
         <option value="fr">FR</option>
         <option value="de">DE</option>
         <option value="ja">JA</option>
       </select>
-      <label class="skip" for="theme-select">Theme</label>
-      <select id="theme-select" class="toolbar-select" aria-label="Theme">
+      <label class="sr-only" for="theme-select">Theme</label>
+      <select id="theme-select" class="toolbar-select">
         <option value="midnight-cipher">Midnight</option>
         <option value="emerald-vault">Emerald</option>
         <option value="high-contrast">High Contrast</option>
         <option value="paper-light">Light</option>
       </select>
-      <a href="https://github.com/djshellshoxxx/GhosTip" rel="noopener noreferrer">Source</a>
-    </nav>
+    </div>
   </header>
 
-  <main id="main">
+  <main id="main" tabindex="-1">
     <noscript><div class="notice small-text" role="note"><strong>JavaScript Disabled (Tor Browser Safest Mode):</strong> Interactive client-side generators require JavaScript. For zero-JavaScript websites and offline manual payments, generate or open a Plain HTML Card or Offline Standalone HTML widget.</div></noscript>
-    <section class="hero">
+    <div id="link-loaded" class="notice hidden" role="note"></div>
+    <section class="hero" aria-labelledby="hero-tagline">
       <p class="eyebrow">CRYPTO-ONLY &middot; NON-CUSTODIAL &middot; TOR &amp; I2P COMPATIBLE &middot; ZERO TRACKERS</p>
       <h1 id="hero-tagline">Support creators.<br><span>Not gatekeepers.</span></h1>
       <p id="hero-desc">Paste your public wallet address, verify your network, copy one HTML block, and receive direct cryptocurrency support on any website. No fiat rails, no platform custody, no account, no CLI, no remote CDN.</p>
+      <ol class="steps" aria-label="How it works">
+        <li><strong>Paste your public address</strong><span>The "Receive" address from your own wallet. Never a seed phrase.</span></li>
+        <li><strong>Check coin and network</strong><span>They must match your wallet, or money can be lost.</span></li>
+        <li><strong>Copy the code</strong><span>Paste it into your website. Supporters pay from their own wallet.</span></li>
+      </ol>
       <div class="cta">
         <a class="button primary" href="#studio">Generate Copy-Paste Widget</a>
         <a class="button" href="#donate">Open Donor Checkout</a>
-        <a class="button" href="#ecosystem">Memberships, Crowdfunding &amp; ZK</a>
       </div>
       <div class="notice" role="note">
-        <strong>Security &amp; Self-Custody Notice:</strong> GhosTip never holds funds and never asks for private keys or recovery phrases. All static assets execute locally with <code>connect-src 'none'</code>. Always verify the exact network, verified token contract (for stablecoins), destination tag (for XRP), and every character of the address in your own wallet before signing.
+        <strong>Your money stays yours.</strong> GhosTip never holds funds and never asks for private keys or recovery phrases. Before you send, check three things in your own wallet: the <strong>network</strong>, the <strong>address</strong> and the <strong>amount</strong>.
       </div>
+      <div id="env-notice" class="notice hidden" role="note"></div>
     </section>
 
     <!-- HIGHEST-PRIORITY WORKFLOW: ONE-ADDRESS COPY-PASTE WEBSITE INTEGRATION -->
@@ -74,96 +82,137 @@
       </div>
 
       <div class="grid-studio">
-        <article class="card">
-          <h3>1. Configure receiving address</h3>
+        <article class="card" aria-labelledby="studio-config-h">
+          <h3 id="studio-config-h">1. Where should supporters send money?</h3>
+
+          <details class="disclosure" id="help-new">
+            <summary>New to crypto? Read this first</summary>
+            <div class="disclosure-body">
+              <ul class="muted small-text">
+                <li><strong>Public address</strong>: like a bank account number. It is safe to share. Find it on your wallet's "Receive" screen.</li>
+                <li><strong>Seed phrase, recovery words or private key</strong>: like your password plus PIN. Never paste them anywhere. GhosTip refuses them.</li>
+                <li><strong>Network</strong>: the road the coins travel on (for example Bitcoin, Ethereum or Base). Coins sent on a different network than your wallet expects can be lost for good. Choose the network your wallet's Receive screen shows.</li>
+                <li><strong>Testnet</strong>: practice networks with play money. Use them to try things out, never for real support.</li>
+              </ul>
+            </div>
+          </details>
+
           <div class="row">
             <div class="grow">
-              <label for="studio-asset">Cryptocurrency</label>
+              <label for="studio-asset">Coin</label>
               <select id="studio-asset"></select>
             </div>
             <div class="grow">
-              <label for="studio-network">Exact Network</label>
-              <select id="studio-network"></select>
+              <label for="studio-network">Network</label>
+              <select id="studio-network" aria-describedby="studio-net-line"></select>
             </div>
           </div>
+          <p id="studio-net-line" class="net-line">Receiving on <strong id="studio-net-name"></strong> <span id="studio-network-badge" class="net-badge"></span></p>
 
           <div id="studio-contract-info" class="muted small-text hidden"></div>
 
-          <label for="studio-address">Public Receiving Address</label>
-          <input id="studio-address" autocomplete="off" spellcheck="false" maxlength="140" placeholder="Paste your PUBLIC receiving address only (never seed/private key)">
-          <div id="studio-addr-feedback" role="status" aria-live="polite" class="muted small-text">Select asset and paste a public address for immediate cryptographic checksum &amp; network validation.</div>
+          <label for="studio-address">Your public receiving address</label>
+          <input id="studio-address" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="140" placeholder="Paste your PUBLIC address (never a seed phrase)" aria-describedby="studio-addr-help studio-addr-feedback">
+          <p id="studio-addr-help" class="hint">Safe to share. It is checked instantly for typos and for the network you chose.</p>
+          <div id="studio-addr-feedback" data-status="debounce" class="muted small-text">Select a coin and paste a public address for an immediate checksum and network check.</div>
 
           <div id="studio-tag-wrap" class="hidden">
             <label for="studio-tag">XRP Destination Tag (optional uint32 for classic r-addresses)</label>
-            <input id="studio-tag" inputmode="numeric" autocomplete="off" maxlength="12" placeholder="e.g. 12345">
+            <input id="studio-tag" inputmode="numeric" autocomplete="off" maxlength="12" placeholder="e.g. 12345" aria-describedby="studio-tag-help">
+            <p id="studio-tag-help" class="hint">Only needed if your wallet or exchange gave you a tag. Supporters must enter it too.</p>
+            <label for="studio-require-tag" class="check">
+              <input id="studio-require-tag" type="checkbox" aria-describedby="studio-require-tag-help">
+              <span>This address belongs to an exchange or service that requires a destination tag</span>
+            </label>
+            <p id="studio-require-tag-help" class="hint">Tick this if a deposit without a tag would be lost. The widget then refuses to be created until a tag is entered.</p>
           </div>
 
-          <div class="row">
-            <div class="grow">
-              <label for="studio-name">Creator Display Name</label>
-              <input id="studio-name" maxlength="80" value="Independent Creator">
-            </div>
-            <div class="grow">
-              <label for="studio-default-amount">Suggested Amount</label>
-              <input id="studio-default-amount" inputmode="decimal" autocomplete="off" value="0.01">
-            </div>
-          </div>
+          <label for="studio-name">Creator Display Name</label>
+          <input id="studio-name" maxlength="80" value="Independent Creator">
 
-          <label for="studio-bio">Short Description (optional)</label>
-          <textarea id="studio-bio" rows="2" maxlength="280">Building open-source, privacy-respecting technology.</textarea>
+          <details class="disclosure" id="studio-options">
+            <summary>Customize the widget <span class="hint">(optional)</span></summary>
+            <div class="disclosure-body">
+              <div class="row">
+                <div class="grow">
+                  <label for="studio-default-amount">Suggested Amount</label>
+                  <input id="studio-default-amount" inputmode="decimal" autocomplete="off" value="0.01">
+                </div>
+                <div>
+                  <label for="studio-accent">Accent Color</label>
+                  <input id="studio-accent" type="color" value="#88ebbf">
+                </div>
+              </div>
 
-          <div class="row">
-            <div>
-              <label for="studio-accent">Accent Color</label>
-              <input id="studio-accent" type="color" value="#88ebbf">
-            </div>
-            <div class="grow">
+              <label for="studio-bio">Short Description (optional)</label>
+              <textarea id="studio-bio" rows="2" maxlength="280">Building open-source, privacy-respecting technology.</textarea>
+
+              <label for="studio-presets">Suggested Preset Amounts (comma-separated, optional)</label>
+              <input id="studio-presets" autocomplete="off" maxlength="80" placeholder="e.g. 0.005, 0.01, 0.05">
+
               <label for="studio-origin">Hosted Origin (GitHub Pages, custom domain, .onion, .i2p)</label>
-              <input id="studio-origin" autocomplete="off" value="https://djshellshoxxx.github.io/GhosTip">
+              <input id="studio-origin" autocomplete="off" spellcheck="false" aria-describedby="studio-origin-help studio-origin-note">
+              <p id="studio-origin-help" class="hint">Where the checkout and widget pages are served from. It is filled in with the address of this page, so a widget made on your own Tor, I2P or https site points back to that same site.</p>
+              <div id="studio-origin-note" class="notice small-text hidden"></div>
             </div>
-          </div>
-
-          <label for="studio-presets">Suggested Preset Amounts (comma-separated, optional)</label>
-          <input id="studio-presets" autocomplete="off" maxlength="80" placeholder="e.g. 0.005, 0.01, 0.05">
-
-          <div class="row mt-10">
-            <button id="add-target-btn" class="button small" type="button">Add Address to Multi-Asset Profile</button>
-          </div>
-          <div id="studio-targets-list" class="stack mt-8" aria-live="polite"></div>
+          </details>
 
           <div class="row mt-14">
             <button id="generate-widget-btn" class="button primary" type="button">Generate Widget</button>
             <button id="apply-checkout-btn" class="button" type="button">Load into Donor Checkout</button>
           </div>
 
-          <div class="separator"></div>
-          <h4>Portable Signed Creator Profile (Ed25519)</h4>
-          <p class="muted small-text">Sign your public profile locally so supporter widgets can verify address authenticity and key rotation. Your signing private key stays only in your browser session.</p>
-          <div class="row">
-            <button id="gen-keypair-btn" class="button small" type="button">Generate Ed25519 Key</button>
-            <button id="sign-profile-btn" class="button small" type="button">Sign &amp; Download Profile JSON</button>
-            <button id="rotate-key-btn" class="button small" type="button">Rotate Identity Key</button>
-            <button id="share-hash-btn" class="button small" type="button">Copy Signed Share Link</button>
-          </div>
-          <label for="import-profile-input" class="small-text">Import Existing Profile JSON (restore &amp; regenerate embeds)</label>
-          <input id="import-profile-input" type="file" accept="application/json,.json">
-          <p id="profile-crypto-status" role="status" aria-live="polite" class="muted small-text"></p>
+          <details class="disclosure" id="studio-advanced">
+            <summary>Advanced: several coins and a signed profile <span class="hint">(optional)</span></summary>
+            <div class="disclosure-body">
+              <h4>Accept more than one coin</h4>
+              <p class="muted small-text">Validate an address above, then add it. Supporters will be able to pick any coin in your list.</p>
+              <div class="row">
+                <button id="add-target-btn" class="button small" type="button">Add Address to Multi-Asset Profile</button>
+              </div>
+              <div id="studio-targets-list" class="stack mt-8" aria-live="polite"></div>
+
+              <div class="separator"></div>
+              <h4>Portable Signed Creator Profile (Ed25519)</h4>
+              <p class="muted small-text">Sign your public profile locally so supporter widgets can verify address authenticity and key rotation. Your signing private key stays only in your browser session.</p>
+              <div class="row">
+                <button id="gen-keypair-btn" class="button small" type="button">Generate Ed25519 Key</button>
+                <button id="sign-profile-btn" class="button small" type="button">Sign &amp; Download Profile JSON</button>
+                <button id="rotate-key-btn" class="button small" type="button">Rotate Identity Key</button>
+                <button id="share-hash-btn" class="button small" type="button">Copy Signed Share Link</button>
+              </div>
+              <label for="share-link-output" class="small-text sr-only">Share link</label>
+              <input id="share-link-output" class="hidden mt-8" readonly spellcheck="false" autocomplete="off">
+              <label for="import-profile-input" class="small-text">Import Existing Profile JSON (restore &amp; regenerate embeds)</label>
+              <input id="import-profile-input" type="file" accept="application/json,.json">
+              <p id="profile-crypto-status" data-status class="muted small-text"></p>
+            </div>
+          </details>
         </article>
 
-        <article class="card">
-          <h3>2. Copy &amp; paste into your website</h3>
+        <article class="card" aria-labelledby="embed-h">
+          <h3 id="embed-h">2. Check, then copy your code</h3>
+
+          <div id="embed-summary" class="review hidden" aria-labelledby="embed-summary-h">
+            <h4 id="embed-summary-h">Check before you copy</h4>
+            <dl id="embed-summary-list"></dl>
+          </div>
+          <p id="embed-empty-hint" class="muted">Paste a valid address on the left, then press <strong>Generate Widget</strong>. A summary and your code appear here.</p>
+
           <div class="tablist" role="tablist" aria-label="Embed format selector">
-            <button class="tab-btn" role="tab" aria-selected="true" aria-controls="embed-code-output" tabindex="0" data-embed-tab="styledHtmlCard" type="button">HTML Card</button>
-            <button class="tab-btn" role="tab" aria-selected="false" aria-controls="embed-code-output" tabindex="-1" data-embed-tab="plainHtmlButton" type="button">HTML Button</button>
-            <button class="tab-btn" role="tab" aria-selected="false" aria-controls="embed-code-output" tabindex="-1" data-embed-tab="wordpressBlock" type="button">WordPress</button>
-            <button class="tab-btn" role="tab" aria-selected="false" aria-controls="embed-code-output" tabindex="-1" data-embed-tab="markdownReadme" type="button">Markdown / README</button>
-            <button class="tab-btn" role="tab" aria-selected="false" aria-controls="embed-code-output" tabindex="-1" data-embed-tab="hugoJekyllSnippet" type="button">Hugo / Jekyll</button>
-            <button class="tab-btn" role="tab" aria-selected="false" aria-controls="embed-code-output" tabindex="-1" data-embed-tab="iframeWidget" type="button">Iframe Widget</button>
-            <button class="tab-btn" role="tab" aria-selected="false" aria-controls="embed-code-output" tabindex="-1" data-embed-tab="standaloneHtmlFile" type="button">Standalone File</button>
+            <button class="tab-btn" role="tab" id="tab-styledHtmlCard" aria-selected="true" aria-controls="embed-panel" tabindex="0" data-embed-tab="styledHtmlCard" type="button">HTML Card</button>
+            <button class="tab-btn" role="tab" id="tab-plainHtmlButton" aria-selected="false" aria-controls="embed-panel" tabindex="-1" data-embed-tab="plainHtmlButton" type="button">HTML Button</button>
+            <button class="tab-btn" role="tab" id="tab-wordpressBlock" aria-selected="false" aria-controls="embed-panel" tabindex="-1" data-embed-tab="wordpressBlock" type="button">WordPress</button>
+            <button class="tab-btn" role="tab" id="tab-markdownReadme" aria-selected="false" aria-controls="embed-panel" tabindex="-1" data-embed-tab="markdownReadme" type="button">Markdown / README</button>
+            <button class="tab-btn" role="tab" id="tab-hugoJekyllSnippet" aria-selected="false" aria-controls="embed-panel" tabindex="-1" data-embed-tab="hugoJekyllSnippet" type="button">Hugo / Jekyll</button>
+            <button class="tab-btn" role="tab" id="tab-iframeWidget" aria-selected="false" aria-controls="embed-panel" tabindex="-1" data-embed-tab="iframeWidget" type="button">Iframe Widget</button>
+            <button class="tab-btn" role="tab" id="tab-standaloneHtmlFile" aria-selected="false" aria-controls="embed-panel" tabindex="-1" data-embed-tab="standaloneHtmlFile" type="button">Standalone File</button>
           </div>
 
-          <label for="embed-code-output">Generated Copy-and-Paste Code</label>
-          <textarea id="embed-code-output" class="code-out" rows="9" readonly placeholder="Paste a valid public address on the left and click Generate Widget."></textarea>
+          <div id="embed-panel" role="tabpanel" aria-labelledby="tab-styledHtmlCard">
+            <label for="embed-code-output">Generated Copy-and-Paste Code</label>
+            <textarea id="embed-code-output" class="code-out" rows="9" readonly placeholder="Paste a valid public address on the left and click Generate Widget."></textarea>
+          </div>
 
           <div class="row mt-10">
             <button id="copy-embed-btn" class="button primary" type="button">Copy Code</button>
@@ -171,13 +220,16 @@
             <button id="download-poster-btn" class="button" type="button">Download Printable QR Poster</button>
             <button id="download-badge-btn" class="button" type="button">Download Signed SVG Badge</button>
           </div>
-          <p id="embed-status" role="status" aria-live="polite" class="muted small-text"></p>
+          <p id="embed-status" data-status class="muted small-text"></p>
 
           <div class="separator"></div>
-          <h4>Offline QR &amp; Widget Preview (Zero External Requests)</h4>
-          <div id="embed-qr-preview" class="qr-wrap" aria-label="Generated QR code preview">
-            <span class="muted small-text">QR code will appear here after validating your public address.</span>
-          </div>
+          <h4 id="embed-qr-h">Offline QR &amp; Widget Preview (Zero External Requests)</h4>
+          <figure class="qr-figure" aria-labelledby="embed-qr-h">
+            <div id="embed-qr-preview" class="qr-wrap">
+              <span class="muted small-text">QR code will appear here after validating your public address.</span>
+            </div>
+            <figcaption id="embed-qr-caption"></figcaption>
+          </figure>
           <div id="embed-warnings" class="muted small-text"></div>
         </article>
       </div>
@@ -194,66 +246,80 @@
       </div>
 
       <div class="grid-2">
-        <article class="card">
+        <article class="card" aria-labelledby="checkout-creator-name">
           <h3 id="checkout-creator-name">Independent Creator</h3>
           <p id="checkout-creator-bio" class="muted">Building open-source, privacy-respecting technology.</p>
           <div id="checkout-sig-status" class="muted small-text">No Ed25519 signature loaded. Verify the creator address through an independent channel.</div>
           <div class="separator"></div>
-          <p class="muted small-text"><strong>Immutable Receiving Address:</strong></p>
-          <div id="checkout-address-display" class="mono-box">Enter a validated address in Creator Studio or open a creator link (?asset=...&amp;network=...&amp;to=...)</div>
+          <p id="checkout-address-label" class="muted small-text"><strong>Immutable Receiving Address:</strong></p>
+          <div id="checkout-address-display" class="mono-box" aria-labelledby="checkout-address-label" role="group">Enter a validated address in Creator Studio or open a creator link (?asset=...&amp;network=...&amp;to=...)</div>
           <div id="checkout-contract-display" class="muted small-text hidden"></div>
           <div id="checkout-tag-display" class="notice small-text hidden"></div>
-          <div id="checkout-qr-box" class="qr-wrap">
-            <span class="muted small-text">Generate a verified payment request to render offline QR.</span>
-          </div>
+          <figure class="qr-figure">
+            <div id="checkout-qr-box" class="qr-wrap">
+              <span class="muted small-text">Generate a verified payment request to render offline QR.</span>
+            </div>
+            <figcaption id="checkout-qr-caption"></figcaption>
+          </figure>
           <h4>Chain Privacy &amp; Finality Limits</h4>
           <ul id="checkout-privacy-list" class="muted small-text"></ul>
         </article>
 
-        <article class="card">
-          <h3>Prepare Payment Request</h3>
+        <article class="card" aria-labelledby="checkout-prepare-h">
+          <h3 id="checkout-prepare-h">Prepare Payment Request</h3>
           <div class="row">
             <div class="grow">
-              <label for="donate-asset">Asset</label>
+              <label for="donate-asset">Coin</label>
               <select id="donate-asset"></select>
             </div>
             <div class="grow">
               <label for="donate-network">Network</label>
-              <select id="donate-network"></select>
+              <select id="donate-network" aria-describedby="donate-net-line"></select>
             </div>
           </div>
+          <p id="donate-net-line" class="net-line">Paying on <strong id="donate-net-name"></strong> <span id="donate-network-badge" class="net-badge"></span></p>
 
           <label for="donate-amount">Creator Donation Amount (exact coin units)</label>
-          <input id="donate-amount" inputmode="decimal" autocomplete="off" value="0.01">
-          <div class="presets" id="donate-presets" aria-label="Preset amounts"></div>
+          <input id="donate-amount" inputmode="decimal" autocomplete="off" value="0.01" aria-describedby="donate-amount-feedback">
+          <div id="donate-amount-feedback" data-status="debounce" class="muted small-text"></div>
+          <div class="presets" id="donate-presets" role="group" aria-label="Preset amounts"></div>
 
           <div class="support-box">
             <label for="maintainer-checkbox">
-              <input id="maintainer-checkbox" type="checkbox">
+              <input id="maintainer-checkbox" type="checkbox" aria-describedby="maintainer-status-box">
               <span>Include optional GhosTip maintainer support (+<strong>0.0055</strong> units of selected asset, additional to creator donation)</span>
             </label>
-            <p class="muted small-text">Fixed coin amount (not a percentage). Creator amount is never skimmed. Requires explicit donor consent and verified owner receiving address.</p>
+            <p class="muted small-text">Off by default. Fixed coin amount (not a percentage). Creator amount is never skimmed. Requires explicit donor consent and verified owner receiving address.</p>
             <div id="maintainer-status-box" class="notice small-text">Maintainer recipient address is not configured for this network. Maintainer contribution is disabled.</div>
           </div>
 
-          <div class="summary" aria-live="polite">
+          <div class="summary" role="group" aria-label="Amount summary">
             <div><span>Creator donation (100% intact)</span><strong id="sum-creator">—</strong></div>
             <div><span>Maintainer contribution (optional extra)</span><strong id="sum-maintainer">0</strong></div>
             <div class="total"><span>Total excluding chain network fees</span><strong id="sum-total">—</strong></div>
+            <div><span>Network fee</span><strong>Paid separately in your wallet</strong></div>
           </div>
+
+          <section id="checkout-review" class="review" aria-labelledby="checkout-review-h">
+            <h4 id="checkout-review-h">Review before you send</h4>
+            <p id="checkout-review-state" class="muted small-text">Draft. Press "Prepare Verified Payment Request" to lock these details.</p>
+            <dl id="checkout-review-list"></dl>
+          </section>
 
           <div class="stack">
             <button id="build-request-btn" class="button primary wide" type="button">Prepare Verified Payment Request</button>
+          </div>
+          <p id="checkout-status" data-status class="muted small-text"></p>
+          <div class="stack">
             <a id="open-wallet-uri-link" class="button wide hidden" href="#" rel="noopener noreferrer">Open in External Wallet (URI)</a>
             <button id="eip1193-send-btn" class="button wide hidden" type="button">Authorize via Injected EVM Wallet (EIP-1193)</button>
             <button id="solana-send-btn" class="button wide hidden" type="button">Authorize via Injected Solana Wallet</button>
             <button id="tronlink-send-btn" class="button wide hidden" type="button">Authorize via Injected TronLink Wallet</button>
             <button id="copy-checkout-addr-btn" class="button wide" type="button">Copy Verified Public Address</button>
           </div>
-          <p id="checkout-status" role="status" aria-live="polite" class="muted small-text"></p>
-          <div id="checkout-uri-box" class="mono-box hidden"></div>
-          <div id="checkout-warnings" class="muted small-text hidden" aria-live="polite"></div>
-          <div id="maintainer-payment-panel" class="support-box hidden" aria-live="polite"></div>
+          <div id="checkout-uri-box" class="mono-box hidden mt-10"></div>
+          <div id="checkout-warnings" class="muted small-text hidden"></div>
+          <div id="maintainer-payment-panel" class="support-box hidden"></div>
         </article>
       </div>
     </section>
@@ -267,10 +333,14 @@
         </div>
         <span class="pill">AES-256-GCM LOCAL VAULT</span>
       </div>
+      <p class="lede">Advanced. For creators who want to prove a payment arrived and keep private records on this device. You can skip this to just receive support.</p>
 
+      <details class="disclosure" id="dashboard-details">
+        <summary>Show receipt, vault and wallet-link tools <span class="hint">(advanced)</span></summary>
+        <div class="disclosure-body">
       <div class="grid-2">
-        <article class="card">
-          <h3>Verify Chain Evidence &amp; Issue Receipt</h3>
+        <article class="card" aria-labelledby="evidence-h">
+          <h3 id="evidence-h">Verify Chain Evidence &amp; Issue Receipt</h3>
           <p class="muted small-text">Bare transaction hashes are never trusted. Provide full observed chain evidence (from your own node/explorer) to verify recipient, exact token contract, amount, and finality confirmations.</p>
           <label for="evidence-json">Chain Evidence JSON</label>
           <textarea id="evidence-json" class="code-out" rows="6" placeholder='{"txHash":"...","networkId":"eip155:1","recipient":"0x...","amountAtomic":"10000000000000000","confirmations":12,"txSucceeded":true}'></textarea>
@@ -278,7 +348,7 @@
             <button id="verify-evidence-btn" class="button primary small" type="button">Verify Evidence &amp; Record Receipt</button>
             <button id="fill-sample-evidence-btn" class="button small" type="button">Load Deterministic Testnet Sample</button>
           </div>
-          <p id="evidence-status" role="status" aria-live="polite" class="muted small-text"></p>
+          <p id="evidence-status" data-status class="muted small-text"></p>
 
           <div class="separator"></div>
           <h4>Owner Maintainer Config Validator (0.0055 Policy)</h4>
@@ -290,7 +360,7 @@
             <button id="preview-owner-config-btn" class="button small" type="button" disabled>Preview in Session Checkout</button>
             <button id="reset-owner-config-btn" class="button small" type="button">Reset to Disabled Default</button>
           </div>
-          <p id="owner-config-status" role="status" aria-live="polite" class="muted small-text"></p>
+          <p id="owner-config-status" data-status class="muted small-text"></p>
 
           <div class="separator"></div>
           <h4>Inspect &amp; Verify Payment URI</h4>
@@ -298,15 +368,17 @@
           <label for="uri-verify-input" class="small-text">Payment URI to Inspect</label>
           <input id="uri-verify-input" autocomplete="off" spellcheck="false" placeholder="bitcoin:... or ethereum:... or solana:...">
           <div class="row mt-8"><button id="uri-verify-btn" class="button small" type="button">Inspect Payment URI</button></div>
-          <pre id="uri-verify-output" class="mono-box small-text scroll-out">Paste a cryptocurrency payment URI above to verify scheme, network, recipient, allowlisted token, and amount.</pre>
+          <div id="uri-verify-summary" data-status class="muted small-text"></div>
+          <pre id="uri-verify-output" class="mono-box small-text scroll-out" tabindex="0" aria-label="Payment URI inspection result">Paste a cryptocurrency payment URI above to verify scheme, network, recipient, allowlisted token, and amount.</pre>
         </article>
 
-        <article class="card">
-          <h3>Coin-Level Accounting &amp; Encrypted Backup</h3>
+        <article class="card" aria-labelledby="accounting-h">
+          <h3 id="accounting-h">Coin-Level Accounting &amp; Encrypted Backup</h3>
           <div class="table-wrap">
             <table>
+              <caption class="sr-only">Verified receipts by coin and network</caption>
               <thead>
-                <tr><th>Asset</th><th>Network</th><th>Finalized</th><th>Confirmed</th><th>Reorged</th></tr>
+                <tr><th scope="col">Asset</th><th scope="col">Network</th><th scope="col">Finalized</th><th scope="col">Confirmed</th><th scope="col">Reorged</th></tr>
               </thead>
               <tbody id="accounting-tbody">
                 <tr><td colspan="5" class="muted">No verified receipts recorded in this session yet.</td></tr>
@@ -321,6 +393,7 @@
 
           <div class="separator"></div>
           <h4>AES-256-GCM Encrypted Local Vault &amp; Backup</h4>
+          <div id="vault-env-note" class="notice small-text hidden"></div>
           <label for="vault-passphrase">Vault Passphrase (min 8 chars, PBKDF2-SHA256 310k iterations)</label>
           <input id="vault-passphrase" type="password" autocomplete="new-password" placeholder="Enter strong passphrase for local vault">
           <div class="row mt-8">
@@ -330,11 +403,14 @@
           </div>
           <div class="row mt-8">
             <button id="export-encrypted-vault-btn" class="button small" type="button">Download Encrypted Backup</button>
-            <input id="import-encrypted-vault-input" type="file" accept="application/json,.json" aria-label="Import encrypted backup">
+            <label for="import-encrypted-vault-input" class="sr-only">Import encrypted backup</label>
+            <input id="import-encrypted-vault-input" type="file" accept="application/json,.json">
           </div>
-          <p id="vault-status" role="status" aria-live="polite" class="muted small-text"></p>
+          <p id="vault-status" data-status class="muted small-text"></p>
         </article>
       </div>
+        </div>
+      </details>
     </section>
 
     <!-- MEMBERSHIPS & CROWDFUNDING -->
@@ -346,10 +422,14 @@
         </div>
         <span class="pill">NON-CUSTODIAL PRIMITIVES</span>
       </div>
+      <p class="lede">Advanced demos for supporter passes, shared payouts and matching-fund maths. They run only in your browser and never move money.</p>
 
+      <details class="disclosure" id="ecosystem-details">
+        <summary>Show membership and crowdfunding tools <span class="hint">(advanced)</span></summary>
+        <div class="disclosure-body">
       <div class="grid-2">
-        <article class="card">
-          <h3>Memberships, Signed Credentials &amp; Encrypted Delivery</h3>
+        <article class="card" aria-labelledby="membership-h">
+          <h3 id="membership-h">Memberships, Signed Credentials &amp; Encrypted Delivery</h3>
           <div class="row">
             <div class="grow">
               <label for="tier-name">Tier Name</label>
@@ -373,11 +453,11 @@
             <button id="download-ics-btn" class="button small" type="button">Download Manual Renewal .ics</button>
             <button id="obs-alert-btn" class="button small" type="button">Build Localhost OBS Alert</button>
           </div>
-          <pre id="membership-output" class="mono-box small-text scroll-out">Run any membership action above to inspect signed credentials or encrypted envelopes.</pre>
+          <pre id="membership-output" class="mono-box small-text scroll-out" tabindex="0" aria-label="Membership tool output">Run any membership action above to inspect signed credentials or encrypted envelopes.</pre>
         </article>
 
-        <article class="card">
-          <h3>Crowdfunding Splits, Quadratic Funding &amp; Governance</h3>
+        <article class="card" aria-labelledby="campaign-h">
+          <h3 id="campaign-h">Crowdfunding Splits, Quadratic Funding &amp; Governance</h3>
           <div class="row">
             <div class="grow">
               <label for="split-amount">Total Amount to Split (atomic units)</label>
@@ -396,9 +476,11 @@
             <button id="run-bounty-btn" class="button small" type="button">Test Bounty Lifecycle</button>
             <button id="check-escrow-btn" class="button small" type="button">Inspect Escrow Policies</button>
           </div>
-          <pre id="campaign-output" class="mono-box small-text scroll-out">Inspect exact BigInt multi-creator splits, CLR Quadratic Funding, and non-custodial escrow policies.</pre>
+          <pre id="campaign-output" class="mono-box small-text scroll-out" tabindex="0" aria-label="Campaign tool output">Inspect exact BigInt multi-creator splits, CLR Quadratic Funding, and non-custodial escrow policies.</pre>
         </article>
       </div>
+        </div>
+      </details>
     </section>
 
     <!-- PRIVACY, TOR/I2P & ZK CRYPTOGRAPHY -->
@@ -410,10 +492,14 @@
         </div>
         <span class="pill">HONEST LIMITS &middot; ZERO FAKE FHE</span>
       </div>
+      <p class="lede">Advanced. Check how a privacy setting or endpoint would behave, and try real zero-knowledge proofs locally. Nothing here is needed to receive support.</p>
 
+      <details class="disclosure" id="privacy-details">
+        <summary>Show privacy policy and zero-knowledge tools <span class="hint">(advanced)</span></summary>
+        <div class="disclosure-body">
       <div class="grid-2">
-        <article class="card">
-          <h3>Privacy Profile &amp; Tor/I2P Endpoint Leak Guard</h3>
+        <article class="card" aria-labelledby="privacy-h">
+          <h3 id="privacy-h">Privacy Profile &amp; Tor/I2P Endpoint Leak Guard</h3>
           <div class="row">
             <div class="grow">
               <label for="priv-profile-select">Target Privacy Profile</label>
@@ -442,11 +528,11 @@
             <button id="gen-nostr-btn" class="button small" type="button">Sign Nostr NIP-01 Event</button>
             <button id="check-privacy-contracts-btn" class="button small" type="button">Inspect GhostPay v1 &amp; PIR</button>
           </div>
-          <pre id="privacy-output" class="mono-box small-text scroll-out">Select a privacy profile or endpoint to test fail-closed enforcement.</pre>
+          <pre id="privacy-output" class="mono-box small-text scroll-out" tabindex="0" aria-label="Privacy policy output">Select a privacy profile or endpoint to test fail-closed enforcement.</pre>
         </article>
 
-        <article class="card">
-          <h3>In-Browser Zero-Knowledge Proof Qualification</h3>
+        <article class="card" aria-labelledby="zk-h">
+          <h3 id="zk-h">In-Browser Zero-Knowledge Proof Qualification</h3>
           <p class="muted small-text">Generates real secp256k1 Pedersen commitments, conservation proofs, 16-bit CDS tier-threshold proofs, and campaign-scoped LSAG anonymous voting proofs locally with zero network requests.</p>
           <div class="row">
             <div class="grow">
@@ -464,9 +550,11 @@
             <button id="run-zk-vote-btn" class="button small" type="button">Prove &amp; Verify Anonymous Vote (LSAG)</button>
             <button id="check-fhe-gate-btn" class="button small" type="button">Check FHE Qualification Gate</button>
           </div>
-          <pre id="zk-output" class="mono-box small-text scroll-out">Click a ZK verification tool above to generate and independently verify a cryptographic proof.</pre>
+          <pre id="zk-output" class="mono-box small-text scroll-out" tabindex="0" aria-label="Zero-knowledge proof output">Click a ZK verification tool above to generate and independently verify a cryptographic proof.</pre>
         </article>
       </div>
+        </div>
+      </details>
     </section>
   </main>
 
