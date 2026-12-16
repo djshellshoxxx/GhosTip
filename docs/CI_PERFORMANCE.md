@@ -57,7 +57,7 @@ both started 2026-12-11T06:02:29Z. Durations are `completed_at - started_at`, wh
   through `upload-artifact`/`download-artifact` would cost 2 to 4 s per hop. **Not adopted: it would be slower.**
   The two workflows are separate runs, so they cannot share an artifact without a `workflow_run` trigger, which is
   forbidden by the policy test in section 4.
-- Local `npm test` is now 1927 tests on the merged integration tree (131 before Wave 6). Measured on this 4-core sandbox: 86 to 142 s at host load
+- Local `npm test` is now 1954 tests on the merged integration tree (131 before Wave 6). Measured on this 4-core sandbox: 86 to 142 s at host load
   27 to 60 (earlier, with 358 tests: 14 s idle, 38 to 53 s at load 17 to 19), so the local number is not a CI prediction. The real
   CI `verify` job with 1537 tests took **34 s** (lead's run on PR #6, against 26 s before Wave 6). Single-file times: `w5-audit-gate` 4.1 s on
   round 1 (42 injected-violation runs; 101 since round 2, 8 to 12 s under load), `w5-uri-fuzz` 2.0 s, `w5-build-reproducibility` 1.8 s;
@@ -79,7 +79,7 @@ both started 2026-12-11T06:02:29Z. Durations are `completed_at - started_at`, wh
 | 10 | Cache `~/.cache/ms-playwright` and `~/.cache/pip`, key = `hashFiles('tests/e2e/requirements-ci.txt')` (`actions/cache` v4.3.0) | browser | removes the browser download from the 59 s step on a cache hit. `playwright install --with-deps` still runs (apt packages, revision check) and `pip --require-hashes` still verifies every wheel | **estimate** 15 to 30 s on a hit, unmeasured; 0 on a miss |
 | 11 | Markdown-only PRs skip every browser job through a `scope` job (not `paths-ignore`); the aggregate check still reports | browser | saves the whole browser run on docs PRs | about 2 min of wall and all browser runner minutes on docs-only PRs |
 | 12 | `workflow_dispatch` added to the browser workflow | browser | parity with pages | none |
-| 13 | New tests: `tests/security/w5-ci-workflow-policy.test.mjs` (19 rules, 112 mutants that must each trip their rule, 1 coverage check, 2 executed scope-script tests, and the executed 40-row aggregate truth table, 134 tests) | tests | CI cannot be run here, so the policy is pinned in `npm test` | none |
+| 13 | New tests: `tests/security/w5-ci-workflow-policy.test.mjs` (19 rules, 129 mutants that must each trip their rule, 1 coverage check, 2 executed scope-script tests, and the executed 40-row aggregate truth table, 151 tests) | tests | CI cannot be run here, so the policy is pinned in `npm test` | none |
 | 14 | Browser workflow: `scope`, `journeys`, a `flows` matrix (chromium, firefox, webkit) and the aggregate `Chromium, Firefox and WebKit (local fixtures)`; adds `run_ui_flows.py` and `run_a11y_audit.py`. Round 3 ran all of it on every event; **round 4 runs the matrix only on push to `main` and `workflow_dispatch`, and on a pull request `journeys` also runs the Chromium UI flows, accessibility audit and privacy tests (section 2.4)** | browser | the two new scripts would make one sequential job about 6 minutes; the round-3 matrix measured **7.8 and 8.4 min** on PR #6 because separate jobs each waited 1 to 5 min for a runner | pull request gate about 3.5 to 4 min (estimate, not yet measured on CI) instead of 7.8 to 8.4 min measured; cost: Firefox and WebKit UI-flow and accessibility regressions surface on `main`, not on the pull request |
 | 15 | The Chromium privacy browser tests run in `journeys` on pull requests and in the chromium `flows` leg on `main`: `npm run test:privacy-browser` (`tests/privacy/browser.test.mjs`, `hosting-headers.test.mjs`: 23 tests) with `GHOSTIP_REQUIRE_BROWSER_TESTS=1` | browser | `pages.yml` runs `npm test` where these Chromium tests skip loudly (no node `playwright` package), so no job ever ran them. The package is taken from the hash-verified Python wheel (`playwright/driver/package` is playwright-core 1.62.0, the version whose browsers are installed) through `NODE_PATH`, so there is no unpinned `npm install`; without a browser the step fails instead of skipping (executed locally both ways) | adds about 10 s (23 s local at load 31, x0.42) to the one runner that runs it |
 | 16 | `printf \| grep -q` replaced by a here-string in the scope classifier | browser | shellcheck SC2337: under `pipefail` a SIGPIPE from `grep -q` plus the leading `!` could classify a code change as Markdown-only (fail-open) on a list larger than the pipe buffer; reproduced by a 2999-file test, then fixed | removes a fail-open path |
@@ -101,7 +101,7 @@ docs-reading tests).
 
 ### 2.2 The single-job fast gate
 
-`verify` in `pages.yml` is the fast gate: typecheck, build, clean-tree reproducibility rebuild, 1927 tests, 7 static
+`verify` in `pages.yml` is the fast gate: typecheck, build, clean-tree reproducibility rebuild, 1954 tests, 7 static
 and bytecode gates. It needs nothing else, runs on every PR, push and dispatch, and its job id is unchanged so an
 existing required-check name still matches. The browser job has no `needs:` edge to it, so wall time stays
 `max(verify, browsers)`, not the sum.
@@ -116,7 +116,7 @@ existing required-check name still matches. The browser job has no `needs:` edge
 | Newer action majors (checkout v5 to v7, setup-node v5 to v7, cache v5/v6, upload-pages-artifact v5, deploy-pages v5) | Not adopted: unexercised on a real run. Pins keep the majors already in use so behaviour is unchanged. Upgrade as a separate, observed change |
 | Cache `node_modules` | Rejected: `npm ci` is 1 s with the setup-node cache |
 
-### 2.4 Browser job layout with the UI-flow and accessibility scripts (round 3, revised in round 4)
+### 2.4 Browser job layout with the UI-flow, UI-regression and accessibility scripts (round 3, revised in rounds 4 and 5)
 
 #### 2.4.1 Round-4 finding: the round-3 split was slower on a real run
 
@@ -130,7 +130,7 @@ counted job run time only. Local CPU timings cannot show this.
 
 The fix (lead's drafted patch, applied and then hardened here): **on a pull request the gate is one runner.** The `journeys` job already installs all three
 engines and already runs the two scripts that hard-code all three, so on `pull_request` it also runs the Chromium legs of `run_ui_flows.py`,
-`run_a11y_audit.py` and `npm run test:privacy-browser`. The three-engine `flows` matrix is kept, but only for push to `main` and `workflow_dispatch`.
+`run_a11y_audit.py`, `run_ui_regressions.py` (round 5) and `npm run test:privacy-browser`. The three-engine `flows` matrix is kept, but only for push to `main` and `workflow_dispatch`.
 
 #### 2.4.2 Layout
 
@@ -139,8 +139,8 @@ Workflow `browser-qualification.yml`, four jobs:
 | Job | Runs | Browsers installed | Needs, condition |
 | --- | --- | --- | --- |
 | `scope` | classifier only (no checkout, read-only token) | none | none |
-| `journeys` | `run_playwright.py`, `run_mobile_standalone.py` (all three engines, on every event); **on `pull_request` only**: `run_ui_flows.py` and `run_a11y_audit.py` limited to chromium, and `npm run test:privacy-browser` (three steps, each guarded by `github.event_name == 'pull_request'`) | chromium, firefox, webkit | `scope`; `if: needs.scope.outputs.code == 'true'` |
-| `flows` (matrix `chromium`, `firefox`, `webkit`, `fail-fast: false`) | `run_ui_flows.py`, `run_a11y_audit.py` for that one engine; the chromium leg also `npm run test:privacy-browser` | the matrix browser only | `scope`; `if: needs.scope.outputs.code == 'true' && github.event_name != 'pull_request'` (push to `main`, `workflow_dispatch`) |
+| `journeys` | `run_playwright.py`, `run_mobile_standalone.py` (all three engines, on every event); **on `pull_request` only**: `run_ui_flows.py`, `run_a11y_audit.py` and `run_ui_regressions.py` limited to chromium, and `npm run test:privacy-browser` (four steps, each guarded by `github.event_name == 'pull_request'`) | chromium, firefox, webkit | `scope`; `if: needs.scope.outputs.code == 'true'` |
+| `flows` (matrix `chromium`, `firefox`, `webkit`, `fail-fast: false`) | `run_ui_flows.py`, `run_a11y_audit.py`, `run_ui_regressions.py` for that one engine; the chromium leg also `npm run test:privacy-browser` | the matrix browser only | `scope`; `if: needs.scope.outputs.code == 'true' && github.event_name != 'pull_request'` (push to `main`, `workflow_dispatch`) |
 | `browsers`, named exactly **`Chromium, Firefox and WebKit (local fixtures)`** | evaluates the results by event | none | `scope`, `journeys`, `flows`; `if: always()` |
 
 The aggregate keeps the old job id and the old name, so a branch-protection rule on that name keeps matching. It receives the event through `EVENT: ${{ github.event_name }}`
@@ -154,11 +154,11 @@ and decides (a skipped required check counts as passing, which is why it runs wi
 | anything else, including `flows` = success on a PR, `flows` = skipped on a push, `code=false` on a push, a failed, cancelled or unexpectedly skipped job, a failed `scope`, an empty or unknown `code`, an unknown or empty event name | | | | | **fail** |
 
 The executed truth table has 40 rows (policy test, real script, section 4). Every script step has its own `timeout-minutes` and the guard
-`if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' }}` (plus `&& github.event_name == 'pull_request'` on the three PR-gate steps in
+`if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' }}` (plus `&& github.event_name == 'pull_request'` on the four PR-gate steps in
 `journeys`, plus `&& matrix.browser == 'chromium'` on the privacy step in `flows`), so the audit still runs after a failed flow and nothing runs after a failed install.
-`run_ui_flows.py` and `run_a11y_audit.py` print `SKIP [engine]` and exit 0 when an engine cannot launch, so each of these steps pipes the output through `tee` under
-`pipefail` and requires the exact line `UI FLOWS PASSED (browsers run: <engine>)` or `A11Y AUDIT PASSED (browsers run: <engine>)`; the policy test also checks that the
-scripts still print those lines.
+`run_ui_flows.py` and `run_a11y_audit.py` print `SKIP [engine]` and exit 0 when an engine cannot launch (`run_ui_regressions.py` prints it too but exits 2 when no engine ran), so each of these steps pipes the output through `tee` under
+`pipefail` and requires the exact line `UI FLOWS PASSED (browsers run: <engine>)`, `A11Y AUDIT PASSED (browsers run: <engine>)` or `UI REGRESSIONS PASSED (browsers run: <engine>)`; the policy test also checks that the
+scripts still print those lines. `run_ui_regressions.py` selects its engines with the same `GHOSTIP_FLOW_BROWSERS` variable as `run_ui_flows.py`.
 
 #### 2.4.3 Trade-off, stated plainly
 
@@ -168,9 +168,10 @@ scripts still print those lines.
 | Offline standalone download (`run_mobile_standalone.py`) | Chromium, Firefox, WebKit | Chromium, Firefox, WebKit |
 | UI flows (`run_ui_flows.py`, 195 checks per engine) | **Chromium only** | Chromium, Firefox, WebKit |
 | Accessibility audit (`run_a11y_audit.py`, 36 page states per engine) | **Chromium only** | Chromium, Firefox, WebKit |
+| UI regressions (`run_ui_regressions.py`, one group per round-3 review finding: 146 browser checks per engine plus 3 server checks) | **Chromium only** | Chromium, Firefox, WebKit |
 | Privacy browser tests (23 tests) | Chromium | Chromium |
 
-A Firefox-only or WebKit-only regression that the UI-flow checks or the computed-style accessibility audit would catch **is found after the merge, on `main`,
+A Firefox-only or WebKit-only regression that the UI-flow checks, the UI-regression checks or the computed-style accessibility audit would catch **is found after the merge, on `main`,
 not on the pull request.** The journeys, which exercise the mock-wallet donation path, still run on all three engines for every pull request, so an engine
 break of the core path is still caught before the merge. A change that is red only on `main` is then a follow-up fix, not a blocked merge. This was a
 deliberate choice of speed over earliest feedback, made by the lead after the 7.8 and 8.4 min measurement. If it proves costly, the engines can be moved back
@@ -189,10 +190,14 @@ local wall times are inflated 2 to 3x; CPU time is not usable because browser ch
 | `run_mobile_standalone.py` | 30 s | | | | CI measured 4 to 5 s |
 | `run_ui_flows.py` (195 checks per engine) | 345 s | 84 s | 162 s | 156 s | all three about 145 s; per engine 35 / 68 / 65 s |
 | `run_a11y_audit.py` (36 page states per engine, 0 violations) | 224 s | 41 s | 61 s | 54 s | all three about 94 s; per engine 17 / 26 / 23 s |
+| `run_ui_regressions.py` (146 browser checks + 3 server checks per engine; round 5, measured at load 11 to 15, tree `de4ce93`) | | 62 s | 79 s | 83 s | **not the x0.42 factor**: see below; about 45 s for chromium |
 | `npm run test:privacy-browser` (23 tests) | 23 s | | | | about 10 s |
 
 The calibration factor is the ratio of the CI-measured time of `run_playwright.py` (45 s) to its local time (106 s). It assumes the new
-scripts scale the same way, which is an assumption.
+scripts scale the same way, which is an assumption, and the real run showed it to be too optimistic: Chromium UI flows measured **49 s** on the runner against the
+35 s this factor predicted (section 2.4.4, run `40b1d65`). For `run_ui_regressions.py` the estimate therefore does not use the factor. Run back to back at the same host
+load (11 to 15), `run_ui_regressions.py` took 62.5 s and `run_ui_flows.py` 66.6 s locally on Chromium, a ratio of 0.94, so the CI estimate is 0.94 x 49 s = **about 46 s**
+(Firefox 79 s and WebKit 83 s locally, about 1.3 x Chromium, so about 60 s on a `flows` leg; unmeasured). The 46 s is an estimate, not a CI measurement.
 
 | Design | Gate wall | Source |
 | --- | ---: | --- |
@@ -200,6 +205,7 @@ scripts scale the same way, which is an assumption.
 | 4 scripts, one sequential job | about 5.7 to 6.5 min | estimate (120 to 130 s + 145 + 94 s + install) |
 | Round 3: `journeys` + 3-leg `flows` matrix + aggregate, on every event | **7.8 min and 8.4 min** | **measured by the lead on PR #6**, runs `18fe06e` and `f429f4b`; jobs about 2 min each, started 1 to 5 min apart, WebKit leg queued about 5 min; the round-3 estimate of 2.6 to 3.3 min ignored runner queue time |
 | **Round 4: pull request gate = `scope` + one `journeys` runner + aggregate** | **about 3.5 to 4 min (estimate); MEASURED 4 min 8 s first job start to aggregate end (see below)** | estimate: `journeys` job time about 125 s (the old single job, measured 120 to 130 s, 47 to 66 s of it the three-engine install) + 35 s UI flows + 17 s accessibility audit + 10 s privacy tests = about 190 s; plus `scope` (10 s) and the aggregate (8 s) and their queue waits, which is the part that cannot be estimated |
+| **Round 5: the same gate plus `run_ui_regressions.py` (Chromium) in `journeys`** | **about 3.9 to 4.9 min (estimate, not measured)** | the two measured round-4 runs below (3 min 8 s and 4 min 8 s, `journeys` 2 min 54 s and 3 min 24 s) plus the estimated **+46 s** for the new step. The upper end is above the 4 min target; most of the spread between the two measured runs was the `journeys` job itself (30 s) and the queues around it, not the layout |
 | Round 4, push to `main` | not measured | `scope` + slowest `flows` leg or `journeys` (about 2.4 min of work) + aggregate, plus the same queue lottery that produced 7.8 and 8.4 min. It runs after the merge, so no author or reviewer waits on it, and `deploy` in `pages.yml` does not depend on it |
 | All four scripts in parallel processes inside one job | not chosen | 4 vCPU shared by up to nine browser processes; the timeouts in these scripts are 30 s per action, and contention here is the likely cause of the flaky failures seen locally (load 30 and Playwright `click` timeouts in `tests/privacy/browser.test.mjs`); no way to measure it on a runner from here |
 
@@ -212,19 +218,67 @@ queue was small (31 s + 3 s), so the extra `scope` and aggregate hops cost about
 levers, in order: the 50 s `--with-deps` install (apt runs even on a browser-cache hit), then running the Chromium flow, accessibility and privacy legs
 concurrently with the journeys (about 45 s, rejected above for CPU contention). Both need a measured experiment before they are adopted.
 
+**Second measured run, lead-reported: PR #6, docs-only commit `68a59dd`** (same round-4 layout; the pull request as a whole still contains code, so `scope` said `code=true` and the browsers ran).
+First job start 09:42:47, aggregate end 09:45:55: **3 min 8 s**. `journeys` ran **2 min 54 s**. Queue waits were **3 to 8 s** per job, so this run shows the layout
+with no runner queue at all.
+
+| PR #6 run (round-4 layout, before the round-5 step) | First job start to aggregate end | `journeys` job | Queue waits | Creation to aggregate end |
+| --- | ---: | ---: | --- | ---: |
+| `40b1d65` | 4 min 8 s | 3 min 24 s | first job (`scope`) 4 min 40 s, then 31 s and 3 s | 8 min 49 s |
+| `68a59dd` | **3 min 8 s** | **2 min 54 s** | 3 to 8 s each | not reported |
+| round-3 layout, `18fe06e` and `f429f4b` | 7.8 and 8.4 min | about 2 min per job | 1 to 5 min between job starts | not reported |
+
+Reading: with fast runners the consolidated gate is `journeys` (2 min 54 s) plus about 14 s for the `scope` and aggregate hops, which is what the layout was meant to achieve and
+it is 4.7 to 5.3 min under the 7.8 and 8.4 min measured for the round-3 layout (the queue conditions of those runs differed). The gate time swings with the runner queue (4 min 40 s on the first job in one run, 3 s in the other), and
+that is outside the workflow. `journeys` itself varied by 30 s between the two runs (3 min 24 s against 2 min 54 s); the logs were not compared step by step here, so no
+cause is claimed (the Chromium UI flows step alone measured 49 s in the first run, against the 35 s predicted in round 4).
+
+**Round 5, `run_ui_regressions.py` in `journeys`.** Estimated cost 46 s (see the calibration note under the local table): `journeys` about 3 min 40 s to 4 min 10 s, gate about
+3 min 54 s with no queue (3 min 8 s + 46 s) and about 4 min 54 s on the slower of the two measured runs (4 min 8 s + 46 s), before any queue lottery on the first job. **This puts the
+pull request gate on or over the 4 min target** (an estimate to be replaced by a measurement from the first run with the step, checklist item 10). It is the price of running the
+round-3 regression findings on every pull request, which the lead asked for; the levers are the 50 s `--with-deps` step (section 2.5) and the Chromium legs running
+concurrently with the journeys. If the number is too high after measurement, the least damaging cut is moving this step to the `main` matrix only, which the policy test would
+require to be a deliberate edit.
+
 What remains in the pull request path is a chain of three jobs (`scope`, `journeys`, `browsers`), so up to three queue waits. Folding the aggregate away is not possible
 (a skipped or missing required check passes), and folding `scope` into `journeys` would put the API token into the job that runs the built site and the browsers,
 which section 2.1 keeps out on purpose, so neither was done. If the next real run still shows a queue wait of a minute or more per job, those are the next levers, and the
 measured number, not an estimate, should decide.
 
-Cost: runner minutes on a pull request go from about 2.2 to about 3.5 (scope 0.2, journeys 3.2, aggregate 0.2, estimate), free on a public repository.
-On `main` they are about 9 (scope 0.2, journeys 1.9, flows 1.5 + 2.4 + 2.3, aggregate 0.2). Cache: the browser cache key includes the browser (`...-all-...` for `journeys`,
+Cost: runner minutes on a pull request go from about 2.2 to about 4.2 (scope 0.1, journeys 3.7 to 4.2 with the round-5 step, aggregate 0.1; estimate, 3.0 measured before the step), free on a public repository.
+On `main` they are about 12 (scope 0.2, journeys 1.9, flows 1.5 + 2.4 + 2.3 plus the regressions step at about 0.8, 1.0 and 1.0, aggregate 0.2; estimate). Cache: the browser cache key includes the browser (`...-all-...` for `journeys`,
 `...-chromium-...` and so on for `flows`), so a `flows` leg restores only its own engine.
 
 **Found while measuring (not a CI-file defect):** on the merged tree before `8f3493e` the real run `49744834361` failed at "Verify the offline standalone
 download at 320px" because `run_mobile_standalone.py` filled `#studio-default-amount`, which W3's progressive disclosure had put into a
 collapsed `<details>`. Reproduced locally (30 s timeout), a one-line `details.open = true` made all three engines pass; the lead has fixed it on the
 integration branch. Both new scripts expand disclosures themselves.
+
+### 2.5 Evaluation, not adopted: dropping `--with-deps` on a browser-cache hit (round 5)
+
+The lead measured the "Install locked Playwright dependencies and supported browsers" step at **50 s** on the `journeys` runner (run `40b1d65`, cache restore 9 s
+before it, which suggests a cache hit). The question was whether `playwright install --with-deps chromium firefox webkit` can be reduced to `playwright install ...` on a hit.
+**Decision: not adopted. There is no measured number for the saving and no way to measure it from this session (no runner).** What is known and not known:
+
+| Question | Answer | Basis |
+| --- | --- | --- |
+| What does `--with-deps` do? | `install-deps`, then `install`. `install-deps` runs `apt-get update && apt-get install -y --no-install-recommends <every package Playwright lists for the chosen engines>` as root (through `sudo`, or `su`, when not root). It installs the **whole list unconditionally**, not just what is missing, so even on an image that has everything it still pays for `apt-get update` (a network round trip to the Ubuntu mirrors) and an apt run. `install` then skips browser revisions that are already in the cache | read from `lib/coreBundle.js` of the pinned wheel (`installDependenciesLinux`, `transformCommandsForRoot`); `--dry-run` only prints the missing packages |
+| Does the browser cache cover the apt part? | No. The cache holds `~/.cache/ms-playwright` and `~/.cache/pip`; apt packages live in the root filesystem of a fresh runner every job. Playwright's own CI guide says OS dependencies "are not cacheable" and recommends `playwright install --with-deps` | Playwright Python CI documentation, section on caching browsers |
+| What would it need on `ubuntu-24.04`? | Playwright 1.62.0 lists **79 distinct apt packages** for `ubuntu24.04-x64` over chromium (21), firefox (25), webkit (52) and its tools (12). WebKit's 52 are the largest group | read from `playwright/driver/package/lib/coreBundle.js` of the pinned wheel |
+| Does the hosted runner image already have all 79? | **Unknown.** Not measured. This sandbox is Ubuntu 24.04.5 and `playwright install-deps --dry-run chromium firefox webkit` reports only 6 missing (`libasound2-data`, `libasound2t64`, `libcups2t64`, `libxi6`, `libxrender-dev`, `libxrender1`), yet all three engines launch and pass all e2e scripts here. That proves two things only: "missing per Playwright" is not always "cannot launch", and this sandbox already had most of the list installed; it says nothing about the runner image | `install-deps --dry-run` run locally |
+| What happens if a library is missing and `--with-deps` is gone? | The engine fails to launch (Playwright raises "Missing system dependencies required to run browser <name>" when the loader reports `cannot open shared object file`). `run_playwright.py` and the other scripts then error or print `SKIP [engine]`, and the exact `PASSED (browsers run: <engine>)` line checks turn that into a red step, so it fails closed (never a silent skip). The cost is availability, not integrity: a red gate until `--with-deps` is put back. A missing library that does not stop launching (for example a font or codec) could change rendering in the accessibility or QR checks without a clear error, which is the case a launch probe cannot see | `run_ui_flows.py`, `run_a11y_audit.py`, `run_ui_regressions.py` skip paths; workflow grep checks |
+| Is there a supply-chain upside? | Yes, small: `--with-deps` runs apt as root against the mirrors with no pin. Removing it removes that unpinned step. Not a reason to adopt on its own | review |
+
+Candidate design, written down but **not implemented** (the policy test pins `playwright install --with-deps chromium firefox webkit` in `journeys`, so it would have to change together with the workflow):
+give the cache step `id: cache`; on `steps.cache.outputs.cache-hit == 'true'` run `playwright install chromium firefox webkit` (no apt), then a three-engine launch probe
+(`sync_playwright` launches each engine once, a few seconds, estimate); and run `playwright install-deps chromium firefox webkit` only if the probe fails, so every doubt falls back to
+today's behaviour. On a miss, keep `--with-deps` unchanged.
+
+Adoption criteria, to be measured before any edit, on the real runner and three times (a throw-away branch with a `workflow_dispatch`-only copy of the install steps; never merged, and
+`tests/security/w5-ci-workflow-policy.test.mjs` fails on any extra workflow file, so it cannot be merged by accident): print timestamps around (1) `playwright install --with-deps` on a
+cache hit, (2) `playwright install` on a cache hit, (3) the launch probe, and `playwright install-deps --dry-run chromium firefox webkit` (the packages the image lacks). Adopt only if the median saving is at least
+about 15 s **and** the dry run lists no package that matters for rendering (fonts, WebKit media and text libraries). If the dry run on the real image lists packages, `--with-deps` is doing real
+work there and the answer is no. Until then the 50 s stays, and the larger lever for the pull request gate is the one in 2.4.4 (running the Chromium legs concurrently), which also needs a measurement.
 
 ## 3. Pinned actions
 
@@ -252,8 +306,8 @@ can read. A PR therefore cannot poison the browser cache that `main` restores.
 - `needs:` graph read and checked: `pages.yml` has `verify` (no needs) and `deploy` (`needs: verify`, off PRs, `main` only);
   `browser-qualification.yml` has `scope` (no needs), `journeys` and `flows` (`needs: scope`; `flows` additionally skipped on `pull_request`) and `browsers` (`needs: scope, journeys, flows`, `if: always()`). No dangling references.
 - Every `uses:` matches `actions/<name>@<40 hex> # vX.Y.Z`.
-- `tests/security/w5-ci-workflow-policy.test.mjs` (134 tests, all pass) holds 19 named rules and proves each with at least one
-  mutant (a mutated copy of the real workflow text must make that rule report; `W5_CI_VERBOSE=1` prints the reason per mutant; 112 mutants, among them the browser-job ones listed after this enumeration: unpinned or third-party action,
+- `tests/security/w5-ci-workflow-policy.test.mjs` (151 tests, all pass) holds 19 named rules and proves each with at least one
+  mutant (a mutated copy of the real workflow text must make that rule report; `W5_CI_VERBOSE=1` prints the reason per mutant; 129 mutants, among them the browser-job ones listed after this enumeration: unpinned or third-party action,
   `persist-credentials: true`, full-depth checkout, `pull_request_target`/`workflow_run`, top-level permission other than
   exactly `contents: read`, a `write` scope in any job but `deploy` (including `deploy` gaining an extra scope), `${{ }}` in
   `run:`, missing timeout, floating runner, `npm ci` with scripts, unconditional or main-cancelling `cancel-in-progress`,
@@ -264,6 +318,7 @@ can read. A PR therefore cannot poison the browser cache that `main` restores.
   cap, no count comparison, a pipe into `grep -q`, or a regex that also skips TypeScript or any `docs/` file). A coverage test fails if a rule has no mutant.
 - Browser job mutants (rounds 3 and 4): aggregate renamed, a leg reusing the required name, aggregate without `always()` or not waiting for `flows`, `flows` or `journeys` not gated by `scope`, a dropped matrix browser, `fail-fast: true`, an extra job, the aggregate treating `skipped`, `cancelled`, a failed scope job or an unknown scope output as a pass, a script step without its timeout or without the `!cancelled()` guard, a script not limited to the matrix browser, a dropped or changed PASSED-line check, `pipefail` dropped, and the token leaking into the aggregate job or the scope job checking out code; and for the privacy browser step, in `journeys` and in `flows` separately: removed, run on every leg or every event, allowed after a failed install, missing `GHOSTIP_REQUIRE_BROWSER_TESTS`, no timeout, an unpinned `npm install playwright`, or the node `playwright` no longer taken from the wheel.
 - Round-4 mutants (the consolidation): the pull request gate drops the Chromium UI flows, the accessibility audit or the privacy tests; the main-only matrix drops them; a PR-gate step loses its `pull_request` guard, its `!cancelled()` guard or its timeout, or is not limited to Chromium; the `flows` matrix runs on `pull_request` again or only on it; `journeys` no longer runs on a pull request; the aggregate loses `EVENT`, ignores the event, accepts `flows` = success or skipped blindly, accepts a Markdown-only skip on a push, passes a pull request with `flows` not skipped or `journeys` not successful, or accepts an unknown or empty event.
+- Round-5 mutants (`run_ui_regressions.py`, 17): the step dropped from `journeys` or from the matrix, its `pull_request` guard removed, its `!cancelled()` guard removed or weakened to `always()`, its timeout lost (each job), the engine not limited to Chromium or to the matrix browser, the exact `UI REGRESSIONS PASSED` line check dropped or changed (each job), `pipefail` dropped (each job), the `tee` capture dropped, and `BROWSER` naming another engine than the one run.
 - The aggregate's real script is executed with `EVENT`, `SCOPE`, `CODE`, `JOURNEYS` and `FLOWS` set for 40 combinations (21 pull request, 12 push, 4 dispatch, 3 foreign events), each with a fixed expected exit status.
 - The scope step's real shell script is extracted from the workflow and executed against a `gh` shim for 15 scenarios
   (Markdown-only, code file, rename from code, truncated list, extra files, exactly 3000 and 4500 files, 0 files,
@@ -286,10 +341,10 @@ can read. A PR therefore cannot poison the browser cache that `main` restores.
 8. `GET /repos/djshellshoxxx/GhosTip/branches/main/protection` returned 404 "Branch not protected" from this session, so
    no check is currently required. Branch protection was not touched. If the lead adds it, require the exact job names
    `verify` and `Chromium, Firefox and WebKit (local fixtures)`; both always report, so neither can deadlock.
-9. Record the new `verify` duration with 1927 tests (the merged tree takes 72 to 142 s locally at host load 15 to 60; CI is expected well under that) and update section 1.
-10. Record the real wall time of the browser workflow on a pull request (target under about 4 min) and replace the round-4 estimate in section 2.4.4. If the `journeys` job alone is above about 4 min, do not add jobs: shrink steps first (for example the three-engine install cache hit rate), because every extra job adds a runner queue wait.
+9. Record the new `verify` duration with 1954 tests (the merged tree takes 72 to 142 s locally at host load 15 to 60; CI is expected well under that) and update section 1.
+10. Record the real wall time of the browser workflow on a pull request (target under about 4 min), the duration of the "Verify UI regressions (Chromium, pull request gate)" step (estimate 46 s) and the Chromium UI flows step (49 s measured), and replace the round-5 estimate in section 2.4.4. If the `journeys` job alone is above about 4 min, do not add jobs: shrink steps first (for example the three-engine install cache hit rate), because every extra job adds a runner queue wait.
     On a push to `main`, record the wall time of the matrix run too; it is not on the merge path, but a 8 min run there is still a signal about runner queues.
-11. Confirm that the `journeys` log on a pull request has `UI FLOWS PASSED (browsers run: chromium)` and `A11Y AUDIT PASSED (browsers run: chromium)`, and that each `flows` leg log on `main` ends with the same lines for its own engine. A leg or a job whose engine was removed from `playwright install` must fail instead of skipping.
+11. Confirm that the `journeys` log on a pull request has `UI FLOWS PASSED (browsers run: chromium)`, `A11Y AUDIT PASSED (browsers run: chromium)` and `UI REGRESSIONS PASSED (browsers run: chromium)` (`RAN  [chromium]: 146 checks passed, 0 failed` and `RAN  [server]: 3 checks passed, 0 failed`), and that each `flows` leg log on `main` ends with the same lines for its own engine. A leg or a job whose engine was removed from `playwright install` must fail instead of skipping.
 12. Confirm the `journeys` log on a pull request (and the chromium `flows` leg on `main`) shows `# tests 23`, `# pass 23`, `# skipped 0` for "Verify privacy browser tests" (a `# SKIP` or `are required ... but unavailable` means the wheel's node package or the browser was not found).
 13. Open a PR that breaks the Chromium UI flows on purpose (for example a failing assertion in `run_ui_flows.py`): the "Verify UI flows (Chromium, pull request gate)" step fails, the accessibility and privacy steps still run (`!cancelled()`), and the aggregate fails.
 14. Push to `main` (or dispatch) and confirm the `flows` matrix runs all three legs, the aggregate waits for them and fails if one leg is red while the other two still finish; and that a Firefox-only or WebKit-only break of the UI flows is red there and **not** on the pull request (the trade-off of section 2.4.3, to be accepted knowingly).
