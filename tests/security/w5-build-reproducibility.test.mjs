@@ -81,24 +81,41 @@ test('W5 REPRO: SHA256SUMS covers exactly the files in dist (no omissions, no da
   }
 });
 
-test(
-  'W5-07 a rebuild must not republish stale files left in dist/ (deleted docs would keep being deployed to Pages and listed in SHA256SUMS)',
-  { todo: 'owner: lead/W4 (tools/build.mjs buildDistAndSbom must rmSync(dist) first) - Low severity (CI uses a fresh checkout, local/release builds do not)' },
-  () => {
-    const w = makeWorkdir('stale');
-    try {
-      build(w.dir);
-      writeFileSync(join(w.dir, 'dist/docs/STALE_LEFTOVER.md'), 'removed from source but still published\n');
-      writeFileSync(join(w.dir, 'dist/LICENSE'), 'planted\n');
-      const sums = build(w.dir);
-      assert.ok(!existsSync(join(w.dir, 'dist/docs/STALE_LEFTOVER.md')), 'stale file survived rebuild');
-      assert.ok(!existsSync(join(w.dir, 'dist/LICENSE')), 'planted LICENSE survived rebuild (owner-only blocker bypass)');
-      assert.ok(!sums.includes('STALE_LEFTOVER'));
-    } finally {
-      rmSync(w.base, { recursive: true, force: true });
-    }
+test('W5-07 a rebuild must not republish stale files left in dist/ or .build/ (deleted docs would keep being deployed to Pages and listed in SHA256SUMS)', () => {
+  const w = makeWorkdir('stale');
+  try {
+    const clean = build(w.dir);
+    writeFileSync(join(w.dir, 'dist/docs/STALE_LEFTOVER.md'), 'removed from source but still published\n');
+    writeFileSync(join(w.dir, 'dist/LICENSE'), 'planted\n');
+    mkdirSync(join(w.dir, 'dist/planted'), { recursive: true });
+    writeFileSync(join(w.dir, 'dist/planted/x.js'), 'alert(1)\n');
+    writeFileSync(join(w.dir, '.build/esm/packages/STALE_MODULE.js'), 'export const stale = 1;\n');
+    const sums = build(w.dir);
+    assert.ok(!existsSync(join(w.dir, 'dist/docs/STALE_LEFTOVER.md')), 'stale file survived rebuild');
+    assert.ok(!existsSync(join(w.dir, 'dist/LICENSE')), 'planted LICENSE survived rebuild (owner-only blocker bypass)');
+    assert.ok(!existsSync(join(w.dir, 'dist/planted')), 'planted directory survived rebuild');
+    assert.ok(!existsSync(join(w.dir, '.build/esm/packages/STALE_MODULE.js')), 'stale .build module survived rebuild');
+    assert.ok(!sums.includes('STALE_LEFTOVER'));
+    assert.equal(sums, clean, 'rebuild after pollution must equal the clean build');
+  } finally {
+    rmSync(w.base, { recursive: true, force: true });
   }
-);
+});
+
+test('W5-07b SBOM component order is locale-independent (no localeCompare) and equals plain code-unit order of unique names', () => {
+  assert.ok(!/localeCompare/.test(read('tools/build.mjs')), 'tools/build.mjs must not use locale-dependent comparison');
+  const w = makeWorkdir('sbomorder');
+  try {
+    build(w.dir, { LANG: 'tr_TR.UTF-8', LC_ALL: 'tr_TR.UTF-8' });
+    const sbom = JSON.parse(readFileSync(join(w.dir, 'dist/sbom.cdx.json'), 'utf8'));
+    const names = sbom.components.map((c) => c.name);
+    const sorted = [...names].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    assert.deepEqual(names, sorted);
+    assert.equal(new Set(names).size, names.length);
+  } finally {
+    rmSync(w.base, { recursive: true, force: true });
+  }
+});
 
 test('W5 SUPPLY: lockfile - every package resolves from registry.npmjs.org over https with a sha512 integrity hash and a pinned version', () => {
   const lock = JSON.parse(read('package-lock.json'));
