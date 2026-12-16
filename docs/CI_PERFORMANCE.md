@@ -199,9 +199,18 @@ scripts scale the same way, which is an assumption.
 | Before Wave 6 (2 scripts, 1 job) | about 2.2 min (161 s with queue) | measured, section 1.2 |
 | 4 scripts, one sequential job | about 5.7 to 6.5 min | estimate (120 to 130 s + 145 + 94 s + install) |
 | Round 3: `journeys` + 3-leg `flows` matrix + aggregate, on every event | **7.8 min and 8.4 min** | **measured by the lead on PR #6**, runs `18fe06e` and `f429f4b`; jobs about 2 min each, started 1 to 5 min apart, WebKit leg queued about 5 min; the round-3 estimate of 2.6 to 3.3 min ignored runner queue time |
-| **Round 4: pull request gate = `scope` + one `journeys` runner + aggregate** | **about 3.5 to 4 min, not yet measured on CI** | estimate: `journeys` job time about 125 s (the old single job, measured 120 to 130 s, 47 to 66 s of it the three-engine install) + 35 s UI flows + 17 s accessibility audit + 10 s privacy tests = about 190 s; plus `scope` (10 s) and the aggregate (8 s) and their queue waits, which is the part that cannot be estimated |
+| **Round 4: pull request gate = `scope` + one `journeys` runner + aggregate** | **about 3.5 to 4 min (estimate); MEASURED 4 min 8 s first job start to aggregate end (see below)** | estimate: `journeys` job time about 125 s (the old single job, measured 120 to 130 s, 47 to 66 s of it the three-engine install) + 35 s UI flows + 17 s accessibility audit + 10 s privacy tests = about 190 s; plus `scope` (10 s) and the aggregate (8 s) and their queue waits, which is the part that cannot be estimated |
 | Round 4, push to `main` | not measured | `scope` + slowest `flows` leg or `journeys` (about 2.4 min of work) + aggregate, plus the same queue lottery that produced 7.8 and 8.4 min. It runs after the merge, so no author or reviewer waits on it, and `deploy` in `pages.yml` does not depend on it |
 | All four scripts in parallel processes inside one job | not chosen | 4 vCPU shared by up to nine browser processes; the timeouts in these scripts are 30 s per action, and contention here is the likely cause of the flaky failures seen locally (load 30 and Playwright `click` timeouts in `tests/privacy/browser.test.mjs`); no way to measure it on a runner from here |
+
+**Measured by the lead on PR #6, run for `40b1d65` (round 4 layout, first real run).** Run created 09:30:21, `verify` started 09:31:44 (queue 1 min 22 s),
+`scope` started 09:35:02 (queue **4 min 40 s**, runs 5 s), `journeys` started 09:35:38 (queue 31 s) and ran 3 min 24 s, aggregate started 09:39:05 (queue 3 s).
+First job start to aggregate end: **4 min 8 s**. Creation to aggregate end: **8 min 49 s**, of which 4 min 40 s was the runner queue for the first job, which no
+workflow layout controls. `journeys` steps: set-up and checkout 5 s, setup-node 7 s, build 2 s, cache restore 9 s, **Playwright install with `--with-deps` 50 s**,
+journeys 48 s, standalone download 4 s, **Chromium UI flows 49 s**, Chromium accessibility audit 16 s, privacy browser tests 10 s. The chain overhead after the first
+queue was small (31 s + 3 s), so the extra `scope` and aggregate hops cost about 40 s here; the queue lottery on the first job dominates. Largest remaining
+levers, in order: the 50 s `--with-deps` install (apt runs even on a browser-cache hit), then running the Chromium flow, accessibility and privacy legs
+concurrently with the journeys (about 45 s, rejected above for CPU contention). Both need a measured experiment before they are adopted.
 
 What remains in the pull request path is a chain of three jobs (`scope`, `journeys`, `browsers`), so up to three queue waits. Folding the aggregate away is not possible
 (a skipped or missing required check passes), and folding `scope` into `journeys` would put the API token into the job that runs the built site and the browsers,
