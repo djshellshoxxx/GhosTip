@@ -19,9 +19,9 @@ export interface PrivacyEvaluationInput {
   addressType?: string;
   hostedOnTorOrI2p?: boolean;
   /**
-   * Only honoured when it is a frozen gate object (see {@link isQualifiedFheGate}) with `qualified === true`, i.e. the
-   * shape returned by `createFheCapabilityGate()` once an independently audited runtime exists. `true`, strings,
-   * numbers, plain objects and anything deserialised from JSON / URL / storage are ignored (fail closed).
+   * Only honoured when it is a gate minted by {@link mintQualifiedFheGate} (module-private registry, see
+   * {@link isQualifiedFheGate}); no runtime ships, so nothing in this repository can produce one. `true`, strings,
+   * numbers, plain objects, frozen look-alikes and anything deserialised from JSON / URL / storage are ignored (fail closed).
    */
   qualifiedFheRuntime?: unknown;
 }
@@ -139,25 +139,59 @@ export function isTrailingDotOverlayHost(hostname: string): boolean {
 const FHE_GATE_SCHEMA = 'ghostip.fhe-gate.v1';
 
 /**
- * Trust test for the FHE capability gate (W5-10). A caller-supplied boolean must never unlock the confidential /
- * maximum profiles, so only a frozen plain object whose OWN DATA properties say `schema === 'ghostip.fhe-gate.v1'`,
- * `qualified === true` and which exposes `encryptConfidentialAmount` as a function is accepted. Accessors, inherited
- * flags, null-prototype objects and unfrozen look-alikes are rejected, and a throwing Proxy yields `false`.
- * `createFheCapabilityGate()` (packages/zk) always returns `qualified: false` in static browser mode, so today this is
- * never true. In-realm code that forges a perfect frozen look-alike is out of scope: same-realm script can do anything.
+ * Module-private registry of qualified FHE gates. Membership IS the trust test: an object is a qualified gate only if
+ * `mintQualifiedFheGate` created it in this realm. Shape checks (frozen, own data properties, ...) can be satisfied by
+ * any caller who copies a published gate, so they are not used.
+ */
+const QUALIFIED_FHE_GATES: WeakSet<object> = new WeakSet();
+
+export interface QualifiedFheRuntime {
+  /** The audited runtime entry point that encrypts a confidential amount. Never called by this module. */
+  encryptConfidentialAmount: (...args: never[]) => unknown;
+  /** Reference to the independent audit that qualified this runtime (report id or URL). Required, recorded verbatim. */
+  auditReference: string;
+}
+
+/**
+ * The ONLY way a gate becomes qualified. No FHE runtime ships with GhosTip: `createFheCapabilityGate()` (packages/zk)
+ * always returns `qualified: false` and nothing in packages/ or apps/ calls this function (a test scans the sources).
+ * A future, independently audited runtime must call it from its own reviewed module. The returned object is a fresh
+ * frozen copy that is added to the private set, so a clone, a prototype-derived object, a Proxy or a JSON round trip of
+ * it is NOT qualified. Same-realm code that can import this module can still call it: out of scope, that is code
+ * choosing to attest a runtime, and it is greppable.
+ */
+export function mintQualifiedFheGate(runtime: QualifiedFheRuntime): Readonly<{
+  schema: 'ghostip.fhe-gate.v1';
+  qualified: true;
+  status: string;
+  auditReference: string;
+  encryptConfidentialAmount: (...args: never[]) => unknown;
+}> {
+  if (!runtime || typeof runtime !== 'object' || typeof runtime.encryptConfidentialAmount !== 'function') {
+    throw new Error('mintQualifiedFheGate requires an object with an encryptConfidentialAmount function.');
+  }
+  const auditReference = typeof runtime.auditReference === 'string' ? runtime.auditReference.trim() : '';
+  if (auditReference === '') {
+    throw new Error('mintQualifiedFheGate requires a non-empty auditReference naming the independent audit.');
+  }
+  const gate = Object.freeze({
+    schema: FHE_GATE_SCHEMA,
+    qualified: true as const,
+    status: 'Qualified confidential runtime attached',
+    auditReference,
+    encryptConfidentialAmount: runtime.encryptConfidentialAmount,
+  });
+  QUALIFIED_FHE_GATES.add(gate);
+  return gate;
+}
+
+/**
+ * Trust test for the FHE capability gate (W5-10, INV5-F4): true only for a gate minted by `mintQualifiedFheGate`.
+ * A caller-supplied boolean or a perfect-looking frozen look-alike never unlocks the confidential / maximum profiles.
  */
 export function isQualifiedFheGate(candidate: unknown): boolean {
   try {
-    if (typeof candidate !== 'object' || candidate === null || Array.isArray(candidate)) return false;
-    if (!Object.isFrozen(candidate)) return false;
-    if (Object.getPrototypeOf(candidate) !== Object.prototype) return false;
-    const data = (key: string): unknown => {
-      const d = Object.getOwnPropertyDescriptor(candidate, key);
-      return d !== undefined && 'value' in d ? d.value : undefined;
-    };
-    return (
-      data('schema') === FHE_GATE_SCHEMA && data('qualified') === true && typeof data('encryptConfidentialAmount') === 'function'
-    );
+    return typeof candidate === 'object' && candidate !== null && QUALIFIED_FHE_GATES.has(candidate);
   } catch {
     return false;
   }

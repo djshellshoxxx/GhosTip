@@ -10,6 +10,9 @@ import {
   verifySignedProfile,
   type CreatorTarget,
   type SignedCreatorProfile,
+  cleanDisplayTextStrict,
+  normalizeInlineText,
+  refuseSecretText,
 } from '../profile/index.ts';
 import { isTrailingDotOverlayHost, isValidI2pHost, isValidTorV3OnionHost } from '../privacy/index.ts';
 
@@ -67,6 +70,12 @@ const DEFAULT_HOSTED_ORIGIN = 'https://djshellshoxxx.github.io/GhosTip';
 const CSP_DENY_FETCH =
   "default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; child-src 'none'; frame-src 'none'; " +
   "worker-src 'none'; manifest-src 'none'; media-src 'none'; font-src 'none'; connect-src 'none'";
+/**
+ * Stablecoin contract/mint lines say exactly what was checked: the address is one of GhosTip's built-in registry pins
+ * (compared in the app). Issuer identity and decimals were NOT independently verified against the issuer (docs/W1_NOTES.md).
+ */
+const REGISTRY_CHECK_NOTE = 'Checked against built-in registry (not issuer-verified)';
+const REGISTRY_CHECK_NOTE_LOWER = 'checked against built-in registry, not issuer-verified';
 const REFERRER_META = '<meta name="referrer" content="no-referrer">';
 const LINK_PRIVACY_ATTRS = 'rel="noopener noreferrer" referrerpolicy="no-referrer"';
 
@@ -85,29 +94,6 @@ export function escapeHtml(raw: string): string {
 
 /** Everything a creator-supplied display string must never carry: C0/C1 controls, BiDi marks/overrides/isolates, invisible format characters, lone surrogates (ZWNJ/ZWJ are allowed). */
 const FORBIDDEN_TEXT_GLOBAL = new RegExp(URI_TEXT_FORBIDDEN.source, 'g');
-const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
-
-/** Line-break style controls become one space; every other forbidden character is dropped; runs of spaces collapse. */
-function normalizeInlineText(raw: unknown): string {
-  return String(raw ?? '')
-    .replace(/[\t\n\v\f\r\u0085\u2028\u2029]+/g, ' ')
-    .replace(FORBIDDEN_TEXT_GLOBAL, '')
-    .replace(/ {2,}/g, ' ')
-    .trim();
-}
-
-/**
- * Validates and bounds a creator-supplied display string (name, bio, button label). Unpaired UTF-16 surrogates are
- * rejected with a clean message (they make encodeURIComponent throw URIError and are never legitimate text);
- * BiDi/control/invisible characters are stripped; the length cut is by code point so a pair is never split.
- */
-function cleanDisplayText(raw: unknown, field: string, maxCodePoints: number): string {
-  const text = String(raw ?? '');
-  if (LONE_SURROGATE.test(text)) {
-    throw new Error(`${field} contains an unpaired surrogate (malformed Unicode); remove or replace the broken character.`);
-  }
-  return Array.from(normalizeInlineText(text)).slice(0, maxCodePoints).join('');
-}
 
 /**
  * HTML text/attribute-value escaper for GENERATED snippets that creators paste into template-driven sites.
@@ -331,6 +317,7 @@ export function generateSignedBadgeSvg(input: {
   verifiedSigned: boolean;
   accentColor?: string;
 }): string {
+  refuseSecretText(input.creatorName, 'creator name');
   const name = escapeHtmlText(Array.from(normalizeInlineText(input.creatorName ?? 'Creator')).slice(0, 36).join(''));
   const asset = escapeHtmlText(input.assetId);
   const network = escapeHtmlText(Array.from(normalizeInlineText(input.networkName)).slice(0, 28).join(''));
@@ -352,10 +339,10 @@ export function generateSignedBadgeSvg(input: {
 }
 
 export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
-  const creatorName = cleanDisplayText(input.creatorName, 'Creator display name', 80);
+  const creatorName = cleanDisplayTextStrict(input.creatorName, 'creator name', 80);
   if (!creatorName) throw new Error('Creator display name is required.');
-  const bio = cleanDisplayText(input.bio, 'Creator bio', 280);
-  const customButtonLabel = cleanDisplayText(input.minimalButtonLabel, 'Button label', 80);
+  const bio = cleanDisplayTextStrict(input.bio, 'bio', 280);
+  const customButtonLabel = cleanDisplayTextStrict(input.minimalButtonLabel, 'button label', 80);
 
   const pair = getSupportedPair(input.assetId, input.networkId);
   const net = getNetwork(input.networkId);
@@ -450,7 +437,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
 
   // Mode 2: Zero-JS styled HTML donation card (optional inline SVG QR, exact network + contract/tag)
   const contractRow = safeContract
-    ? `<p style="margin:6px 0;font-size:12px;color:${muted};overflow-wrap:anywhere">Verified ${escapeHtml(pair.namespace.toUpperCase())} contract: <code>${safeContract}</code></p>`
+    ? `<p style="margin:6px 0;font-size:12px;color:${muted};overflow-wrap:anywhere">${escapeHtml(pair.namespace.toUpperCase())} contract/mint (${REGISTRY_CHECK_NOTE}): <code>${safeContract}</code></p>`
     : '';
   const tagColor = isLight ? '#7c5200' : '#f0d494';
   const tagRow = destinationTag !== undefined
@@ -495,7 +482,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
     `- **Public Address:** \`${normalizedAddress}\``,
   ];
   if (pair.contractOrMint) {
-    markdownLines.push(`- **Verified ${pair.namespace.toUpperCase()} Contract/Mint:** \`${pair.contractOrMint}\``);
+    markdownLines.push(`- **${pair.namespace.toUpperCase()} contract/mint (${REGISTRY_CHECK_NOTE_LOWER}):** \`${pair.contractOrMint}\``);
   }
   if (destinationTag !== undefined) {
     markdownLines.push(`- **Required Destination Tag:** \`${destinationTag}\``);
@@ -542,6 +529,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
       networkId: net.id,
       address: normalizedAddress,
       destinationTag: primaryTagStr,
+      ...(input.target.requireDestinationTag === true ? { requireDestinationTag: true } : {}),
       memo: input.target.memo,
     };
     const targets: CreatorTarget[] = [primaryTarget];
@@ -553,6 +541,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
         address: extra.address,
         destinationTag: extra.destinationTag,
         memo: extra.memo,
+        requireDestinationTag: extra.requireDestinationTag === true,
       });
       if (!ev.valid || !ev.normalizedAddress) {
         throw new Error(`Invalid extra target ${extra.assetId}@${extra.networkId}: ${ev.error}`);
@@ -566,6 +555,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
         networkId: extra.networkId,
         address: ev.normalizedAddress,
         destinationTag: normTag,
+        ...(extra.requireDestinationTag === true ? { requireDestinationTag: true } : {}),
         memo: extra.memo,
       });
     }
@@ -649,7 +639,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
         label: toSafeUriLabel(creatorName),
       });
       const contractLine = tPair.contractOrMint
-        ? `<p class="muted" style="margin:4px 0">Verified ${escapeHtml(tPair.namespace.toUpperCase())} contract: <code>${escapeHtml(tPair.contractOrMint)}</code></p>`
+        ? `<p class="muted" style="margin:4px 0">${escapeHtml(tPair.namespace.toUpperCase())} contract/mint (${REGISTRY_CHECK_NOTE}): <code>${escapeHtml(tPair.contractOrMint)}</code></p>`
         : '';
       const tagLine = tTag !== undefined
         ? `<p class="muted" style="margin:4px 0"><strong>Required Destination Tag:</strong> <code>${escapeHtml(tTag)}</code></p>`
@@ -700,7 +690,7 @@ h1{font-size:22px;margin:0 0 6px}
   ${signedProfileNotice}
   ${safeBio ? `<p class="muted">${safeBio}</p>` : ''}
   <p class="muted"><strong>Asset:</strong> ${safeAsset} &middot; <strong>Network:</strong> ${safeNetName}</p>
-  ${safeContract ? `<p class="muted"><strong>Verified ${escapeHtml(pair.namespace.toUpperCase())} Contract:</strong> <code>${safeContract}</code></p>` : ''}
+  ${safeContract ? `<p class="muted"><strong>${escapeHtml(pair.namespace.toUpperCase())} contract/mint (${REGISTRY_CHECK_NOTE}):</strong> <code>${safeContract}</code></p>` : ''}
   ${destinationTag !== undefined ? `<p class="warn"><strong>Required Destination Tag:</strong> <code>${escapeHtml(String(destinationTag))}</code></p>` : ''}
   ${qrSvg ? `<div style="margin:14px 0">${qrSvg}</div>` : ''}
   ${qrCaption ? `<p class="muted">${qrCaption}</p>` : ''}
@@ -741,7 +731,7 @@ code{display:block;padding:12px;background:#f3f5f5;border:1px solid #bbb;border-
   <p style="letter-spacing:.14em;font-size:12px;text-transform:uppercase">Direct Non-Custodial Crypto Support</p>
   <h1 style="margin:6px 0">${safeName}</h1>
   <p><strong>${safeAsset}</strong> on <strong>${safeNetName}</strong></p>
-  ${safeContract ? `<p style="font-size:12px">Contract: <code>${safeContract}</code></p>` : ''}
+  ${safeContract ? `<p style="font-size:12px">Contract/mint (${REGISTRY_CHECK_NOTE}): <code>${safeContract}</code></p>` : ''}
   ${destinationTag !== undefined ? `<p style="font-size:13px"><strong>Required Destination Tag:</strong> ${escapeHtml(String(destinationTag))}</p>` : ''}
   ${qrSvg ? `<div class="qr">${qrSvg}</div>` : ''}
   ${qrCaption ? `<p style="font-size:12px;color:#333">${qrCaption}</p>` : ''}

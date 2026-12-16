@@ -49,7 +49,7 @@
     }
   ],
   "errors": [
-    "generateAllEmbeds throws for a missing creator name, a name/bio/button label containing an unpaired UTF-16 surrogate, an unsupported asset/network pair, invalid receiving address or extra target, a signedProfile that fails Ed25519 verification or does not contain the validated address, and an invalid hostedOrigin.",
+    "generateAllEmbeds and generateSignedBadgeSvg throw `Refused potential secret material in <field>` when the creator name, bio or button label is, or contains, a seed phrase / private key (checked on the raw value, before the 80/280 cut; never stripped). generateAllEmbeds throws for a missing creator name, an extra target that needs a destination tag (requireDestinationTag) and has none, a name/bio/button label containing an unpaired UTF-16 surrogate, an unsupported asset/network pair, invalid receiving address or extra target, a signedProfile that fails Ed25519 verification or does not contain the validated address, and an invalid hostedOrigin.",
     "sanitizeHostedOrigin throws for malformed URLs, embedded credentials, trailing-dot overlay hosts, hostnames outside letters/digits/dot/hyphen, paths containing ! ' ( ) * [ ], invalid Tor v3 .onion / I2P hosts and non-https non-local origins."
   ],
   "runtimeRequirements": [
@@ -66,7 +66,8 @@
     "tests/unit/qr-roundtrip.test.mjs",
     "tests/unit/w2-embed-hardening.test.mjs",
     "tests/unit/w2-qr-decode.test.mjs",
-    "tests/unit/w2-qr-plan.test.mjs"
+    "tests/unit/w2-qr-plan.test.mjs",
+    "tests/unit/w2-round4.test.mjs"
   ],
   "vectors": []
 }
