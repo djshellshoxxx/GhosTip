@@ -57,7 +57,7 @@
   "runtimeRequirements": [
     "ECMAScript 2022 runtime (native BigInt, Uint8Array)",
     "WHATWG URL (new URL)",
-    "WebCrypto (globalThis.crypto.getRandomValues; crypto.subtle for AES-GCM/PBKDF2 where noted)"
+    "WebCrypto (globalThis.crypto.getRandomValues, used by noble key generation)"
   ],
   "determinism": [
     "clock",
