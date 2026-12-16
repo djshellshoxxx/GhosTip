@@ -85,6 +85,52 @@ export function toEip55Checksum(addressLowerHex40: string): string {
   return out;
 }
 
+/**
+ * Human hint naming the chain an address most likely belongs to, so a wrong-network or
+ * wrong-chain paste fails with an actionable error instead of a bare "invalid checksum".
+ */
+const FOREIGN_BASE58_VERSIONS: ReadonlyMap<number, string> = new Map([
+  [0x00, 'a Bitcoin mainnet P2PKH address'],
+  [0x05, 'a Bitcoin mainnet P2SH address'],
+  [0x6f, 'a Bitcoin testnet P2PKH address'],
+  [0xc4, 'a Bitcoin testnet P2SH address (Dogecoin testnet shares this version byte)'],
+  [0x1e, 'a Dogecoin mainnet P2PKH address'],
+  [0x16, 'a Dogecoin mainnet P2SH address'],
+  [0x71, 'a Dogecoin testnet P2PKH address'],
+  [0x30, 'a Litecoin P2PKH address'],
+  [0x32, 'a Litecoin P2SH address'],
+  [0x3a, 'a Litecoin testnet P2SH address'],
+  [0x4c, 'a Dash P2PKH address'],
+  [0x10, 'a Dash P2SH address'],
+  [0x41, 'a TRON address'],
+]);
+
+function describeForeignBase58(ver: number): string {
+  const hint = FOREIGN_BASE58_VERSIONS.get(ver);
+  return hint ? ` (this looks like ${hint})` : '';
+}
+
+const FOREIGN_BECH32_HRPS: ReadonlyMap<string, string> = new Map([
+  ['bc', 'Bitcoin mainnet SegWit'],
+  ['tb', 'Bitcoin testnet SegWit'],
+  ['bcrt', 'Bitcoin regtest SegWit'],
+  ['ltc', 'Litecoin SegWit'],
+  ['tltc', 'Litecoin testnet SegWit'],
+  ['bnb', 'BNB Beacon Chain'],
+  ['cosmos', 'Cosmos'],
+  ['bitcoincash', 'Bitcoin Cash CashAddr'],
+]);
+
+function describeForeignBech32(addr: string): string | undefined {
+  const lower = addr.toLowerCase();
+  if (addr !== lower && addr !== addr.toUpperCase()) return undefined;
+  const sep = lower.lastIndexOf('1');
+  if (sep <= 0) return undefined;
+  const hrp = lower.slice(0, sep);
+  if (!/^[a-z]{1,16}$/.test(hrp) || !/^[02-9ac-hj-np-z]{6,}$/.test(lower.slice(sep + 1))) return undefined;
+  return FOREIGN_BECH32_HRPS.get(hrp);
+}
+
 export function validateBtcAddress(address: string, testnet: boolean): ValidationResult {
   const addr = address.trim();
   const warnings: string[] = [];
@@ -147,6 +193,15 @@ export function validateBtcAddress(address: string, testnet: boolean): Validatio
     }
   }
 
+  const foreignBech32 = describeForeignBech32(addr);
+  if (foreignBech32) {
+    return {
+      valid: false,
+      error: `This is a ${foreignBech32} address, not a Bitcoin ${testnet ? 'testnet (tb1...)' : 'mainnet (bc1...)'} address.`,
+      warnings,
+    };
+  }
+
   // Base58Check (P2PKH / P2SH)
   try {
     const decoded = b58check.decode(addr);
@@ -160,7 +215,7 @@ export function validateBtcAddress(address: string, testnet: boolean): Validatio
     if (!allowed.includes(ver)) {
       return {
         valid: false,
-        error: `Bitcoin Base58 version byte 0x${ver.toString(16)} does not match ${testnet ? 'testnet' : 'mainnet'}.`,
+        error: `Bitcoin Base58 version byte 0x${ver.toString(16)}${describeForeignBase58(ver)} does not match ${testnet ? 'testnet' : 'mainnet'}.`,
         warnings,
       };
     }
@@ -178,6 +233,14 @@ export function validateBtcAddress(address: string, testnet: boolean): Validatio
 export function validateDogeAddress(address: string, testnet: boolean): ValidationResult {
   const addr = address.trim();
   const warnings: string[] = [];
+  const foreignBech32 = describeForeignBech32(addr);
+  if (foreignBech32) {
+    return {
+      valid: false,
+      error: `This is a ${foreignBech32} address, not a Dogecoin address (Dogecoin has no Bech32 format).`,
+      warnings,
+    };
+  }
   try {
     const decoded = b58check.decode(addr);
     if (decoded.length !== 21) {
@@ -188,7 +251,7 @@ export function validateDogeAddress(address: string, testnet: boolean): Validati
     if (!allowed.includes(ver)) {
       return {
         valid: false,
-        error: `Dogecoin address prefix byte 0x${ver.toString(16)} does not match ${testnet ? 'testnet' : 'mainnet'}.`,
+        error: `Dogecoin address prefix byte 0x${ver.toString(16)}${describeForeignBase58(ver)} does not match ${testnet ? 'testnet' : 'mainnet'}.`,
         warnings,
       };
     }
@@ -256,17 +319,28 @@ export function validateXmrAddress(address: string, testnet: boolean): Validatio
     const prefix = payload[0]!;
     // Mainnet: 18 (0x12) standard, 19 (0x13) integrated, 42 (0x2a) subaddress
     // Stagenet: 24 (0x18) standard, 25 (0x19) integrated, 36 (0x24) subaddress
-    const prefixMap: Record<number, { net: 'main' | 'stage'; type: 'standard' | 'integrated' | 'subaddress'; len: number }> = {
+    // Testnet: 53 (0x35) standard, 54 (0x36) integrated, 63 (0x3f) subaddress (recognized only to give a precise error)
+    const prefixMap: Record<number, { net: 'main' | 'stage' | 'test'; type: 'standard' | 'integrated' | 'subaddress'; len: number }> = {
       0x12: { net: 'main', type: 'standard', len: 69 },
       0x13: { net: 'main', type: 'integrated', len: 77 },
       0x2a: { net: 'main', type: 'subaddress', len: 69 },
       0x18: { net: 'stage', type: 'standard', len: 69 },
       0x19: { net: 'stage', type: 'integrated', len: 77 },
       0x24: { net: 'stage', type: 'subaddress', len: 69 },
+      0x35: { net: 'test', type: 'standard', len: 69 },
+      0x36: { net: 'test', type: 'integrated', len: 77 },
+      0x3f: { net: 'test', type: 'subaddress', len: 69 },
     };
     const meta = prefixMap[prefix];
     if (!meta || meta.len !== decoded.length) {
       return { valid: false, error: `Unsupported or malformed Monero prefix byte 0x${prefix.toString(16)}.`, warnings };
+    }
+    if (meta.net === 'test') {
+      return {
+        valid: false,
+        error: 'Monero testnet addresses are not supported; use a mainnet (4.../8...) or stagenet address.',
+        warnings,
+      };
     }
     if ((testnet && meta.net !== 'stage') || (!testnet && meta.net !== 'main')) {
       return {
@@ -298,6 +372,9 @@ export function validateXmrAddress(address: string, testnet: boolean): Validatio
     }
     if (meta.type === 'standard') {
       warnings.push('Monero primary address detected; prefer a unique subaddress (8...) per campaign or storefront to limit address correlation.');
+    }
+    if (meta.type === 'integrated') {
+      warnings.push('Monero integrated address embeds an 8-byte payment ID shared by every donor; prefer a unique subaddress (8...) so payments stay unlinkable.');
     }
     return {
       valid: true,
@@ -398,11 +475,13 @@ export function decodeXrpCanonicalAccount(
       };
     }
 
-    // X-Address (35 bytes): 0x05 0x44 (mainnet) or 0x05 0x93 (testnet)
-    if (payload[0] !== 0x05 || (payload[1] !== 0x44 && payload[1] !== 0x93)) {
+    // X-Address (35 bytes, XLS-5d): prefix 0x05 0x44 (mainnet, "X...") or 0x04 0x93 (testnet/devnet, "T...")
+    const isXMain = payload[0] === 0x05 && payload[1] === 0x44;
+    const isXTestPrefix = payload[0] === 0x04 && payload[1] === 0x93;
+    if (!isXMain && !isXTestPrefix) {
       return { valid: false, error: 'Invalid XRP X-Address prefix bytes.' };
     }
-    const isXTest = payload[1] === 0x93;
+    const isXTest = isXTestPrefix;
     if (isXTest !== testnet) {
       return {
         valid: false,
@@ -452,7 +531,18 @@ export function validateXrpAddress(target: ReceivingTarget, testnet: boolean): V
   if (!decoded.valid) {
     return { valid: false, error: decoded.error, warnings };
   }
+  const requireTag = target.requireDestinationTag === true;
+  const noTagWarning =
+    'No destination tag is set. If this XRP address belongs to an exchange or custodial service, a destination tag is required; payments without it can be lost or credited to no one.';
   if (decoded.addressType === 'classic') {
+    if (requireTag && tagCheck.tag === undefined) {
+      return {
+        valid: false,
+        error: 'A destination tag is required for this XRP recipient (exchange/custodial deposit); none was provided.',
+        warnings,
+      };
+    }
+    if (tagCheck.tag === undefined) warnings.push(noTagWarning);
     return {
       valid: true,
       normalizedAddress: addr,
@@ -477,6 +567,14 @@ export function validateXrpAddress(target: ReceivingTarget, testnet: boolean): V
       warnings,
     };
   }
+  if (requireTag && embeddedTag === undefined) {
+    return {
+      valid: false,
+      error: 'A destination tag is required for this XRP recipient (exchange/custodial deposit); this X-address embeds none.',
+      warnings,
+    };
+  }
+  if (embeddedTag === undefined) warnings.push(noTagWarning);
   return {
     valid: true,
     normalizedAddress: addr,
