@@ -111,7 +111,8 @@ export function detectCapabilities(): Capabilities {
     secureContext: secure,
     clipboardApi: secure && probe(() => typeof navigator.clipboard?.writeText === 'function', false),
     subtleCrypto: probe(() => typeof globalThis.crypto?.subtle?.importKey === 'function', false),
-    indexedDb: probe(() => typeof indexedDB !== 'undefined' && indexedDB !== null, false),
+    // Read by key (not by identifier) so a SecurityError getter is contained and this file never touches IndexedDB itself.
+    indexedDb: probe(() => Reflect.get(globalThis, 'indexedDB') != null, false),
   };
 }
 
@@ -119,9 +120,9 @@ export function detectCapabilities(): Capabilities {
 // Copy with graceful fallback
 // ---------------------------------------------------------------------------------------------
 
+/** Fixed text: no browser/OS sniffing, which would only add to the fingerprinting surface for a hint. */
 export function copyShortcutHint(): string {
-  const mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
-  return mac ? 'Press ⌘C (Cmd+C) to copy' : 'Press Ctrl+C to copy (on a phone: long-press the selected text, then Copy)';
+  return 'press Ctrl+C (Cmd+C on a Mac) to copy; on a phone, long-press the selected text and tap Copy';
 }
 
 export function selectElementText(el: HTMLElement): void {
@@ -149,12 +150,14 @@ function legacyExecCopy(): boolean {
   }
 }
 
+export type CopyResult = 'copied' | 'fallback' | 'selected';
+
 /**
- * Copies `text`. Returns 'copied' only when the browser confirmed a copy; 'selected' means the text
- * is highlighted in `selectTarget` for the user to copy manually (Clipboard API missing/denied and
- * execCommand refused). Must be called from a user gesture handler.
+ * Copies `text`. 'copied' = the Clipboard API confirmed. 'fallback' = only the legacy execCommand path reported
+ * success (its return value is unreliable on some browsers, so the text is left selected too). 'selected' = the text
+ * is highlighted in `selectTarget` for the user to copy manually. Must be called from a user gesture handler.
  */
-export async function copyText(text: string, selectTarget: HTMLElement): Promise<'copied' | 'selected'> {
+export async function copyText(text: string, selectTarget: HTMLElement): Promise<CopyResult> {
   const caps = detectCapabilities();
   if (caps.clipboardApi) {
     try {
@@ -170,7 +173,7 @@ export async function copyText(text: string, selectTarget: HTMLElement): Promise
     selectTarget instanceof HTMLInputElement || selectTarget instanceof HTMLTextAreaElement
       ? selectTarget.value === text
       : sel.replace(/\s+/g, '') === text.replace(/\s+/g, '');
-  if (selectionMatches && legacyExecCopy()) return 'copied';
+  if (selectionMatches && legacyExecCopy()) return 'fallback';
   if (!selectionMatches) {
     // Visible element does not contain exactly `text`: copy from a hidden scratch field instead.
     const scratch = document.createElement('textarea');
@@ -184,7 +187,7 @@ export async function copyText(text: string, selectTarget: HTMLElement): Promise
     const ok = legacyExecCopy();
     scratch.remove();
     selectElementText(selectTarget);
-    if (ok) return 'copied';
+    if (ok) return 'fallback';
   }
   return 'selected';
 }
@@ -195,16 +198,21 @@ export async function copyWithFeedback(
   statusEl: HTMLElement,
   okMsg: string,
   subject = 'text'
-): Promise<'copied' | 'selected'> {
+): Promise<CopyResult> {
   const result = await copyText(text, selectTarget);
   if (result === 'copied') {
     setStatus(statusEl, 'ok', okMsg);
-  } else {
-    const why = detectCapabilities().secureContext
-      ? 'Your browser blocked automatic copying.'
-      : 'This page is not in a secure context (https), so the browser blocks the Copy button. That is normal on I2P.';
-    setStatus(statusEl, 'info', `Clipboard blocked; ${subject} selected. ${why} ${copyShortcutHint()}.`);
+    return result;
   }
+  const why = detectCapabilities().secureContext
+    ? 'Your browser blocked automatic copying.'
+    : 'This page is not in a secure context (https), so the browser blocks the Copy button. That is normal on I2P.';
+  const tried = result === 'fallback' ? ' A fallback copy was also sent, so it may already be on your clipboard.' : '';
+  setStatus(
+    statusEl,
+    'info',
+    `Clipboard blocked; ${subject} selected. ${why}${tried} If pasting gives nothing: ${copyShortcutHint()}.`
+  );
   return result;
 }
 
@@ -246,10 +254,13 @@ export function announce(message: string, assertive = false): void {
 export function watchStatusRegions(root: ParentNode = document): void {
   politeRegion = makeRegion('a11y-live-polite', 'status');
   assertiveRegion = makeRegion('a11y-live-assertive', 'alert');
-  const timers = new WeakMap<Element, number>();
+  // Environments without MutationObserver (very old or scripted engines) keep the visible messages; only the mirroring is skipped.
+  if (typeof MutationObserver !== 'function') return;
+  const timers = new Map<Element, number>();
   const lastDebounced = new WeakMap<Element, string>();
 
   const flush = (host: HTMLElement) => {
+    timers.delete(host);
     const msg = (host.textContent ?? '').replace(/\s+/g, ' ').trim();
     if (!msg) {
       lastDebounced.delete(host);
@@ -259,6 +270,14 @@ export function watchStatusRegions(root: ParentNode = document): void {
     if (debounced) {
       if (lastDebounced.get(host) === msg) return;
       lastDebounced.set(host, msg);
+    } else {
+      // An explicit action result outranks as-you-type validation that is still waiting to be spoken.
+      for (const [el, timer] of timers) {
+        if ((el as HTMLElement).dataset.status === 'debounce') {
+          window.clearTimeout(timer);
+          timers.delete(el);
+        }
+      }
     }
     announce(msg, !debounced && host.classList.contains('banner-err'));
   };

@@ -1505,7 +1505,6 @@ function showLinkLoaded(name: string, assetId: AssetId, networkId: string): void
   banner.classList.remove('hidden');
 }
 
-/** Opens the collapsed advanced section (or details ancestor) that a #hash / nav link points at. */
 /** Plain-language result of the payment URI inspector, including the "network was guessed" and parser warnings. */
 type UriInspection = ReturnType<typeof parsePaymentUri> & { networkAssumed?: boolean; warnings?: string[] };
 
@@ -1532,6 +1531,7 @@ function renderUriInspection(el: HTMLElement, res: UriInspection): void {
   setStatus(el, res.networkAssumed || extra.length > 0 ? 'info' : 'ok', parts.join(' '));
 }
 
+/** Opens the collapsed advanced section (or details ancestor) that a #hash / nav link points at. */
 function openDisclosureForHash(): void {
   const raw = location.hash.slice(1);
   if (!raw || raw.includes('=')) return;
@@ -1670,7 +1670,7 @@ function applyEnvironmentNotices(caps: Capabilities): void {
         ? 'Your browser has turned off some features for this page (for example in a private window). '
         : 'This page is not in a secure context (https), which is normal on I2P and some .onion setups. ') +
       `Creating and copying a widget still works. What changes: ${limits.join('; ')}. ` +
-      `${copyShortcutHint()}.`;
+      `To copy by hand, ${copyShortcutHint()}.`;
     notice.classList.remove('hidden');
   }
   if (!caps.subtleCrypto || !caps.indexedDb) {
@@ -1679,14 +1679,19 @@ function applyEnvironmentNotices(caps: Capabilities): void {
       ? 'Encrypted storage needs your browser\'s WebCrypto, which browsers only turn on in a secure context (an https page, localhost, or a .onion address in Tor Browser). This page is not one, which is normal on I2P. Open GhosTip over https or from a local copy of the files to use the vault. Your widget, QR code and checkout are not affected.'
       : 'This browser has blocked local storage for this page, so the browser vault cannot be used. Your widget, QR code and checkout are not affected.';
     vaultNote.classList.remove('hidden');
-    for (const id of ['save-idb-vault-btn', 'load-idb-vault-btn']) $(id).setAttribute('aria-disabled', 'true');
-    if (!caps.indexedDb) $('clear-idb-vault-btn').setAttribute('aria-disabled', 'true');
-    if (!caps.subtleCrypto) {
-      $('export-encrypted-vault-btn').setAttribute('aria-disabled', 'true');
-      $('import-encrypted-vault-input').setAttribute('aria-disabled', 'true');
-    }
+    // Buttons stay clickable (pressing one explains what is wrong, in the status line); focusing one reads the reason first.
+    const affected = ['save-idb-vault-btn', 'load-idb-vault-btn'];
+    if (!caps.indexedDb) affected.push('clear-idb-vault-btn');
+    if (!caps.subtleCrypto) affected.push('export-encrypted-vault-btn', 'import-encrypted-vault-input');
+    for (const id of affected) describeBy($(id), 'vault-env-note');
   }
-  if (!caps.subtleCrypto) $('encrypt-newsletter-btn').setAttribute('aria-disabled', 'true');
+  if (!caps.subtleCrypto) describeBy($('encrypt-newsletter-btn'), 'vault-env-note');
+}
+
+function describeBy(el: HTMLElement, id: string): void {
+  const ids = new Set((el.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean));
+  ids.add(id);
+  el.setAttribute('aria-describedby', Array.from(ids).join(' '));
 }
 
 /**
@@ -2049,7 +2054,7 @@ function init(): void {
         url,
         linkField,
         $('profile-crypto-status'),
-        `Shareable profile link copied (${url.length} characters, private keys excluded). It is also shown in the field below.`,
+        `Share link ready and copied (${url.length} characters, private keys excluded). It is also shown in the field below.`,
         'share link'
       );
     } catch (err) {

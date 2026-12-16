@@ -377,7 +377,7 @@ label .hint { display: block; margin: 2px 0 0; }
 .qr-wrap {
   display: flex;
   justify-content: center;
-  padding: 12px;
+  padding: 4px; /* decorative only: keep the width for QR modules on narrow screens */
   background: var(--input-bg);
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -386,9 +386,9 @@ label .hint { display: block; margin: 2px 0 0; }
 .qr-wrap svg {
   display: block;
   width: 100%;
-  max-width: 232px;
+  max-width: 252px;
   height: auto;
-  padding: 12px;
+  padding: 18px; /* 2-module border built into the SVG + 18px frame >= 4-module quiet zone for any real payload (module <= 8.7px) */
   background: #fff;
   border-radius: 8px;
   forced-color-adjust: none;
