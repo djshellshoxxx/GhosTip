@@ -101,3 +101,23 @@ export function isRelativeUrl(u) {
 export function isWebScheme(u) {
   return /^(?:https?|wss?|ftp):/i.test(u) || u.startsWith('//');
 }
+
+/**
+ * LOUD skip for the browser-backed tests (R10). `npm test` / CI do not install node `playwright` + Chromium, so these
+ * tests would otherwise vanish quietly. When unavailable this (1) writes a banner to stderr, (2) returns the reason used
+ * as the TAP `# SKIP <reason>` text, and (3) when GHOSTIP_REQUIRE_BROWSER_TESTS=1 registers a FAILING test so a pipeline
+ * that is supposed to measure these claims cannot go green without them.
+ * `test` is node:test's `test`; `fail` is assert.fail. Dependency-free.
+ */
+export function announceBrowserSkip(label, skipReason, test, fail) {
+  if (!skipReason) return undefined;
+  const msg =
+    `${label} SKIPPED (${skipReason}). ENVIRONMENTAL LIMIT: the browser-measured privacy claims in docs/PRIVACY_CLAIMS.md ` +
+    `were NOT re-verified by this run. Install node "playwright" + a Chromium build and run: npm run test:privacy-browser`;
+  process.stderr.write(`\n!!! ${msg}\n`);
+  console.log(`# SKIP ${msg}`);
+  if (process.env.GHOSTIP_REQUIRE_BROWSER_TESTS === '1') {
+    test(`${label} are required (GHOSTIP_REQUIRE_BROWSER_TESTS=1) but unavailable`, () => fail(msg));
+  }
+  return msg;
+}

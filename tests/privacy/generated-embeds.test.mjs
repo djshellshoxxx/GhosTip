@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { generateAllEmbeds } from '../../.build/esm/packages/embed/index.js';
+import { generateCreatorKeypair, signCreatorProfile } from '../../.build/esm/packages/profile/index.js';
 import {
   scanTags,
   allTagNames,
@@ -98,6 +99,11 @@ for (const v of variants()) {
     assert.equal(f.loading, 'lazy');
     const sandbox = new Set((f.sandbox ?? '').split(/\s+/).filter(Boolean));
     assert.deepEqual([...sandbox].sort(), ['allow-popups', 'allow-scripts']);
+    // P7: the only delegated permission is clipboard-write (so the widget's copy button works inside the sandbox).
+    assert.equal(f.allow, 'clipboard-write', 'iframe allow= must delegate clipboard-write and nothing else');
+    for (const bad of ['allowfullscreen', 'allowpaymentrequest', 'credentialless', 'csp', 'srcdoc', 'name']) {
+      assert.equal(f[bad], undefined, `iframe must not carry ${bad}`);
+    }
     assert.ok(!sandbox.has('allow-same-origin'), 'sandbox must not allow-same-origin together with allow-scripts');
     assert.match(f.src, /\/widget\.html#profile=[A-Za-z0-9_-]+$/, 'profile travels in the fragment (never sent to the host)');
     assert.doesNotMatch(f.src, /[?]/, 'no query string on iframe src');
@@ -186,3 +192,47 @@ test('markdown snippet: one text link, no images/HTML/autolinks that auto-fetch'
     assert.doesNotMatch(md, /javascript:/i);
   }
 });
+
+// F2: multi-target signed-profile / extraTargets variants (the standalone page renders extra anchors inside <details>).
+const ETH = { assetId: 'ETH', networkId: 'eip155:1', address: '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed' };
+const SOL = { assetId: 'SOL', networkId: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', address: 'vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36ZEGQp' };
+
+function multiTargetVariants() {
+  const kp = generateCreatorKeypair();
+  const signed = signCreatorProfile(
+    {
+      schema: 'ghostip.profile.v1',
+      id: 'p1',
+      name: 'Alice',
+      bio: 'multi',
+      targets: [{ assetId: 'BTC', networkId: BTC.networkId, address: BTC.target.address }, ETH, SOL],
+      updatedAtIso: '2026-01-01T00:00:00.000Z',
+    },
+    kp.privateKeyHex
+  );
+  return [
+    { label: 'signedProfile', ...BTC, creatorName: 'Alice', signedProfile: signed },
+    { label: 'extraTargets', ...BTC, creatorName: 'Alice', extraTargets: [ETH, SOL] },
+  ];
+}
+
+for (const v of multiTargetVariants()) {
+  test(`embed[multi-target ${v.label}]: every <a> in every HTML field (incl. extra-target wallet links) has rel + referrerpolicy and a wallet-URI/https href`, () => {
+    const e = generateAllEmbeds(v);
+    assert.match(e.standaloneHtmlFile, /Additional Supported Cryptocurrencies \(2\)/, 'extra targets are rendered');
+    let anchors = 0;
+    for (const key of [...ZERO_JS_KEYS, 'standaloneHtmlFile', 'printableQrPosterHtml']) {
+      for (const a of scanTags(e[key], 'a')) {
+        anchors++;
+        const rel = (a.attrs.rel ?? '').toLowerCase().split(/\s+/);
+        assert.ok(rel.includes('noopener') && rel.includes('noreferrer'), `${key}: <a href="${(a.attrs.href ?? '').slice(0, 30)}"> rel`);
+        assert.equal(a.attrs.referrerpolicy, 'no-referrer', `${key}: <a> referrerpolicy`);
+        assert.match(a.attrs.href ?? '', /^(?:https?:|\.\/|bitcoin:|ethereum:|solana:)/i, `${key}: href scheme`);
+      }
+    }
+    const standaloneAnchors = scanTags(e.standaloneHtmlFile, 'a');
+    assert.ok(standaloneAnchors.length >= 3, `standalone has the primary wallet link plus the two extra-target links (got ${standaloneAnchors.length})`);
+    assert.ok(standaloneAnchors.some((a) => /^ethereum:/.test(a.attrs.href)) && standaloneAnchors.some((a) => /^solana:/.test(a.attrs.href)));
+    assert.ok(anchors >= 5);
+  });
+}

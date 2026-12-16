@@ -14,6 +14,11 @@
  * - Every function is pure over an injected environment (default: globalThis) and read-only. It NEVER
  *   writes to any storage (no probe keys, no probe databases): zero persistence without user consent.
  * - Getters that throw are contained and reported as "blocked".
+ * - Total: no function in this module throws on any input (hostile Proxies, revoked proxies, throwing getters,
+ *   null-prototype objects, primitives). The only deliberate throw is requireSubtleCrypto(), which throws exactly
+ *   WebCryptoUnavailableError.
+ * - Presence tests are type-checked, not truthiness checks: a junk `crypto.subtle = 'yes'` or `indexedDB = 1` does not
+ *   count as available.
  * - Nothing here touches the network.
  */
 
@@ -59,8 +64,8 @@ export class WebCryptoUnavailableError extends Error {
 
 const WEBCRYPTO_MESSAGE =
   'Encryption (AES-256-GCM / PBKDF2) needs the browser WebCrypto API, which browsers only expose in a secure context. ' +
-  'This page is not one (for example a plain http:// I2P eepsite or LAN address). Open it over https://, localhost, ' +
-  'or a .onion address in Tor Browser, or generate the encrypted backup on a secure origin. Signing, QR codes and ' +
+  'This page is not one (for example a plain http:// I2P eepsite or LAN address). Open it over https:// or localhost ' +
+  '(Tor Browser may also treat a .onion address as secure), or generate the encrypted backup on a secure origin. Signing, QR codes and ' +
   'plain (unencrypted) public exports still work here.';
 
 function safeGet(obj: unknown, key: string): { ok: true; value: unknown } | { ok: false } {
@@ -72,10 +77,23 @@ function safeGet(obj: unknown, key: string): { ok: true; value: unknown } | { ok
   }
 }
 
+const isObjectLike = (v: unknown): v is object => (typeof v === 'object' && v !== null) || typeof v === 'function';
+
+/** The four SubtleCrypto methods the vault / backup / membership code calls. Reading them performs no operation. */
+const SUBTLE_METHODS = ['importKey', 'deriveKey', 'encrypt', 'decrypt'] as const;
+
+function isUsableSubtle(value: unknown): value is SubtleCrypto {
+  if (!isObjectLike(value)) return false;
+  return SUBTLE_METHODS.every((m) => {
+    const got = safeGet(value, m);
+    return got.ok && typeof got.value === 'function';
+  });
+}
+
 function storageStatus(env: unknown, key: string): StorageStatus {
   const got = safeGet(env, key);
   if (!got.ok) return 'blocked';
-  return got.value === undefined || got.value === null ? 'unavailable' : 'available';
+  return isObjectLike(got.value) ? 'available' : 'unavailable';
 }
 
 export function probeCapabilities(env: CapabilityEnvironment = globalThis as unknown as CapabilityEnvironment): CapabilityReport {
@@ -89,7 +107,7 @@ export function probeCapabilities(env: CapabilityEnvironment = globalThis as unk
   const clip = safeGet(nav.ok ? nav.value : undefined, 'clipboard');
   const writeText = safeGet(clip.ok ? clip.value : undefined, 'writeText');
 
-  const subtleCrypto = subtle.ok && subtle.value !== undefined && subtle.value !== null;
+  const subtleCrypto = subtle.ok && isUsableSubtle(subtle.value);
   const randomValues = rv.ok && typeof rv.value === 'function';
   const randomUuid = uuid.ok && typeof uuid.value === 'function';
   const clipboardWrite = writeText.ok && typeof writeText.value === 'function';
@@ -137,24 +155,50 @@ export function probeCapabilities(env: CapabilityEnvironment = globalThis as unk
 }
 
 export function describeDegradation(report: CapabilityReport, feature: DegradedFeature): string | undefined {
-  return report.degradations.find((d) => d.feature === feature)?.message;
+  try {
+    const rows = (report as { degradations?: unknown } | null | undefined)?.degradations;
+    if (!Array.isArray(rows)) return undefined;
+    for (const row of rows as unknown[]) {
+      if (isObjectLike(row) && (row as { feature?: unknown }).feature === feature) {
+        const message = (row as { message?: unknown }).message;
+        return typeof message === 'string' ? message : undefined;
+      }
+    }
+  } catch {
+    // fall through: a malformed report simply has no description
+  }
+  return undefined;
 }
 
 /** Returns crypto.subtle or throws a user-facing error instead of `TypeError: Cannot read properties of undefined`. */
 export function requireSubtleCrypto(env: CapabilityEnvironment = globalThis as unknown as CapabilityEnvironment): SubtleCrypto {
   const cryptoObj = safeGet(env, 'crypto');
   const subtle = safeGet(cryptoObj.ok ? cryptoObj.value : undefined, 'subtle');
-  if (!subtle.ok || subtle.value === undefined || subtle.value === null) {
+  if (!subtle.ok || !isUsableSubtle(subtle.value)) {
     throw new WebCryptoUnavailableError();
   }
-  return subtle.value as SubtleCrypto;
+  return subtle.value;
 }
 
 /** Maps vault / backup / storage failures to a short user-facing sentence (never leaks stack text). */
 export function explainVaultError(err: unknown): string {
-  const name = typeof err === 'object' && err !== null && 'name' in err ? String((err as { name: unknown }).name) : '';
-  const message = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
-  if (err instanceof WebCryptoUnavailableError || /reading '(?:importKey|deriveKey|encrypt|decrypt|digest)'|reading 'subtle'/.test(message)) {
+  let name = '';
+  let message = '';
+  let isCryptoError = false;
+  try {
+    isCryptoError = err instanceof WebCryptoUnavailableError;
+    if (isObjectLike(err)) {
+      const n = (err as { name?: unknown }).name;
+      if (typeof n === 'string') name = n;
+      const m = (err as { message?: unknown }).message;
+      if (typeof m === 'string') message = m;
+    } else if (typeof err === 'string') {
+      message = err;
+    }
+  } catch {
+    // hostile getters / proxies: treat as an unknown failure
+  }
+  if (isCryptoError || /reading '(?:importKey|deriveKey|encrypt|decrypt|digest)'|reading 'subtle'/.test(message)) {
     return WEBCRYPTO_MESSAGE;
   }
   if (name === 'SecurityError') {
@@ -163,7 +207,7 @@ export function explainVaultError(err: unknown): string {
   if (name === 'QuotaExceededError') {
     return 'Browser storage is full or has no space allowed. Nothing was saved; free space or use the encrypted file export.';
   }
-  if (name === 'InvalidStateError' || /IndexedDB is unavailable|indexedDB/i.test(message)) {
+  if (name === 'InvalidStateError' || /indexedDB/i.test(message)) {
     return 'Browser storage is unavailable or disabled (private window or storage turned off). Nothing was saved; use the encrypted file export.';
   }
   return 'The browser storage operation failed. Nothing was saved; use the encrypted file export instead.';

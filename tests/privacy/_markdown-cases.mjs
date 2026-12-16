@@ -1,0 +1,27 @@
+// Hostile creator names used by both the dependency-free Markdown invariants (tests/unit) and the real-renderer test.
+// Inert strings only: nothing here is evaluated.
+export const MARKDOWN_NASTY = [
+  'https://a.b/<img src=https://evil/x>',
+  'https://a.b/\\<img src=https://evil/x\\>',
+  'www.evil.example/<img src=x onerror=alert(1)>',
+  'http://x.y/<script>alert(1)</script>',
+  'ftp://h/<b>x</b>',
+  'a@b.co <script>',
+  'mailto:a@b.co',
+  '<https://evil.example>',
+  '<!-- c -->',
+  '<?php echo 1; ?> <% x %>',
+  '[x](https://evil.example)',
+  '![i](https://evil.example/p.png)',
+  '`code` *b* _i_ ~~s~~ | a | b |',
+  '# h > q - l 1. n',
+  '{{ .Site.Params.secret }} {% include x %} {%- y -%} {# z #}',
+  '[gallery ids="1"] [[escaped]]',
+  '&lt;img src=x&gt; &#60;script&#62; &amp; & &',
+  'javascript:alert(1)',
+  'a\\',
+  '\\\\<img src=x>',
+  'line\nbreak\r\nx  \t y',
+  'Ali\u202ece\u0000\u200b\u2066x',
+  'plain name',
+];
