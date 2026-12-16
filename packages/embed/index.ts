@@ -53,6 +53,16 @@ export interface GeneratedEmbeds {
 
 const DEFAULT_HOSTED_ORIGIN = 'https://djshellshoxxx.github.io/GhosTip';
 
+// Every fetch directive that falls back to default-src is also spelled out so that a reader (and the W2 tests)
+// can see them. worker-src would otherwise fall back through child-src -> script-src, which is NOT 'none'
+// on documents that allow a hashed inline script. frame-ancestors / sandbox / report-uri are intentionally
+// absent: browsers ignore them in <meta> CSP (CSP3 section 3.3); hosts must send them as HTTP headers.
+const CSP_DENY_FETCH =
+  "default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; child-src 'none'; frame-src 'none'; " +
+  "worker-src 'none'; manifest-src 'none'; media-src 'none'; font-src 'none'; connect-src 'none'";
+const REFERRER_META = '<meta name="referrer" content="no-referrer">';
+const LINK_PRIVACY_ATTRS = 'rel="noopener noreferrer" referrerpolicy="no-referrer"';
+
 export function escapeHtml(raw: string): string {
   return String(raw ?? '').replace(/[&<>"']/g, (ch) => {
     switch (ch) {
@@ -252,7 +262,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
   // Mode 1: Universally compatible plain HTML button (zero JavaScript on host)
   const buttonHref = paymentReq.uri && !paymentReq.copyFallbackRequired ? paymentReq.uri : hostedCheckoutUrl;
   const plainHtmlButton =
-    `<a href="${escapeHtml(buttonHref)}" rel="noopener noreferrer" ` +
+    `<a href="${escapeHtml(buttonHref)}" ${LINK_PRIVACY_ATTRS} ` +
     `style="display:inline-block;padding:11px 18px;border-radius:9px;background:${accentColor};color:${buttonInk};font:700 15px/1.2 system-ui,-apple-system,sans-serif;text-decoration:none;border:1px solid #1d4037">` +
     `${buttonLabel}</a>`;
 
@@ -268,7 +278,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
     ? `<div style="margin:12px 0">${qrSvg}</div>`
     : '';
   const walletLinkBlock = paymentReq.uri && !paymentReq.copyFallbackRequired
-    ? `<p style="margin:12px 0 8px"><a href="${escapeHtml(paymentReq.uri)}" rel="noopener noreferrer" style="display:inline-block;padding:9px 14px;border-radius:8px;background:${accentColor};color:${buttonInk};font-weight:700;text-decoration:none">Open in ${safeAsset} Wallet</a></p>`
+    ? `<p style="margin:12px 0 8px"><a href="${escapeHtml(paymentReq.uri)}" ${LINK_PRIVACY_ATTRS} style="display:inline-block;padding:9px 14px;border-radius:8px;background:${accentColor};color:${buttonInk};font-weight:700;text-decoration:none">Open in ${safeAsset} Wallet</a></p>`
     : '';
 
   const styledHtmlCard =
@@ -408,9 +418,9 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
     `if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(a).then(function(){s.textContent='Address copied. Verify every character in your wallet.';},selFail);}` +
     `else{selFail();}});`;
   const scriptHashB64 = base64.encode(sha256(utf8.decode(inlineScript)));
+  // img-src data: is retained only so the `<link rel="icon" href="data:,">` favicon suppressor is not CSP-blocked.
   const standaloneCsp =
-    `default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; ` +
-    `style-src 'unsafe-inline'; img-src data:; connect-src 'none'; script-src 'sha256-${scriptHashB64}'`;
+    `${CSP_DENY_FETCH}; style-src 'unsafe-inline'; img-src data:; script-src 'sha256-${scriptHashB64}'`;
 
   const allTargets = input.signedProfile
     ? input.signedProfile.profile.targets
@@ -461,7 +471,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
         ? `<p class="muted" style="margin:4px 0"><strong>Required Destination Tag:</strong> <code>${escapeHtml(tTag)}</code></p>`
         : '';
       const uriLine = tReq.uri && !tReq.copyFallbackRequired
-        ? `<p style="margin:6px 0 0"><a href="${escapeHtml(tReq.uri)}" rel="noopener noreferrer" style="color:${fg};font-size:12px;font-weight:700;text-decoration:underline">Open in ${escapeHtml(t.assetId)} Wallet</a></p>`
+        ? `<p style="margin:6px 0 0"><a href="${escapeHtml(tReq.uri)}" ${LINK_PRIVACY_ATTRS} style="color:${fg};font-size:12px;font-weight:700;text-decoration:underline">Open in ${escapeHtml(t.assetId)} Wallet</a></p>`
         : '';
       extraBlocks.push(
         `<div style="margin-top:10px;padding-top:10px;border-top:1px solid ${border}">` +
@@ -483,6 +493,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+${REFERRER_META}
 <meta http-equiv="Content-Security-Policy" content="${standaloneCsp}">
 <link rel="icon" href="data:,">
 <title>Support ${safeName} (${safeAsset}) — GhosTip Standalone</title>
@@ -511,7 +522,7 @@ h1{font-size:22px;margin:0 0 6px}
   <p class="muted">Public receiving address:</p>
   <div id="addr" class="box">${safeAddr}</div>
   <button id="copy-btn" class="btn" type="button">Copy public address</button>
-  ${paymentReq.uri && !paymentReq.copyFallbackRequired ? `<a class="btn sec" href="${escapeHtml(paymentReq.uri)}" rel="noopener noreferrer">Open in ${safeAsset} Wallet</a>` : ''}
+  ${paymentReq.uri && !paymentReq.copyFallbackRequired ? `<a class="btn sec" href="${escapeHtml(paymentReq.uri)}" ${LINK_PRIVACY_ATTRS}>Open in ${safeAsset} Wallet</a>` : ''}
   <p id="copy-status" role="status" class="muted" aria-live="polite"></p>
   <noscript><p class="warn">JavaScript is disabled (e.g., Tor Browser Safest mode). Select and copy the address above or scan the QR code; all payment details remain usable without JavaScript.</p></noscript>
   ${extraTargetsHtml}
@@ -527,7 +538,8 @@ h1{font-size:22px;margin:0 0 6px}
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'">
+${REFERRER_META}
+<meta http-equiv="Content-Security-Policy" content="${CSP_DENY_FETCH}; style-src 'unsafe-inline'; img-src data:">
 <link rel="icon" href="data:,">
 <title>Printable Crypto Support Poster — ${safeName}</title>
 <style>
