@@ -17,6 +17,10 @@ const realText = Object.fromEntries(realFiles.map((f) => [f, readFileSync(join(W
 
 const linesOf = (t) => t.split('\n');
 
+/** The branch-protection context. The aggregate job below MUST keep exactly this name (renaming it silently un-requires the check). */
+const REQUIRED_CHECK = 'Chromium, Firefox and WebKit (local fixtures)';
+const STEP_GUARD = "${{ !cancelled() && steps.setup_browsers.conclusion == 'success' }}";
+
 /** Top-level jobs: the fixed two-space indentation under `jobs:`. */
 function jobsOf(text) {
   const out = [];
@@ -31,6 +35,9 @@ function jobsOf(text) {
   }
   return out.map((j) => ({ name: j.name, body: j.lines.join('\n') }));
 }
+
+const jobNamed = (t, name) => jobsOf(t[BROWSER]).find((j) => j.name === name);
+const displayName = (job) => /^ {4}name:\s*(.+?)\s*$/m.exec(job.body)?.[1];
 
 /** Steps of a job body, split at the six-space `- ` list marker. */
 function stepsOf(jobBody) {
@@ -201,15 +208,114 @@ const RULES = {
   'browser-qualification-intact': (t) => {
     const v = [];
     const b = t[BROWSER];
-    if (!/playwright install --with-deps chromium firefox webkit/.test(b)) v.push('chromium+firefox+webkit install missing');
-    if (!/--require-hashes --only-binary=:all: -r tests\/e2e\/requirements-ci\.txt/.test(b)) v.push('hash-pinned playwright requirements missing');
-    for (const s of ['tests/e2e/run_playwright.py', 'tests/e2e/run_mobile_standalone.py']) if (!b.includes(s)) v.push(`${s} missing`);
+    const journeys = jobNamed(t, 'journeys');
+    const flows = jobNamed(t, 'flows');
+    if (!journeys || !flows) return ['journeys and flows jobs must exist'];
+    if (!/playwright install --with-deps chromium firefox webkit/.test(journeys.body)) v.push('journeys must install chromium, firefox and webkit');
+    if (!/playwright install --with-deps "\$BROWSER"/.test(flows.body)) v.push('flows must install exactly the matrix browser');
+    const pips = linesOf(b).filter((l) => /-m pip install/.test(l));
+    if (pips.length !== 2) v.push(`expected exactly two pip install lines (journeys, flows), found ${pips.length}`);
+    for (const l of pips) if (!/--require-hashes --only-binary=:all: -r tests\/e2e\/requirements-ci\.txt/.test(l)) v.push(`hash-pinned playwright requirements missing: ${l.trim()}`);
+    for (const [job, name, scripts] of [[journeys, 'journeys', ['run_playwright.py', 'run_mobile_standalone.py']], [flows, 'flows', ['run_ui_flows.py', 'run_a11y_audit.py']]]) {
+      for (const sc of scripts) if (!job.body.includes(`tests/e2e/${sc}`)) v.push(`${sc} missing from the ${name} job`);
+    }
     if (/paths-ignore|^\s{2,4}paths:/m.test(b)) v.push('workflow-level path filter would leave required checks pending');
     if (!/workflow_dispatch:/.test(b)) v.push('workflow_dispatch missing');
     if (!/^ {2}pull_request:\s*\n {4}branches:\s*\[main\]\s*$/m.test(b)) v.push('pull_request trigger must keep branches: [main]');
     if (!/^ {2}push:\s*\n {4}branches:\s*\[main\]\s*$/m.test(b)) v.push('push trigger must keep branches: [main]');
-    for (const l of linesOf(b).filter((x) => /^\s+if:/.test(x))) {
-      if (!/steps\.scope\.outputs\.code == 'true'/.test(l)) v.push(`browser step skippable outside the scope step: ${l.trim()}`);
+    // Step conditions: only the guard that lets a later script run after an earlier one failed, and only on the scripts that need it.
+    for (const job of [journeys, flows]) {
+      for (const step of stepsOf(job.body)) {
+        const cond = /^ {8}if:\s*(.+?)\s*$/m.exec(step)?.[1];
+        const runsE2e = /tests\/e2e\/run_/.exec(step)?.[0];
+        const first = /run_playwright\.py/.test(step);
+        if (cond !== undefined && cond !== STEP_GUARD) v.push(`unexpected step condition: ${cond}`);
+        if (runsE2e && !first && cond !== STEP_GUARD) v.push(`an e2e script step must carry the guard "${STEP_GUARD}": ${/name:\s*(.+)/.exec(step)?.[1]}`);
+        if (first && cond !== undefined) v.push('the first journey step must run on plain success()');
+        if (runsE2e && !/^ {8}timeout-minutes:\s*\d+\s*$/m.test(step)) v.push(`an e2e script step needs its own timeout-minutes: ${/name:\s*(.+)/.exec(step)?.[1]}`);
+      }
+    }
+    return v;
+  },
+
+  'browser-aggregate-required-check': (t) => {
+    const v = [];
+    const names = jobsOf(t[BROWSER]).map((j) => j.name).sort();
+    if (JSON.stringify(names) !== JSON.stringify(['browsers', 'flows', 'journeys', 'scope'])) v.push(`browser workflow jobs must be scope, journeys, flows, browsers; got ${names}`);
+    const scope = jobNamed(t, 'scope');
+    const journeys = jobNamed(t, 'journeys');
+    const flows = jobNamed(t, 'flows');
+    const agg = jobNamed(t, 'browsers');
+    if (!scope || !journeys || !flows || !agg) return v;
+    if (/^ {4}needs:/m.test(scope.body)) v.push('scope must not depend on another job');
+    for (const [n, j] of [['journeys', journeys], ['flows', flows]]) {
+      if (!/^ {4}needs:\s*scope\s*$/m.test(j.body)) v.push(`${n} must need scope`);
+      if (!/^ {4}if:\s*needs\.scope\.outputs\.code == 'true'\s*$/m.test(j.body)) v.push(`${n} must run only when the scope job says code=true`);
+    }
+    if (!/^ {6}fail-fast:\s*false\s*$/m.test(flows.body)) v.push('flows matrix must set fail-fast: false (every engine reports)');
+    const list = /^ {8}browser:\s*\[([^\]]*)\]\s*$/m.exec(flows.body)?.[1].split(',').map((x) => x.trim()).sort();
+    if (JSON.stringify(list) !== JSON.stringify(['chromium', 'firefox', 'webkit'])) v.push(`flows matrix must be exactly chromium, firefox, webkit; got ${list}`);
+    if (displayName(agg) !== REQUIRED_CHECK) v.push(`the aggregate job must be named exactly "${REQUIRED_CHECK}" (branch protection matches this name); got "${displayName(agg)}"`);
+    for (const [id, j] of [['scope', scope], ['journeys', journeys], ['flows', flows]]) if (displayName(j) === REQUIRED_CHECK) v.push(`${id} must not reuse the required check name`);
+    const needs = /^ {4}needs:\s*\[([^\]]*)\]\s*$/m.exec(agg.body)?.[1].split(',').map((x) => x.trim()).sort();
+    if (JSON.stringify(needs) !== JSON.stringify(['flows', 'journeys', 'scope'])) v.push(`the aggregate must need scope, journeys and flows; got ${needs}`);
+    if (!/^ {4}if:\s*always\(\)\s*$/m.test(agg.body)) v.push('the aggregate must run with `if: always()` (a skipped required check counts as passing)');
+    for (const need of ['needs.scope.result', 'needs.scope.outputs.code', 'needs.journeys.result', 'needs.flows.result']) if (!agg.body.includes(need)) v.push(`the aggregate must read ${need}`);
+    return v;
+  },
+
+  'browser-aggregate-fails-closed': (t) => {
+    const v = [];
+    const agg = jobNamed(t, 'browsers');
+    const step = agg ? stepsOf(agg.body)[0] : undefined;
+    const m = step ? /^ {8}run: \|\n((?: {10}.*\n?| *\n)+)/m.exec(step) : null;
+    if (!m) return ['aggregate run block not found'];
+    const script = m[1].split('\n').map((l) => l.slice(10)).join('\n');
+    // [SCOPE, CODE, JOURNEYS, FLOWS, expected exit status]
+    const table = [
+      ['success', 'true', 'success', 'success', 0],
+      ['success', 'true', 'success', 'failure', 1],
+      ['success', 'true', 'failure', 'success', 1],
+      ['success', 'true', 'success', 'cancelled', 1],
+      ['success', 'true', 'cancelled', 'success', 1],
+      ['success', 'true', 'skipped', 'success', 1],
+      ['success', 'true', 'success', 'skipped', 1],
+      ['success', 'true', '', 'success', 1],
+      ['success', 'false', 'skipped', 'skipped', 0],
+      ['success', 'false', 'success', 'success', 1],
+      ['success', 'false', 'skipped', 'failure', 1],
+      ['success', 'false', 'failure', 'skipped', 1],
+      ['success', 'false', 'skipped', 'success', 1],
+      ['failure', '', 'skipped', 'skipped', 1],
+      ['failure', 'false', 'skipped', 'skipped', 1],
+      ['cancelled', 'true', 'success', 'success', 1],
+      ['skipped', 'true', 'success', 'success', 1],
+      ['success', '', 'skipped', 'skipped', 1],
+      ['success', 'maybe', 'success', 'success', 1],
+      ['success', 'TRUE', 'success', 'success', 1],
+    ];
+    for (const [scope, code, journeys, flows, want] of table) {
+      const r = spawnSync('bash', ['-e', '-c', script], { env: { PATH: process.env.PATH, SCOPE: scope, CODE: code, JOURNEYS: journeys, FLOWS: flows }, encoding: 'utf8' });
+      if (r.status !== want) v.push(`aggregate gave exit ${r.status}, wanted ${want}, for scope=${scope} code=${code} journeys=${journeys} flows=${flows}`);
+    }
+    return v;
+  },
+
+  'e2e-scripts-must-really-run': (t) => {
+    const v = [];
+    const flows = jobNamed(t, 'flows');
+    if (!flows) return ['flows job missing'];
+    const py = (n) => readFileSync(join(ROOT, 'tests', 'e2e', n), 'utf8');
+    for (const [script, env, pass] of [['run_ui_flows.py', 'GHOSTIP_FLOW_BROWSERS', 'UI FLOWS PASSED (browsers run: '], ['run_a11y_audit.py', 'GHOSTIP_AUDIT_BROWSERS', 'A11Y AUDIT PASSED (browsers run: ']]) {
+      const step = stepsOf(flows.body).find((x) => x.includes(`tests/e2e/${script}`));
+      if (!step) { v.push(`${script} step missing`); continue; }
+      if (!new RegExp(`^ {10}${env}:\\s*\\$\\{\\{ matrix\\.browser \\}\\}\\s*$`, 'm').test(step)) v.push(`${script} must be limited to the matrix browser through ${env}`);
+      if (!/^ {10}set -euo pipefail\s*$/m.test(step)) v.push(`${script} step must run with set -euo pipefail`);
+      if (!/2>&1 \| tee "\$log"/.test(step)) v.push(`${script} output must be captured with tee`);
+      if (!step.includes(`grep -qxF "${pass}$BROWSER)" "$log"`)) v.push(`${script} must be followed by the exact PASSED line check for the matrix browser`);
+      // the workflow only works if the scripts print exactly that line
+      if (!py(script).includes(pass)) v.push(`${script} no longer prints "${pass}..."; update the workflow check together with the script`);
+      if (!/SKIP \[/.test(py(script))) v.push(`${script} no longer skips unavailable engines; revisit the exact-line guard`);
     }
     return v;
   },
@@ -218,12 +324,15 @@ const RULES = {
     const v = [];
     const tokenRe = /GH_TOKEN|github\.token|secrets\./;
     if (tokenRe.test(t[PAGES])) v.push('pages.yml must not reference tokens or secrets (deploy-pages uses OIDC)');
-    const browser = jobsOf(t[BROWSER])[0];
-    const steps = stepsOf(browser.body);
-    const holders = steps.filter((s) => tokenRe.test(s));
-    if (holders.length !== 1 || !/name:\s*Classify change scope/.test(holders[0])) v.push(`token must appear only in the scope step (found in ${holders.length} step(s))`);
+    const holders = [];
+    for (const j of jobsOf(t[BROWSER])) for (const s of stepsOf(j.body)) if (tokenRe.test(s)) holders.push([j.name, s]);
+    if (holders.length !== 1 || holders[0][0] !== 'scope' || !/name:\s*Classify change scope/.test(holders[0][1])) v.push(`token must appear only in the scope job's classifier step (found in ${holders.map((h) => h[0]).join(', ') || 'nowhere'})`);
+    const outsideSteps = jobsOf(t[BROWSER]).filter((j) => tokenRe.test(j.body.split(/^ {6}- /m)[0]));
+    if (outsideSteps.length > 0) v.push(`token referenced at job level in ${outsideSteps.map((j) => j.name)}`);
     const head = t[BROWSER].split(/^jobs:/m)[0];
     if (tokenRe.test(head)) v.push('token referenced at workflow level');
+    const scope = jobNamed(t, 'scope');
+    if (scope && /uses:\s*actions\/checkout/.test(scope.body)) v.push('the token-holding scope job must not check out code');
     return v;
   },
 
@@ -233,6 +342,7 @@ const RULES = {
     const m = /grep -qvE '([^']+)'/.exec(b);
     if (!m) return ['classifier regex missing'];
     const re = m[1];
+    if (/\|\s*grep\s+-[A-Za-z]*q/.test(linesOf(b).filter((l) => !/^\s*#/.test(l)).join('\n'))) v.push('never pipe into `grep -q` under pipefail: SIGPIPE makes the pipeline fail and `!` turns that into "all Markdown" (use a here-string)');
     if (!/changed_files/.test(b)) v.push('classifier must read .changed_files from the pull request');
     if (!/-lt 3000\b|3000/.test(b)) v.push('classifier must treat >= 3000 changed files as code (API list cap)');
     if (!/\[ "\$listed" = "\$changed" \]|"\$listed" -eq "\$changed"/.test(b)) v.push('classifier must compare the listed count with changed_files');
@@ -278,8 +388,8 @@ const MUTANTS = [
   ['only-deploy-job-has-write-permissions', BROWSER, 'browser job gains issues: write', (s) => s.replace('      pull-requests: read\n', '      pull-requests: read\n      issues: write\n')],
   ['only-deploy-job-has-write-permissions', PAGES, 'deploy gains actions: write', (s) => s.replace('      id-token: write\n', '      id-token: write\n      actions: write\n')],
   ['only-deploy-job-has-write-permissions', PAGES, 'write-all', (s) => s.replace('    permissions:\n      contents: read\n      pages: write', '    permissions: write-all\n    # pages: write')],
-  ['no-continue-on-error', BROWSER, 'continue-on-error', (s) => s.replace('    timeout-minutes: 20\n', '    timeout-minutes: 20\n    continue-on-error: true\n')],
-  ['no-expression-interpolation-in-shell', BROWSER, 'PR title in run', (s) => s.replace('          git rev-parse HEAD HEAD^{tree}', '          echo "${{ github.event.pull_request.title }}"\n          git rev-parse HEAD HEAD^{tree}')],
+  ['no-continue-on-error', BROWSER, 'continue-on-error', (s) => s.replace('    timeout-minutes: 15\n', '    timeout-minutes: 15\n    continue-on-error: true\n')],
+  ['no-expression-interpolation-in-shell', BROWSER, 'PR title in run', (s) => s.replace("          git rev-parse HEAD 'HEAD^{tree}'", '          echo "${{ github.event.pull_request.title }}"\n          git rev-parse HEAD \'HEAD^{tree}\'')],
   ['timeouts-pinned-runners-ignore-scripts', PAGES, 'timeout removed', (s) => s.replace('    timeout-minutes: 10\n    steps:', '    steps:')],
   ['timeouts-pinned-runners-ignore-scripts', BROWSER, 'floating runner', (s) => s.replace('runs-on: ubuntu-24.04', 'runs-on: ubuntu-latest')],
   ['timeouts-pinned-runners-ignore-scripts', PAGES, 'npm ci with scripts', (s) => s.replace('npm ci --ignore-scripts', 'npm ci')],
@@ -294,18 +404,50 @@ const MUTANTS = [
   ['fast-gate-keeps-every-gate', PAGES, 'reproducibility diff dropped', (s) => s.replace('diff -u "$RUNNER_TEMP/sha256sums.first" dist/SHA256SUMS', 'true')],
   ['fast-gate-keeps-every-gate', PAGES, 'rebuild no longer from a clean tree', (s) => s.replace('rm -rf dist .build\n          ', '')],
   ['fast-gate-keeps-every-gate', PAGES, 'paths-ignore on the fast gate', (s) => s.replace('  pull_request:\n', '  pull_request:\n    paths-ignore: ["**.md"]\n')],
-  ['browser-qualification-intact', BROWSER, 'webkit dropped', (s) => s.replace('chromium firefox webkit', 'chromium firefox')],
-  ['browser-qualification-intact', BROWSER, 'mobile standalone run dropped', (s) => s.replace('run_mobile_standalone.py', 'run_noop.py')],
+  ['browser-qualification-intact', BROWSER, 'webkit dropped from the journeys install', (s) => s.replace('playwright install --with-deps chromium firefox webkit', 'playwright install --with-deps chromium firefox')],
+  ['browser-qualification-intact', BROWSER, 'flows leg installs a fixed browser instead of the matrix one', (s) => s.replace('playwright install --with-deps "$BROWSER"', 'playwright install --with-deps chromium')],
+  ['browser-qualification-intact', BROWSER, 'mobile standalone run dropped', (s) => s.replace('tests/e2e/run_mobile_standalone.py', 'tests/e2e/run_noop.py')],
+  ['browser-qualification-intact', BROWSER, 'UI flows run dropped', (s) => s.replace('tests/e2e/run_ui_flows.py 2>&1', 'tests/e2e/run_noop.py 2>&1')],
+  ['browser-qualification-intact', BROWSER, 'accessibility audit dropped', (s) => s.replace('tests/e2e/run_a11y_audit.py 2>&1', 'tests/e2e/run_noop.py 2>&1')],
   ['browser-qualification-intact', BROWSER, 'pull_request loses branches: [main]', (s) => s.replace('  pull_request:\n    branches: [main]\n', '  pull_request:\n')],
   ['browser-qualification-intact', BROWSER, 'push loses branches: [main]', (s) => s.replace('  push:\n    branches: [main]\n', '  push:\n')],
   ['browser-qualification-intact', BROWSER, 'workflow-level paths-ignore', (s) => s.replace('  pull_request:\n    branches: [main]\n', '  pull_request:\n    branches: [main]\n    paths-ignore: ["docs/**"]\n')],
-  ['browser-qualification-intact', BROWSER, 'journeys skipped on push by a foreign condition', (s) => s.replace("      - name: Verify local mock-wallet browser journeys\n        if: steps.scope.outputs.code == 'true'", "      - name: Verify local mock-wallet browser journeys\n        if: github.event_name != 'push'")],
-  ['browser-qualification-intact', BROWSER, 'hash pinning dropped', (s) => s.replace('--require-hashes ', '')],
+  ['browser-qualification-intact', BROWSER, 'journeys step skipped on push by a foreign condition', (s) => s.replace("      - name: Verify local mock-wallet browser journeys\n        timeout-minutes: 8", "      - name: Verify local mock-wallet browser journeys\n        if: github.event_name != 'push'\n        timeout-minutes: 8")],
+  ['browser-qualification-intact', BROWSER, 'standalone step no longer runs after a failed journey', (s) => s.replace("      - name: Verify the offline standalone download at 320px\n        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' }}\n", "      - name: Verify the offline standalone download at 320px\n")],
+  ['browser-qualification-intact', BROWSER, 'accessibility audit no longer runs after failed flows', (s) => s.replace("      - name: Verify accessibility audit\n        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' }}\n", "      - name: Verify accessibility audit\n")],
+  ['browser-qualification-intact', BROWSER, 'UI flows guard weakened to always()', (s) => s.replace("      - name: Verify UI flows\n        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' }}", "      - name: Verify UI flows\n        if: ${{ always() }}")],
+  ['browser-qualification-intact', BROWSER, 'UI flows step loses its timeout', (s) => s.replace('        timeout-minutes: 8\n        env:\n          PYTHONDONTWRITEBYTECODE: \'1\'\n          BROWSER: ${{ matrix.browser }}\n          GHOSTIP_FLOW_BROWSERS', '        env:\n          PYTHONDONTWRITEBYTECODE: \'1\'\n          BROWSER: ${{ matrix.browser }}\n          GHOSTIP_FLOW_BROWSERS')],
+  ['browser-qualification-intact', BROWSER, 'accessibility audit loses its timeout', (s) => s.replace('        timeout-minutes: 6\n', '')],
+  ['browser-qualification-intact', BROWSER, 'hash pinning dropped from the journeys install', (s) => s.replace('--require-hashes ', '')],
+  ['browser-qualification-intact', BROWSER, 'hash pinning dropped from the flows install only', (s) => { const i = s.lastIndexOf('--require-hashes '); return s.slice(0, i) + s.slice(i + '--require-hashes '.length); }],
+  ['browser-aggregate-required-check', BROWSER, 'aggregate renamed (un-requires the check)', (s) => s.replace('    name: Chromium, Firefox and WebKit (local fixtures)\n', '    name: Browser qualification\n')],
+  ['browser-aggregate-required-check', BROWSER, 'a leg reuses the required name', (s) => s.replace('    name: Classify change scope\n', '    name: Chromium, Firefox and WebKit (local fixtures)\n')],
+  ['browser-aggregate-required-check', BROWSER, 'aggregate no longer always runs', (s) => s.replace('    if: always()\n', '    if: success()\n')],
+  ['browser-aggregate-required-check', BROWSER, 'aggregate does not wait for flows', (s) => s.replace('needs: [scope, journeys, flows]', 'needs: [scope, journeys]')],
+  ['browser-aggregate-required-check', BROWSER, 'aggregate does not read the flows result', (s) => s.replace('          FLOWS: ${{ needs.flows.result }}\n', '          FLOWS: success\n')],
+  ['browser-aggregate-required-check', BROWSER, 'flows no longer waits for scope', (s) => s.replace('    name: UI flows and accessibility audit (${{ matrix.browser }})\n    needs: scope\n', '    name: UI flows and accessibility audit (${{ matrix.browser }})\n')],
+  ['browser-aggregate-required-check', BROWSER, 'journeys runs even for Markdown-only changes', (s) => s.replace("    needs: scope\n    if: needs.scope.outputs.code == 'true'\n    runs-on: ubuntu-24.04\n    timeout-minutes: 15\n    steps:", "    needs: scope\n    runs-on: ubuntu-24.04\n    timeout-minutes: 15\n    steps:")],
+  ['browser-aggregate-required-check', BROWSER, 'webkit leg dropped from the matrix', (s) => s.replace('browser: [chromium, firefox, webkit]', 'browser: [chromium, firefox]')],
+  ['browser-aggregate-required-check', BROWSER, 'a failing leg cancels the others (fail-fast)', (s) => s.replace('      fail-fast: false\n', '      fail-fast: true\n')],
+  ['browser-aggregate-required-check', BROWSER, 'extra unreviewed job', (s) => `${s}  extra:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    steps:\n      - run: echo hi\n`],
+  ['browser-aggregate-fails-closed', BROWSER, 'skipped counts as a pass when code=true', (s) => s.replace('if [ "$JOURNEYS" = "success" ] && [ "$FLOWS" = "success" ]; then', 'if [ "$JOURNEYS" != "failure" ] && [ "$FLOWS" != "failure" ]; then')],
+  ['browser-aggregate-fails-closed', BROWSER, 'flows result ignored when code=true', (s) => s.replace('if [ "$JOURNEYS" = "success" ] && [ "$FLOWS" = "success" ]; then', 'if [ "$JOURNEYS" = "success" ]; then')],
+  ['browser-aggregate-fails-closed', BROWSER, 'a failed scope job is ignored', (s) => s.replace('if [ "$SCOPE" != "success" ]; then', 'if false; then')],
+  ['browser-aggregate-fails-closed', BROWSER, 'Markdown-only accepted even when the browsers ran and failed', (s) => s.replace('if [ "$JOURNEYS" = "skipped" ] && [ "$FLOWS" = "skipped" ]; then', 'if true; then')],
+  ['browser-aggregate-fails-closed', BROWSER, 'unknown scope output accepted', (s) => s.replace("              echo \"::error title=Browser qualification::scope output is '$CODE', expected 'true' or 'false'.\"\n              exit 1", '              exit 0')],
+  ['e2e-scripts-must-really-run', BROWSER, 'UI flows not limited to the matrix browser', (s) => s.replace('          GHOSTIP_FLOW_BROWSERS: ${{ matrix.browser }}\n', '')],
+  ['e2e-scripts-must-really-run', BROWSER, 'accessibility audit not limited to the matrix browser', (s) => s.replace('          GHOSTIP_AUDIT_BROWSERS: ${{ matrix.browser }}\n', '')],
+  ['e2e-scripts-must-really-run', BROWSER, 'PASSED-line check for UI flows dropped', (s) => s.replace('          grep -qxF "UI FLOWS PASSED (browsers run: $BROWSER)" "$log"\n', '')],
+  ['e2e-scripts-must-really-run', BROWSER, 'PASSED-line check for the audit expects a different text', (s) => s.replace('A11Y AUDIT PASSED (browsers run: $BROWSER)', 'A11Y OK $BROWSER')],
+  ['e2e-scripts-must-really-run', BROWSER, 'pipefail dropped so tee hides a failing script', (s) => s.replace('          set -euo pipefail\n          log="$RUNNER_TEMP/ui-flows-$BROWSER.log"', '          log="$RUNNER_TEMP/ui-flows-$BROWSER.log"')],
   ['token-confined-to-scope-step', BROWSER, 'token leaked into the Playwright install step', (s) => s.replace('        id: setup_browsers\n', '        id: setup_browsers\n        env:\n          GH_TOKEN: ${{ github.token }}\n')],
+  ['token-confined-to-scope-step', BROWSER, 'token handed to the aggregate job', (s) => s.replace('        env:\n          SCOPE: ${{ needs.scope.result }}', '        env:\n          GH_TOKEN: ${{ github.token }}\n          SCOPE: ${{ needs.scope.result }}')],
+  ['token-confined-to-scope-step', BROWSER, 'token-holding scope job checks out code', (s) => s.replace('    steps:\n      # No checkout', '    steps:\n      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2\n        with:\n          fetch-depth: 1\n          persist-credentials: false\n      # No checkout')],
   ['token-confined-to-scope-step', PAGES, 'secret in pages workflow', (s) => s.replace('        run: npm run typecheck', '        env:\n          T: ${{ secrets.NPM_TOKEN }}\n        run: npm run typecheck')],
   ['scope-classifier-fails-safe', BROWSER, 'changed_files check removed', (s) => s.replaceAll('changed_files', 'changed_filez')],
   ['scope-classifier-fails-safe', BROWSER, '3000-file cap removed', (s) => s.replaceAll('3000', '99999')],
   ['scope-classifier-fails-safe', BROWSER, 'count comparison removed', (s) => s.replace(/\[ "\$listed" = "\$changed" \]/, 'true')],
+  ['scope-classifier-fails-safe', BROWSER, 'classifier uses a pipe into grep -q again (SIGPIPE race)', (s) => s.replace(/! grep -qvE ('[^']+') <<< "\$names"/, `! printf '%s\\n' "$names" | grep -qvE $1`)],
   ['scope-classifier-fails-safe', BROWSER, 'classifier also skips TypeScript', (s) => s.replace("'^(docs/.+\\.md|", "'^(docs/.+\\.md|.+\\.ts|")],
   ['scope-classifier-fails-safe', BROWSER, 'classifier skips every docs/ file', (s) => s.replace('docs/.+\\.md', 'docs/.+')],
 ];
@@ -318,6 +460,7 @@ for (const [rule, file, label, mutate] of MUTANTS) {
     t[file] = mutate(t[file]);
     assert.notEqual(t[file], before[file], 'mutation must change the workflow text');
     const hits = RULES[rule](t);
+    if (process.env.W5_CI_VERBOSE) console.log(`# W5_CI_VERBOSE ${rule} / ${label} => ${hits[0]}`);
     assert.ok(hits.length > 0, `rule "${rule}" did not report the mutation: ${label}`);
   });
 }
@@ -332,7 +475,8 @@ test('W5 CI: every rule is covered by at least one mutant (no unprovable guard)'
 
 // ---- Behavioural proof of the scope step: run the REAL script from the workflow against a `gh` shim ----
 function scopeScript() {
-  const job = jobsOf(realText[BROWSER])[0];
+  const job = jobsOf(realText[BROWSER]).find((j) => j.name === 'scope');
+  assert.ok(job, 'scope job found');
   const step = stepsOf(job.body).find((s) => /name:\s*Classify change scope/.test(s));
   const m = /^ {8}run: \|\n((?: {10}.*\n?| *\n)+)/m.exec(step);
   assert.ok(m, 'scope step run block found');
@@ -343,10 +487,13 @@ function runScope({ event = 'pull_request', changed, files, apiFails = false, fi
   const dir = mkdtempSync(join(tmpdir(), 'ghostip-scope-'));
   try {
     mkdirSync(join(dir, 'bin'));
-    // the shim answers the two endpoints the script uses; --jq filters are the real script's, so emulate their output format
+    // the shim answers the two endpoints the script uses; --jq filters are the real script's, so emulate their output format.
+    // The file list goes through a file, not the environment, so that it can exceed the 128 KiB single-variable limit.
+    const list = join(dir, 'files.tsv');
+    writeFileSync(list, files.map((f) => `${f}\n`).join(''));
     const shim = `#!/bin/bash
 case "$*" in
-  *"/files?"*) ${filesFail ? 'exit 1' : 'printf "%b" "$SHIM_FILES"'} ;;
+  *"/files?"*) ${filesFail ? 'exit 1' : `cat ${JSON.stringify(list)}`} ;;
   *) ${apiFails ? 'exit 1' : 'printf "%s\\n" "$SHIM_CHANGED"'} ;;
 esac
 `;
@@ -360,7 +507,7 @@ esac
       env: {
         PATH: `${join(dir, 'bin')}:${process.env.PATH}`,
         GH_TOKEN: 'x', EVENT_NAME: event, PR_NUMBER: '7', REPO: 'o/r', GITHUB_OUTPUT: out, GITHUB_STEP_SUMMARY: summary,
-        SHIM_CHANGED: String(changed), SHIM_FILES: files.map((f) => `${f}\\n`).join(''),
+        SHIM_CHANGED: String(changed),
       },
       encoding: 'utf8',
     });
@@ -387,4 +534,15 @@ test('W5 CI scope step (executed against a gh shim): skips only a complete, cons
   assert.equal(runScope({ changed: 1, files: ['docs/a.md\\tx\\n.ts\t'] }), 'true', 'escaped control characters in a name never form a Markdown name');
   assert.equal(runScope({ event: 'push', changed: 1, files: ['docs/a.md\t'] }), 'true', 'push always runs');
   assert.equal(runScope({ event: 'workflow_dispatch', changed: 1, files: ['docs/a.md\t'] }), 'true', 'manual dispatch always runs');
+});
+
+test('W5 CI scope step: a huge file list with a code file first must still run the browsers (no SIGPIPE race under pipefail)', () => {
+  // `printf ... | grep -q` under `set -o pipefail` reports 141 when grep -q exits before printf has written everything
+  // (any list larger than the 64 KiB pipe buffer); with `!` in front that read as "all Markdown" and skipped the browsers.
+  const md = Array.from({ length: 2998 }, (_, i) => `docs/${'x'.repeat(40)}-${i}.md\t`);
+  for (let round = 0; round < 3; round++) {
+    assert.equal(runScope({ changed: 2999, files: ['packages/core/index.ts\t', ...md] }), 'true', `round ${round}: code file first, 2999 files`);
+    assert.equal(runScope({ changed: 2999, files: [...md, 'packages/core/index.ts\t'] }), 'true', `round ${round}: code file last, 2999 files`);
+  }
+  assert.equal(runScope({ changed: 2999, files: [...md, 'docs/last.md\t'] }), 'false', 'a genuinely Markdown-only 2999-file list is still skipped');
 });
