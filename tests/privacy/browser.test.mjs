@@ -1,5 +1,5 @@
-// W2: measured browser-level privacy checks (Chromium via node `playwright`; skipped with a printed reason if
-// playwright / a Chromium build is not installed). Never talks to the real internet: a loopback HTTP server
+// W2: measured browser-level privacy checks (Chromium via node `playwright`; LOUDLY skipped (stderr banner + TAP reason,
+// or a failing test with GHOSTIP_REQUIRE_BROWSER_TESTS=1) if playwright / a Chromium build is not installed). Never talks to the real internet: a loopback HTTP server
 // records every request the browser makes, and every non-loopback request is aborted AND counted as a failure.
 //
 // What is real here: Chromium's real secure-context logic (http://insecure.test is NOT a secure context, exactly
@@ -13,7 +13,7 @@ import { createRequire } from 'node:module';
 import { readFileSync, existsSync, statSync } from 'node:fs';
 import { join, extname, normalize } from 'node:path';
 import { generateAllEmbeds } from '../../.build/esm/packages/embed/index.js';
-import { ROOT } from './_helpers.mjs';
+import { ROOT, announceBrowserSkip } from './_helpers.mjs';
 
 const require = createRequire(import.meta.url);
 let chromium;
@@ -25,7 +25,7 @@ try {
 } catch (e) {
   skipReason = `node playwright not resolvable (${e.code ?? e.message})`;
 }
-if (skipReason) console.log(`# SKIP browser privacy tests: ${skipReason} -- ENVIRONMENTAL LIMIT`);
+skipReason = announceBrowserSkip('browser privacy tests', skipReason, test, assert.fail);
 
 const BTC_ADDR = 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4';
 const XRP_ADDR = 'rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe';
@@ -419,7 +419,7 @@ describe('browser privacy (Chromium, loopback only)', { skip: skipReason }, () =
 
   // Desired behaviour (Worker 3 / packages/ui owner): the vault UI should call probeCapabilities()/explainVaultError()
   // from packages/privacy and show the secure-context guidance instead of a raw JS TypeError message.
-  test('insecure context: vault status explains the secure-context requirement (not a raw TypeError)', { todo: 'apps/web/main.ts + packages/ui/vault.ts: wire probeCapabilities()/explainVaultError() (reported to Worker 3)' }, async () => {
+  test('insecure context: vault status explains the secure-context requirement (not a raw TypeError)', async () => {
     const { context, page } = await newPage();
     await page.goto(`http://insecure.test:${port}/index.html`);
     await page.fill('#vault-passphrase', 'correct horse battery staple');
@@ -431,7 +431,7 @@ describe('browser privacy (Chromium, loopback only)', { skip: skipReason }, () =
     assert.doesNotMatch(msg, /Cannot read properties|undefined/);
   });
 
-  test('insecure context: "Copy Signed Share Link" still hands the user the link (select/display) instead of a raw TypeError', { todo: 'apps/web/main.ts:1528 awaits navigator.clipboard.writeText without feature detection; link is never shown (reported to Worker 3)' }, async () => {
+  test('insecure context: "Copy Signed Share Link" still hands the user the link (select/display) instead of a raw TypeError', async () => {
     const { context, page } = await newPage();
     await page.goto(`http://insecure.test:${port}/index.html`);
     await page.selectOption('#studio-asset', 'BTC');
@@ -445,11 +445,11 @@ describe('browser privacy (Chromium, loopback only)', { skip: skipReason }, () =
     assert.match(msg, /ready|selected|copy/i);
   });
 
-  // Trusted Types (CSP3 require-trusted-types-for) is honoured from <meta> in Chromium (measured), but the QR mount uses a
-  // DOMParser HTML sink, so enforcing it today blanks every QR code. Shipping the directive is therefore deferred until
-  // apps/web creates a named policy (`trusted-types ghostip-svg`). Firefox >= 148 / Safari 26 support it; Tor Browser ESR
-  // (Firefox 140 base) does not, so it would be defence-in-depth for non-Tor users only. Header-level only until then.
-  test('Trusted Types enforcement (meta) does not break the app', { todo: 'apps/web/main.ts QR mount needs a trustedTypes policy before `require-trusted-types-for \'script\'` can ship (reported to Worker 3)' }, async () => {
+  // Trusted Types (CSP3 require-trusted-types-for) is honoured from <meta> in Chromium (measured). apps/web now creates the
+  // `ghostip-svg` policy for the DOMParser QR sink, so the Studio stays functional with enforcement injected. This test is a
+  // regression guard only: the directive is NOT shipped in the page heads because Firefox / WebKit enforcement could not be
+  // exercised here (3-engine CI run needed first) and support in a given Tor Browser depends on its Firefox base (UNVERIFIED).
+  test('Trusted Types enforcement (meta) does not break the app', async () => {
     const { context, page, consoleErrors } = await newPage({}, { hooks: false });
     await context.route(/\/index\.html$/, async (route) => {
       const res = await route.fetch();
@@ -574,12 +574,14 @@ describe('browser privacy (Chromium, loopback only)', { skip: skipReason }, () =
       await page.click('a[href^="http://localhost"]');
       await page.waitForLoadState('domcontentloaded');
       const nav = served.slice(mark).filter((r) => r.path === '/' || r.path === '/index.html');
+      const landedUrl = page.url();
       await context.close();
       assert.deepEqual(external, []);
       assert.deepEqual(pageErrors, []);
       assert.equal(nav.length >= 1, true, 'navigation reached hosted checkout');
       assert.equal(nav[0].referer, undefined, 'Referer must not reveal the embedding page (rel=noreferrer + referrerpolicy)');
-      assert.match(nav[0].search, /asset=XRP/, 'documented: query-form hosted checkout link exposes asset/address to the hosting server (see PRIVACY_CLAIMS W2-4)');
+      assert.equal(nav[0].search, '', 'fragment-form hosted checkout link: asset/address/amount/name never appear in the request line the host sees (PRIVACY_CLAIMS W2-4)');
+      assert.match(landedUrl, /#asset=XRP&network=xrpl%3Amainnet&to=/, 'creator data travels only in the fragment');
     });
 
     test('iframe snippet: sandboxed (opaque-origin) widget works cross-origin, copy degrades, no storage/network, no Referer to the widget host', async () => {
