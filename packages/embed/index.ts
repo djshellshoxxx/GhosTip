@@ -4,7 +4,7 @@ import { renderSVG } from 'uqr';
 import { getAsset, getNetwork, getSupportedPair } from '../registry/index.ts';
 import type { AssetId, ReceivingTarget } from '../registry/index.ts';
 import { parseDecimalToAtomic } from '../core/index.ts';
-import { createPaymentRequest, encodeRfc3986, validateDestination } from '../adapters/index.ts';
+import { createPaymentRequest, encodeRfc3986, toSafeUriLabel, validateDestination } from '../adapters/index.ts';
 import {
   encodeProfileToHash,
   verifySignedProfile,
@@ -185,7 +185,7 @@ export function generateSignedBadgeSvg(input: {
   verifiedSigned: boolean;
   accentColor?: string;
 }): string {
-  const name = escapeHtml(String(input.creatorName ?? 'Creator').trim().slice(0, 36));
+  const name = escapeHtml(Array.from(String(input.creatorName ?? 'Creator').trim()).slice(0, 36).join(''));
   const asset = escapeHtml(input.assetId);
   const network = escapeHtml(String(input.networkName ?? '').trim().slice(0, 28));
   const accent = sanitizeHexColor(input.accentColor, '#88ebbf');
@@ -206,7 +206,7 @@ export function generateSignedBadgeSvg(input: {
 }
 
 export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
-  const creatorName = String(input.creatorName ?? '').trim().slice(0, 80);
+  const creatorName = Array.from(String(input.creatorName ?? '').trim()).slice(0, 80).join('');
   if (!creatorName) throw new Error('Creator display name is required.');
   const bio = String(input.bio ?? '').trim().slice(0, 280);
 
@@ -236,7 +236,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
       memo: input.target.memo,
     },
     amountAtomic,
-    label: creatorName,
+    label: toSafeUriLabel(creatorName),
   });
 
   const hostedOrigin = sanitizeHostedOrigin(input.hostedOrigin);
@@ -475,7 +475,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
           memo: t.memo,
         },
         amountAtomic: parseDecimalToAtomic(tDefaultDec, tPair.decimals),
-        label: creatorName,
+        label: toSafeUriLabel(creatorName),
       });
       const contractLine = tPair.contractOrMint
         ? `<p class="muted" style="margin:4px 0">Verified ${escapeHtml(tPair.namespace.toUpperCase())} contract: <code>${escapeHtml(tPair.contractOrMint)}</code></p>`

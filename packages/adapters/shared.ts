@@ -104,11 +104,13 @@ export interface ChainAdapter {
 
 /**
  * Characters that must never appear in payment URI text fields (label/message/memo) or decoded query data:
- * C0/C1 controls, soft hyphen, bidi/zero-width/invisible format characters, line/paragraph separators,
- * and unpaired UTF-16 surrogates (which make encodeURIComponent throw).
+ * C0/C1 controls, soft hyphen, bidi marks/overrides, zero-width space and other invisible format characters,
+ * line/paragraph separators, and unpaired UTF-16 surrogates (which make encodeURIComponent throw).
+ * U+200C (ZWNJ) and U+200D (ZWJ) are deliberately ALLOWED: they are required to spell Persian/Indic words and
+ * emoji ZWJ sequences, so rejecting them would break legitimate creator names (lead integration fix).
  */
 export const URI_TEXT_FORBIDDEN =
-  /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+  /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
 
 /**
  * Validates and bounds free-text URI fields. Rejects (never silently strips) spoofing/control characters and
@@ -125,6 +127,16 @@ export function cleanUriText(value: string | undefined, maxCodePoints: number, f
   const trimmed = value.trim();
   const points = Array.from(trimmed);
   return points.length > maxCodePoints ? points.slice(0, maxCodePoints).join('') : trimmed;
+}
+
+/**
+ * Derives a safe URI label from DISPLAY text (e.g. a creator name): strips (instead of rejecting) forbidden
+ * characters, cuts at a code point boundary and never throws. Use cleanUriText for caller-supplied URI fields
+ * where silent modification would be wrong.
+ */
+export function toSafeUriLabel(value: string, maxCodePoints = 64): string {
+  const stripped = String(value ?? '').replace(new RegExp(URI_TEXT_FORBIDDEN.source, 'g'), '').trim();
+  return Array.from(stripped).slice(0, maxCodePoints).join('');
 }
 
 export function encodeRfc3986(value: string): string {
