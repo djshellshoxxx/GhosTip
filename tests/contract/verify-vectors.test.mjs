@@ -50,6 +50,53 @@ test('the committed fixtures verify offline (structure + independent recompute)'
   assert.ok(res.stats.amount.checked > 60);
 });
 
+test('(DOC-10) the vector counts quoted in docs/MODULES.md and ADR-0006 are the measured ones', async () => {
+  const lists = ['vectors', 'generate', 'parse', 'parseAmounts', 'formatAmounts', 'registryDecimals'];
+  const perFile = {};
+  const byKind = { spec: 0, derived: 0, policy: 0 };
+  let total = 0;
+  for (const f of ['address-validation.json', 'eip55-checksum.json', 'amount-conversion.json', 'payment-uri.json']) {
+    const doc = JSON.parse(readFileSync(join(REAL_ROOT, 'fixtures', 'vectors', f), 'utf8'));
+    perFile[f] = 0;
+    for (const l of lists) {
+      for (const v of doc[l] ?? []) {
+        perFile[f]++;
+        total++;
+        assert.ok(v.kind in byKind, `${v.id}: unexpected kind ${v.kind}`);
+        byKind[v.kind]++;
+      }
+    }
+  }
+  const res = await verifyVectors({ root: REAL_ROOT });
+  assert.equal(res.stats.vectors, total, 'verifyVectors must count the vectors the fixtures hold');
+  const modules = readFileSync(join(REAL_ROOT, 'docs/MODULES.md'), 'utf8');
+  const adr = readFileSync(join(REAL_ROOT, 'docs/adr/0006-portable-modules-and-sdk-suitability.md'), 'utf8');
+  const num = (re, text = modules) => {
+    const m = re.exec(text);
+    assert.ok(m, `docs do not state: ${re}`);
+    return m.slice(1).map(Number);
+  };
+
+  assert.deepEqual(num(/language-neutral test vectors[^|]*\((\d+) vectors\)/i), [total]);
+  for (const [file, n] of Object.entries(perFile)) {
+    assert.deepEqual(num(new RegExp(`\\| \`${file.replace('.', '\\.')}\` \\| (\\d+)`)), [n], `${file} count in docs/MODULES.md section 7`);
+  }
+  for (const kind of Object.keys(byKind)) assert.deepEqual(num(new RegExp(`- \`${kind}\` \\((\\d+) vectors\\)`)), [byKind[kind]], `${kind} count in docs/MODULES.md section 7`);
+
+  const s = res.stats;
+  assert.deepEqual(
+    num(/\((\d+) address checks, (\d+) amount and (\d+) payment-request vectors; of the address vectors, (\d+) destination-tag vectors are not modelled and the (\d+) `policy` ones are skipped\)/),
+    [s.address.checked, s.amount.checked, s.uri.checked, s.address.notModelled, s.address.skippedPolicy],
+    'independent-recompute numbers quoted in docs/MODULES.md section 7',
+  );
+
+  // ADR-0006 keeps the history as dated notes but its present-tense counts must be current.
+  assert.ok(adr.includes(`all ${total} vectors (${byKind.spec} \`spec\`, ${byKind.derived} \`derived\`, ${byKind.policy} \`policy\`) pass`), 'ADR-0006 "Now" contract status');
+  assert.ok(adr.includes(`the ${byKind.policy} \`policy\` vectors pin it`), 'ADR-0006 policy count');
+  assert.ok(adr.includes(`${total} vectors with upstream provenance`), 'ADR-0006 context count');
+  assert.doesNotMatch(adr, /one fails against current code|Fix KCF-3/, 'ADR-0006 must not present fixed failures as current');
+});
+
 test('independent address model: spot checks against well-known upstream facts', () => {
   const MAIN = 'bip122:000000000019d6689c085ae165831e93';
   assert.equal(independentAddressVerdict(MAIN, 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4').valid, true); // BIP-173

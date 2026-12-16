@@ -18,7 +18,10 @@ This ADR records what was measured while adding the module-boundary checker, per
 
 **Nondeterminism is explicit and mostly injectable.** Eight modules read the clock or a random source: `core`, `privacy`, `profile`, `receipts`, `memberships` and `ui` read both, `campaigns` only the clock, `zk` only randomness. `registry`, `adapters` and `embed` are pure. This matters for an SDK because reproducible tests and server-side reuse need the clock and RNG as parameters; today several entry points take `nowMs` but defaults read `globalThis`.
 
-**Contract status.** Of 626 vectors, one fails against current code (`docs/MODULES.md` section 8): the XRP validator throws a `TypeError` instead of returning `valid:false` for a non-string address (KCF-3). The first version of this ADR also listed XRPL testnet X-addresses (KCF-1, prefix `05 93` versus xrpl.js `04 93`) and non-canonical strings accepted by `formatAtomicToDecimal` (KCF-2); both were fixed afterwards and their vectors now pass. The known-failure list is explicit and guarded: a fixed bug cannot stay hidden behind a `todo`. A correctness defect of this kind is what an SDK consumer would hit.
+**Contract status.**
+
+- *Status at decision time (2026-12-16, first version of this ADR):* three known failures against current code. XRPL testnet X-addresses were rejected (KCF-1, prefix `05 93` versus xrpl.js `04 93`; 22 vectors), `formatAtomicToDecimal` accepted non-canonical strings (KCF-2; 5 vectors), and the XRP validator threw a `TypeError` instead of returning `valid:false` for a non-string address (KCF-3). A correctness defect of this kind is what an SDK consumer would hit.
+- *Now:* all three were fixed by the registry and adapters owner and their vectors pass; all 626 vectors (333 `spec`, 168 `derived`, 125 `policy`) pass and `KNOWN_FAILURES` is empty (`docs/MODULES.md` section 8). The mechanism stays in place and is guarded: a fixed bug cannot stay hidden behind a `todo`, and a test fails when a todo-marked vector starts to pass. A contract test also checks that the counts quoted here and in `docs/MODULES.md` are the measured ones.
 
 ## Recommendation
 
@@ -28,7 +31,7 @@ Ordered by readiness. "Could" means the code and boundary are suitable; publishi
 
 | Tier | Modules | Why | Before first release |
 | --- | --- | --- | --- |
-| A: first | `registry`, `core` (amount conversion and intents), `adapters` (validation, request/URI generation, parser) | Smallest runtime needs, pure or nearly pure, strongest vector coverage (address, amount, URI, EIP-55), no DOM, no storage | Fix KCF-3; normalise the throw-versus-return convention (documented in `MODULES.md` 2.1) |
+| A: first | `registry`, `core` (amount conversion and intents), `adapters` (validation, request/URI generation, parser) | Smallest runtime needs, pure or nearly pure, strongest vector coverage (address, amount, URI, EIP-55), no DOM, no storage | Normalise the throw-versus-return convention (documented in `MODULES.md` 2.1); the former KCF-3 blocker is fixed |
 | B: next | `privacy`, `profile`, `receipts`, `campaigns`, `memberships` | Self-contained and tested, but they define persisted or exchanged formats (`ghostip.signed-profile.v1`, receipt bundles, credentials) and mix clock/RNG use | Freeze and document each wire/storage format with its own version string and vectors; make clock and RNG injectable on every entry point |
 | C: later, or never as a security primitive | `zk` | Custom proofs (Pedersen, Schnorr, LSAG, threshold OR-proofs); the project itself labels this area "pre-external-audit" (`docs/FEATURE_ROADMAP.md` P5, `docs/COMPLETION_LEDGER.md` WS5) | Independent cryptographic review; until then publish only as clearly experimental, or not at all |
 
@@ -44,7 +47,7 @@ Ordered by readiness. "Could" means the code and boundary are suitable; publishi
 1. **Throw versus return is mixed** across and within modules. Consumers cannot know without reading the code which functions throw. Fix per function family before 1.0, and keep the `errors` field in `MODULE.json` authoritative.
 2. **Error text is not an interface.** Messages are human-oriented and change freely; the vectors deliberately never assert them. An SDK needs stable machine-readable error codes (none exist today).
 3. **Persisted and exchanged formats carry their own versions** (`ghostip.wallet-request.v1`, `ghostip.signed-profile.v1`, `ghostip.dashboard.v1`, `ghostip.key-rotation.v1`, the maintainer config schema). Package semver and schema versions must evolve independently; a package major bump never silently changes a stored or signed format.
-4. **Registry data and policy are API.** Adding a network, asset or allowlisted contract changes accepted inputs; removing or re-pointing a contract address is security-relevant. Treat additions as minor with a changelog, removals and contract changes as major. Intentional strictness (rejecting regtest, unknown URI parameters, `redirect=`, scientific notation, non-allowlisted tokens) is part of the contract; the 111 `policy` vectors pin it.
+4. **Registry data and policy are API.** Adding a network, asset or allowlisted contract changes accepted inputs; removing or re-pointing a contract address is security-relevant. Treat additions as minor with a changelog, removals and contract changes as major. Intentional strictness (rejecting regtest, unknown URI parameters, `redirect=`, scientific notation in typed amounts, non-allowlisted tokens; the EIP-681 exponent form is accepted only as bounded URI input, see ADR-0002) is part of the contract; the 125 `policy` vectors pin it.
 5. **Closed type unions.** `AssetId` is a literal union; adding an asset breaks consumers with exhaustive switches. Either document it as minor-with-caveat or widen the type before 1.0.
 6. **Implicit globals.** Defaults read `Date.now()`, `crypto.getRandomValues` and (for wallet functions) `globalThis`. Make these explicit options in the published surface.
 7. **No publishable build output exists.** `tsconfig.json` is `noEmit` with `lib` including DOM and sources import siblings with `.ts` extensions; `tools/build.mjs` produces per-file ESM with rewritten extensions and no `.d.ts`. A real SDK needs per-module `tsconfig` with `lib: ["ES2022"]` (so the type-checker, not only the lexer in the checker, rejects DOM use), `declaration: true`, an `exports` map, and `types`. The packages also have no `package.json` of their own (`MODULE.json` is deliberately not one).
@@ -88,5 +91,5 @@ Ordered by readiness. "Could" means the code and boundary are suitable; publishi
 ## Consequences
 
 - No behavioural change from this ADR; `npm run verify` stays green and `check:modules` guards the boundaries from now on.
-- The first publishable slice (`registry`, `core` amount conversion, `adapters`) is identifiable and small. Its prerequisites are listed and mostly mechanical (KCF-3, error convention, build output, licence).
+- The first publishable slice (`registry`, `core` amount conversion, `adapters`) is identifiable and small. Its prerequisites are listed and mostly mechanical (error convention, build output, licence; the former KCF-3 prerequisite is done).
 - Unknowns that remain: behaviour on non-Node runtimes, on-chain identity of the registry's contract addresses, audit status of cryptographic code, and the owner's licence decision.
