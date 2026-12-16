@@ -197,7 +197,7 @@ test('maintainer support adds 0.0055 units ON TOP of creator donation when owner
     enabled: true,
     ownerVerifiedAt: '2026-12-09T00:00:00Z',
     recipients: {
-      'ETH@eip155:1': { address: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48' },
+      'ETH@eip155:1': { address: '0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359' },
     },
   };
   const intent = createDonationIntent({
@@ -449,7 +449,7 @@ test('DOGE 0.0055 below-dust safely disables maintainer support without blocking
 });
 
 test('createDonationIntent normalizes/clones maintainer recipient and rejects secret or BiDi creatorRecipient.memo', () => {
-  const lowerMaint = '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48';
+  const lowerMaint = '0xfb6916095ca1df60bb79ce92ce3ea74c37c5d359';
   const maintEntry = { address: lowerMaint, memo: '  support  ' };
   const ownerCfg = {
     schema: 'ghostip.maintainer.v1',
@@ -469,14 +469,14 @@ test('createDonationIntent normalizes/clones maintainer recipient and rejects se
     maintainerExplicitConsent: true,
     maintainerConfig: ownerCfg,
   });
-  assert.equal(intent.maintainerSupport.recipient.address, '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48');
+  assert.equal(intent.maintainerSupport.recipient.address, '0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359');
   assert.equal(intent.maintainerSupport.recipient.memo, 'support');
   assert.equal(intent.creatorRecipient.memo.length, 120);
 
   // Caller mutation must not affect intent
   maintEntry.address = '0x000000000000000000000000000000000000dead';
   maintEntry.memo = 'mutated';
-  assert.equal(intent.maintainerSupport.recipient.address, '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48');
+  assert.equal(intent.maintainerSupport.recipient.address, '0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359');
   assert.equal(intent.maintainerSupport.recipient.memo, 'support');
 
   // BTC intent also discloses non-atomic static URI handoff

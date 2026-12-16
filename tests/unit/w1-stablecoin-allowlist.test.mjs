@@ -116,8 +116,10 @@ test('EVM stablecoin contracts are valid EIP-55 checksums and re-derive from low
   for (const p of SUPPORTED_PAIRS.filter((x) => x.namespace === 'erc20')) {
     assert.match(p.contractOrMint, /^0x[0-9a-fA-F]{40}$/, p.key);
     assert.equal(eip55(p.contractOrMint.toLowerCase()), p.contractOrMint, `${p.key} is not the canonical EIP-55 form`);
+    // a token contract is a valid EVM address on the wire but is refused as a RECEIVING address (funds would be locked)
     const v = validateAddressForPair(p.assetId, p.networkId, { address: p.contractOrMint });
-    assert.equal(v.valid, true, p.key);
+    assert.equal(v.valid, false, p.key);
+    assert.match(v.error, /token contract/i, p.key);
   }
 });
 
@@ -144,7 +146,7 @@ test('freeze/void-return flags are disclosed accurately', () => {
     const v = validateAddressForPair(p.assetId, p.networkId, {
       address: p.networkId === 'eip155:1' || p.networkId === 'eip155:8453' ? '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed'
         : p.networkId.startsWith('tron') ? 'TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7'
-        : 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+        : 'vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36NKPTg',
     });
     assert.ok(v.warnings.some((w) => /freeze|blacklist/i.test(w)), `${p.key}: freeze warning surfaced`);
   }
@@ -171,11 +173,10 @@ test('lookups are exact: wrong network for a stablecoin, case variants, prototyp
   assert.equal(listSupportedPairs('DAI').length, 1);
 });
 
-test('a stablecoin contract address pasted as a recipient is not accepted blindly but IS a syntactically valid account (documented)', () => {
-  // Sending to a token contract burns funds. Registry validation is syntactic, so it cannot know; the guard is the UI warning.
-  // This test pins current behavior so a future change is deliberate.
-  const v = validateAddressForPair('ETH', 'eip155:1', { address: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48' });
-  assert.equal(v.valid, true);
+test('a stablecoin contract or mint pasted as a recipient is refused (tokens sent to a token contract are locked forever)', () => {
+  assert.equal(validateAddressForPair('ETH', 'eip155:1', { address: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48' }).valid, false);
+  assert.equal(validateAddressForPair('SOL', 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', { address: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v' }).valid, false);
+  assert.equal(validateAddressForPair('TRX', 'tron:0x2b6653dc', { address: 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t' }).valid, false);
 });
 
 test('network IDs are pinned to the genesis/chain identifiers they claim', () => {

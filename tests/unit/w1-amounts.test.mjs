@@ -43,7 +43,7 @@ const RECIPIENT = {
   xmrMain: xmrAddr(18, 11, 12),
   xmrStage: xmrAddr(24, 11, 12),
   sol: base58.encode(ed25519.Point.BASE.multiply(7n).toBytes()),
-  xrp: 'rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh',
+  xrp: 'rLUEXYuLiQptky37CqLcm9USQpPiz5rkpD',
   trx: 'TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7',
 };
 
@@ -93,10 +93,10 @@ test('every asset: 1 atomic unit, 1 whole unit, and max-precision amounts round-
 test('parseDecimalToAtomic rejects zero, negatives, exponents, hex, separators, signs, partial decimals, and non-ASCII digits', () => {
   const bad = [
     '', ' ', '0', '0.0', '0.000000', '-1', '-0', '+1', '1e3', '1E3', '1e-3', '0x10', '0b1', '1,000', '1_000',
-    '.5', '5.', '.', '00.5', '01', '1.2.3', '1 000', '1 000', 'NaN', 'Infinity', '-Infinity',
-    '١٢٣', // Arabic-Indic digits
-    '１２', // fullwidth digits
-    '1​', '‮1', '1.٣', '１', '१', '١.٥', '1,5', '1/2', '0.5\n0.5', '0.5;1',
+    '.5', '5.', '.', '00.5', '01', '1.2.3', '1 000', '1\u00a0000', 'NaN', 'Infinity', '-Infinity',
+    '\u0661\u0662\u0663', // Arabic-Indic digits
+    '\uff11\uff12', // fullwidth digits
+    '1\u200b', '\u202e1', '1.\u0663', '\uff11', '\u0967', '\u0661.\u0665', '1,5', '1/2', '0.5\n0.5', '0.5;1',
     '1'.repeat(31), // exceeds 30-digit whole-part sanity bound
   ];
   for (const s of bad) {
@@ -113,7 +113,7 @@ test('parseDecimalToAtomic rejects zero, negatives, exponents, hex, separators, 
 test('whitespace policy: leading/trailing Unicode whitespace is trimmed (cannot alter the value); interior whitespace is rejected', () => {
   assert.equal(parseDecimalToAtomic('  1.5  ', 8), 150000000n);
   assert.equal(parseDecimalToAtomic('\t1.5\n', 8), 150000000n);
-  assert.equal(parseDecimalToAtomic(' 1.5 ', 8), 150000000n, 'NBSP at the edges is trimmed');
+  assert.equal(parseDecimalToAtomic('\u00a01.5\u00a0', 8), 150000000n, 'NBSP at the edges is trimmed');
   assert.throws(() => parseDecimalToAtomic('1 .5', 8));
   assert.throws(() => parseDecimalToAtomic('1. 5', 8));
   assert.throws(() => parseDecimalToAtomic('1.5 1', 8));
@@ -122,7 +122,7 @@ test('whitespace policy: leading/trailing Unicode whitespace is trimmed (cannot 
 test('formatAtomicToDecimal rejects negatives and non-canonical string atomics (hex, empty, whitespace, exponent, decimal)', () => {
   assert.throws(() => formatAtomicToDecimal(-1n, 8));
   assert.throws(() => formatAtomicToDecimal('-1', 8));
-  for (const bad of ['', ' ', '0x10', '1e3', '1.5', ' 7 ', '+7', '007', '٣', '1_0']) {
+  for (const bad of ['', ' ', '0x10', '1e3', '1.5', ' 7 ', '+7', '007', '\u0663', '1_0']) {
     assert.throws(() => formatAtomicToDecimal(bad, 6), Error, JSON.stringify(bad));
   }
   assert.equal(formatAtomicToDecimal('0', 6), '0');
@@ -213,7 +213,7 @@ test('property: arbitrary non-canonical text never parses to a positive amount u
     { numRuns: 3000 }
   );
   fc.assert(
-    fc.property(fc.stringMatching(/^[0-9eExX.,+\- _٠-٩０-９]{1,24}$/), (s) => {
+    fc.property(fc.stringMatching(/^[0-9eExX.,+\- _\u0660-\u0669\uff10-\uff19]{1,24}$/), (s) => {
       let r = null;
       try {
         r = parseDecimalToAtomic(s, 8);

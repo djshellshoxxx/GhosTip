@@ -1,7 +1,7 @@
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { base64urlnopad, hex, utf8 } from '@scure/base';
-import { getAsset, validateAddressForPair } from '../registry/index.ts';
+import { checkMemoField, cleanUriText, getAsset, validateAddressForPair } from '../registry/index.ts';
 import type { AssetId } from '../registry/index.ts';
 
 export interface CreatorTarget {
@@ -9,6 +9,12 @@ export interface CreatorTarget {
   networkId: string;
   address: string;
   destinationTag?: string;
+  /**
+   * XRPL only. The recipient (exchange/custodial deposit account) rejects payments without a destination tag, so the
+   * target must carry one (explicitly or inside an X-address). Optional and omitted unless true, which keeps profiles
+   * signed before this field existed byte-identical (same canonical JSON, same digest, same signature).
+   */
+  requireDestinationTag?: boolean;
   memo?: string;
 }
 
@@ -95,6 +101,65 @@ export function canonicalJson(value: unknown): string {
   return '{' + entries.map(([k, v]) => JSON.stringify(k) + ':' + canonicalJson(v)).join(',') + '}';
 }
 
+const MAX_DESTINATION_TAG = 4294967295;
+
+/**
+ * A destination tag may arrive as a string of digits or as a JSON number (many wallets export it as a number).
+ * Numbers are normalised to the canonical decimal string; anything else that is not nullish/empty is an error:
+ * a tag must never be silently dropped, because a payment without it can be lost or credited to no one.
+ */
+function normalizeDestinationTag(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw === 'number') {
+    if (!Number.isInteger(raw) || raw < 0 || raw > MAX_DESTINATION_TAG) {
+      throw new Error(`Invalid destinationTag: a number must be an integer from 0 to ${MAX_DESTINATION_TAG}.`);
+    }
+    return String(raw);
+  }
+  if (typeof raw === 'string') {
+    const s = raw.trim();
+    if (s.length > 16) throw new Error('Invalid destinationTag: too long for an unsigned 32-bit destination tag.');
+    return s === '' ? undefined : s;
+  }
+  throw new Error('Invalid destinationTag: must be a string of digits or an integer.');
+}
+
+function normalizeRequireDestinationTag(raw: unknown): true | undefined {
+  if (raw === undefined || raw === null || raw === false) return undefined;
+  if (raw !== true) throw new Error('Invalid requireDestinationTag: must be a boolean.');
+  return true;
+}
+
+/** Memos are published in URLs, QR codes and signed profiles: refuse (never strip) unsafe content, cap at 120 code points. */
+function normalizeTargetMemo(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const problem = checkMemoField(raw);
+  if (problem) throw new Error(`Invalid profile target memo: ${problem}`);
+  return cleanUriText(raw as string, 120, 'memo') || undefined;
+}
+
+/**
+ * True for any Ed25519 public key that must never be trusted to authenticate anything: undecodable or non-canonical
+ * encodings, the identity, every small-order point (they make trivial signatures verify for any message, so no
+ * private key is needed), and points outside the prime-order subgroup. Honest keys (a * B) are never rejected.
+ * Shared by profile, membership and vote verification.
+ */
+export function isWeakEd25519PublicKey(publicKey: unknown): boolean {
+  if (!(publicKey instanceof Uint8Array) || publicKey.length !== 32) return true;
+  try {
+    const point = ed25519.Point.fromBytes(publicKey);
+    return point.is0() || point.isSmallOrder() || !point.isTorsionFree();
+  } catch {
+    return true;
+  }
+}
+
+/** Ed25519 verification that refuses weak public keys (see isWeakEd25519PublicKey) before checking the signature. */
+export function verifyEd25519Strict(signature: Uint8Array, message: Uint8Array, publicKey: Uint8Array): boolean {
+  if (isWeakEd25519PublicKey(publicKey)) return false;
+  return ed25519.verify(signature, message, publicKey);
+}
+
 export function sanitizePublicProfile(raw: Record<string, unknown>): CreatorProfile {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error('Creator profile must be a plain object.');
@@ -114,10 +179,11 @@ export function sanitizePublicProfile(raw: Record<string, unknown>): CreatorProf
     const assetId = cleanText(t.assetId, 16) as AssetId;
     const networkId = cleanText(t.networkId, 80);
     const address = cleanText(t.address, 140);
-    const destinationTag = cleanText(t.destinationTag, 16) || undefined;
-    const memo = cleanText(t.memo, 120) || undefined;
+    const destinationTag = normalizeDestinationTag(t.destinationTag);
+    const requireDestinationTag = normalizeRequireDestinationTag(t.requireDestinationTag);
+    const memo = normalizeTargetMemo(t.memo);
 
-    const check = validateAddressForPair(assetId, networkId, { address, destinationTag, memo });
+    const check = validateAddressForPair(assetId, networkId, { address, destinationTag, memo, requireDestinationTag });
     if (!check.valid) {
       throw new Error(`Invalid profile target ${assetId}@${networkId}: ${check.error}`);
     }
@@ -126,6 +192,7 @@ export function sanitizePublicProfile(raw: Record<string, unknown>): CreatorProf
       networkId,
       address: check.normalizedAddress ?? address,
       destinationTag,
+      ...(requireDestinationTag ? { requireDestinationTag: true } : {}),
       memo,
     });
   }
@@ -321,6 +388,9 @@ export function verifySignedProfile(signed: SignedCreatorProfile): ProfileVerifi
     }
     const pubBytes = hex.decode(signed.publicKeyHex);
     const sigBytes = hex.decode(signed.signatureHex);
+    if (isWeakEd25519PublicKey(pubBytes)) {
+      return { valid: false, error: 'Weak (small-order or non-canonical) Ed25519 profile public key refused.', rotationCount: 0 };
+    }
     const sigOk = ed25519.verify(sigBytes, hex.decode(expectedDigest), pubBytes);
     if (!sigOk) {
       return { valid: false, error: 'Ed25519 profile signature verification failed.', rotationCount: 0 };
@@ -380,7 +450,10 @@ export function verifySignedProfile(signed: SignedCreatorProfile): ProfileVerifi
           rotatedAtIso: cert.rotatedAtIso,
           reason: cert.reason,
         };
-        const okCert = ed25519.verify(
+        if (isWeakEd25519PublicKey(hex.decode(cert.oldPublicKeyHex)) || isWeakEd25519PublicKey(hex.decode(cert.newPublicKeyHex))) {
+          return { valid: false, error: 'Weak (small-order or non-canonical) Ed25519 key in key rotation chain refused.', rotationCount: rotations.length };
+        }
+        const okCert = verifyEd25519Strict(
           hex.decode(cert.signatureByOldKeyHex),
           rotationSigningBytes(unsignedCert),
           hex.decode(cert.oldPublicKeyHex)
