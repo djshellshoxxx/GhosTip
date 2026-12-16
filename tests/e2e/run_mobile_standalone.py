@@ -33,6 +33,9 @@ def verify_download(browser, host, destination):
         page.goto(f"http://{host}/GhosTip/", wait_until="load")
         page.locator("#studio-name").fill(CREATOR)
         page.locator("#studio-address").fill(BTC)
+        # The suggested amount lives in the optional-customisation disclosure
+        # (collapsed by default); open it the way a visitor would.
+        page.locator("#studio-options > summary").click()
         page.locator("#studio-default-amount").fill("0.01")
         page.locator("#generate-widget-btn").click()
         expect(page.locator("#embed-status")).to_contain_text("All 7 embed formats")
