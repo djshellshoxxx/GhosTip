@@ -151,7 +151,7 @@ EIP1193_MOCK = """
 })();
 """
 
-QR_GEOMETRY = """
+QR_GEOMETRY = r"""
 (sel) => {
   const svg = document.querySelector(sel + ' svg');
   if (!svg) return null;

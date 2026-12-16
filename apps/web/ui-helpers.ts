@@ -418,35 +418,8 @@ export function renderReviewList(dl: HTMLElement, rows: ReviewRow[], fine?: stri
   }
 }
 
-export const NO_URI_NOTE = (networkName: string, qrShown: boolean): string =>
-  qrShown
-    ? `${networkName} has no wallet link (URI) that is safe to use, so there is no tap-to-pay button and the QR code cannot carry an amount. ` +
-      `The QR code holds only the address. Copy the address (or scan it), switch your wallet to ${networkName}, and type the amount yourself.`
-    : `${networkName} has no wallet link (URI) that is safe to use, so there is nothing to tap or scan. ` +
-      `Copy the address, switch your wallet to ${networkName}, and type the amount yourself.`;
-
-/**
- * What the QR area may show. A QR must never silently drop something the sender needs:
- *  - wallet URI available: QR of the URI (address, amount and tag inside);
- *  - no URI on a test network: no QR (a bare address would be read as a mainnet payee);
- *  - no URI and a destination tag: no QR (an address-only QR would lose the tag, which can lose exchange deposits);
- *  - no URI otherwise: address-only QR, captioned as such.
- */
-export type QrPlan = { kind: 'payload' } | { kind: 'address-only' } | { kind: 'none'; reason: string };
-
-export function planQr(hasWalletUri: boolean, testnet: boolean, tag: string | number | undefined, networkName: string): QrPlan {
-  if (hasWalletUri) return { kind: 'payload' };
-  if (testnet) return { kind: 'none', reason: `No QR code for ${networkName}. ${NO_URI_NOTE(networkName, false)}` };
-  if (tag !== undefined && String(tag) !== '') {
-    return {
-      kind: 'none',
-      reason:
-        `No QR code is shown for this payment. ${networkName} has no wallet link, and a QR code of the address alone would leave out the destination tag (${tag}). ` +
-        `Money sent to an exchange without its tag can be lost. Copy the address and the destination tag with the buttons, then type both into your wallet.`,
-    };
-  }
-  return { kind: 'address-only' };
-}
+// One QR policy for the live UI and every generated embed: planQr/NO_URI_NOTE live in packages/embed so the two cannot diverge.
+export { NO_URI_NOTE, planQr, type QrPlan } from '../../packages/embed/index.ts';
 
 export function showNoQr(box: HTMLElement, caption: HTMLElement, reason: string): void {
   box.replaceChildren();
