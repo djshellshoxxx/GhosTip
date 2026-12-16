@@ -25,7 +25,7 @@ The engineering, testing, review and documentation work that does not need the o
   3. Commit the owner-verified config in a signed release commit and re-run `npm run verify`.
 
 ### 2. Independent External Security & Cryptography Audit (Pre-Mainnet Gate)
-- **Current state:** Automated unit, PBT/fuzz (`fast-check`), adversarial security, stress/concurrency, contract-vector, multi-browser Playwright E2E (Chromium/Firefox/WebKit) and static constant-time checks pass, and five AI-assisted adversarial reviews found and fixed defects (see Release Readiness section 4). Passing tests is not proof of absence of defects; no independent audit has happened.
+- **Current state:** Automated unit, PBT/fuzz (`fast-check`), adversarial security, stress/concurrency, contract-vector, multi-browser Playwright E2E (Chromium/Firefox/WebKit) and the static ZK bytecode check (no Div/Mod, equal EC operation counts; not a constant-time guarantee on V8) pass, and five AI-assisted adversarial reviews found and fixed defects (see Release Readiness section 4). Passing tests is not proof of absence of defects; no independent audit has happened.
 - **Owner action required:** Commission an independent third-party security and cryptography review (covering `packages/zk`, `packages/adapters`, `packages/profile`, `packages/embed`, and `apps/web`) before authorizing high-value production mainnet promotion.
 
 ### 3. On-Chain Escrow Smart Contracts & External FHE Runtime

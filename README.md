@@ -19,10 +19,10 @@
 5. Click **Generate Widget**.
 6. Copy and paste directly into **HTML**, **WordPress Custom HTML**, **Markdown / GitHub README**, **Hugo**, **Jekyll**, a sandboxed **Hosted Iframe**, or download a **100% self-contained offline Standalone HTML widget** (SHA-256 hash-pinned CSP, offline SVG QR, zero external requests) or **Printable QR Poster**.
 
-## Supported Cryptocurrencies (Verified Adapters & Allowlists)
+## Supported Cryptocurrencies (Adapters & Allowlists)
 
 - **Native assets:** `BTC` (P2PKH, P2SH, Bech32 SegWit v0, Bech32m Taproot v1, BIP21, dust limit), `ETH` (EIP-55, EIP-681, EIP-1193), `XMR` (Keccak-256 + Ed25519 curve check for standard/subaddress/integrated/stagenet, `monero:` URI), `BNB` (BSC `eip155:56`), `SOL` (Ed25519 + Solana Pay URI), `XRP` (Classic `r...` & X-Address `X...`/`T...` + uint32 destination tag), `TRX` (`0x41` Base58Check), `DOGE` (Base58Check + `dogecoin:` URI).
-- **Allowlisted stablecoins (verified contracts & exact decimals):**
+- **Allowlisted stablecoins (contract addresses and decimals pinned in the built-in registry; pins were taken from issuer pages but USDT decimals and contract identity have not been confirmed against the issuer, see `docs/W1_NOTES.md`):**
   - `USDC`: Ethereum (`0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48`, 6), Base (`0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`, 6), Solana (`EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`, 6)
   - `USDT`: Ethereum (`0xdAC17F958D2ee523a2206206994597C13D831ec7`, 6, direct `transfer()` only), TRON (`TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t`, 6), Solana (`Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB`, 6)
   - `DAI`: Ethereum (`0x6B175474E89094C44Da98b954EedeAC495271d0F`, 18)
@@ -37,17 +37,17 @@ All monetary arithmetic uses canonical `BigInt` atomic units parameterized by as
 
 ## Implemented Platform Modules
 
-- `packages/registry`: CAIP-2-style network IDs (the `xrpl:`, `monero:` and `tron:` namespaces are GhosTip-defined, not registered CAIP-2), verified stablecoin allowlists, cryptographic address validators (incl. BiDi/ZW blocking, Ed25519 XMR checks, XLS-5d), watch-only `xpub`/`ypub`/`zpub` validator, anti-secret guard, maintainer config validator.
+- `packages/registry`: CAIP-2-style network IDs (the `xrpl:`, `monero:` and `tron:` namespaces are GhosTip-defined, not registered CAIP-2), pinned stablecoin allowlists, cryptographic address validators (incl. BiDi/ZW blocking, Ed25519 XMR checks, XLS-5d), watch-only `xpub`/`ypub`/`zpub` validator, anti-secret guard, maintainer config validator.
 - `packages/core`: Exact `BigInt` atomic arithmetic, pure-`BigInt` informational FX formatter, crypto-only fiat blocker, `DonationIntent` lifecycle state machine (with XRP X-Address tag propagation).
-- `packages/adapters/*`: Chain adapters for UTXO (`BTC`, `DOGE`), EVM (`ETH`, `BNB`, ERC-20 `0xa9059cbb` + ABI/uint256 checks), `XMR`, `SOL`/SPL (Solana Wallet Standard), `XRP`, `TRX`/TRC-20 (TronLink), maintainer request builder, strict `parsePaymentUri`.
+- `packages/adapters/*`: Chain adapters for UTXO (`BTC`, `DOGE`), EVM (`ETH`, `BNB`, ERC-20 `0xa9059cbb` + ABI/uint256 checks), `XMR`, `SOL`/SPL, `XRP`, `TRX`/TRC-20 (optional wallet bridge: EIP-1193 for EVM; Solana and TRON use a GhosTip-defined provider interface that current wallets do not implement and that is exercised against mocks only; Copy-and-Verify is the supported path), maintainer request builder, strict `parsePaymentUri`.
 - `packages/receipts`: Chain evidence verifier across all 6 families + 6 read-only RPC evidence parsers (incl. XRPL `delivered_amount` partial-payment defense), guarded transport RPC wrapper, canonical case-insensitive `ReplayGuard`, portable `ghostip.receipt.v1`, AES-256-GCM encrypted receipt bundles (`100k..2M` KDF bounds).
 - `packages/profile`: Versioned `ghostip.profile.v1`, Ed25519 signing/verification, monotonic acyclic key-rotation chains, prototype-safe secret-stripped URL hash encoding.
 - `packages/embed`: All 7 validated copy-paste embed formats (incl. multi-asset signed `#profile=` iframes + Markdown phishing escaping), offline SVG QR (`uqr`), printable QR poster, Ed25519 signed creator SVG badge.
-- `packages/ui`: 5-locale i18n (`en`, `es`, `fr`, `de`, `ja`), 4 WCAG AA/AAA themes, pair-aware `BigInt` coin-level accounting, formula-safe CSV/tax exports, AES-256-GCM `EncryptedLocalVault` with IndexedDB persistence & compare-and-set revision locking.
+- `packages/ui`: 5-locale UI shell (`en`, `es`, `fr`, `de`, `ja`; 16 headline/notice strings are translated, the rest of the interface is English), 4 WCAG AA/AAA themes, pair-aware `BigInt` coin-level accounting, formula-safe CSV/tax exports, AES-256-GCM `EncryptedLocalVault` with IndexedDB persistence & compare-and-set revision locking.
 - `packages/memberships`: Tiers, prepaid/gift/lifetime Ed25519 credentials, revocations, RFC 5545 `.ics` manual renewal reminders, X25519+HKDF-SHA256+AES-256-GCM encrypted newsletters & SHA-256-verified downloads (with RFC 7748 zero-point check & key zeroization), localhost-only OBS alerts.
 - `packages/campaigns`: Funding goals, milestones, exact atomic splits, anti-Sybil Quadratic Funding (CLR), pro-rata donation matching, non-custodial payment streaming schedules, Ed25519 nullifier voting, bounties, non-custodial escrow policies.
 - `packages/privacy`: 5 fail-closed privacy profiles, cryptographic Tor `.onion` v3 (SHA3-256 checksum + Ed25519 curve validation) & `.i2p`/`.b32.i2p` endpoint leak guard, decoupled `ghostpay.adapter.v1` boundary, BIP340 Nostr `NIP-01` profile/announcement signing, IPFS CID validator, PIR interface contract.
-- `packages/zk`: Secp256k1 Pedersen commitments, length-prefixed Fiat-Shamir proofs (Schnorr opening & conservation, 16-bit/64-bit constant-op CDS OR-proof thresholds, multi-commitment balance/reputation thresholds), domain-separated odd-promotion Merkle roots, campaign-scoped LSAG anonymous voting, fail-closed FHE capability gate.
+- `packages/zk`: Secp256k1 Pedersen commitments, length-prefixed Fiat-Shamir proofs (Schnorr opening & conservation, 16-bit/64-bit CDS OR-proof thresholds (checked for no Div/Mod bytecode and equal EC operation counts; this is not a constant-time guarantee on V8), multi-commitment balance/reputation thresholds), domain-separated odd-promotion Merkle roots, campaign-scoped LSAG anonymous voting, fail-closed FHE capability gate.
 
 ## Build, Verify & Reproduce
 
@@ -77,6 +77,6 @@ python3 tests/e2e/run_ui_regressions.py       # regression checks for the indepe
 - [Key Separation & Encrypted Recovery](docs/RECOVERY.md)
 - [Owner Handoff & Isolated Blockers](docs/OWNER_HANDOFF.md)
 - [Architecture Specification](docs/ARCHITECTURE.md) | [Embedding Guide](docs/EMBEDDING.md) | [Security Policy](SECURITY.md) | [Contributing](CONTRIBUTING.md)
-- Architectural Decision Records: [ADR-0001 Non-Custodial Zero-Leak](docs/adr/0001-non-custodial-static-zero-leak-architecture.md) · [ADR-0002 BigInt & Stablecoins](docs/adr/0002-exact-bigint-atomic-units-and-stablecoin-allowlists.md) · [ADR-0003 0.0055 Maintainer Economics](docs/adr/0003-fixed-00055-maintainer-contribution-economics-and-dust-handling.md) · [ADR-0004 Signed Profiles & Zero-JS Embeds](docs/adr/0004-ed25519-profile-canonical-verification-and-zero-js-embeds.md) · [ADR-0005 Tor/I2P & NoScript](docs/adr/0005-tor-i2p-transport-boundaries-and-noscript-degradation.md)
+- Architectural Decision Records: [ADR-0001 Non-Custodial Zero-Leak](docs/adr/0001-non-custodial-static-zero-leak-architecture.md) · [ADR-0002 BigInt & Stablecoins](docs/adr/0002-exact-bigint-atomic-units-and-stablecoin-allowlists.md) · [ADR-0003 0.0055 Maintainer Economics](docs/adr/0003-fixed-00055-maintainer-contribution-economics-and-dust-handling.md) · [ADR-0004 Signed Profiles & Zero-JS Embeds](docs/adr/0004-ed25519-profile-canonical-verification-and-zero-js-embeds.md) · [ADR-0005 Tor/I2P & NoScript](docs/adr/0005-tor-i2p-transport-boundaries-and-noscript-degradation.md) · [ADR-0006 Portable Modules](docs/adr/0006-portable-modules-and-sdk-suitability.md)
 
 A Circuit Drift Labs project.

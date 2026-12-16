@@ -1,5 +1,7 @@
 # Upstream Reuse & Dependency Security Audit (2026-12-11)
 
+> **Baseline snapshot (not current).** Figures, line numbers, sizes and counts in this document were measured at the baseline commit `70db9fa` (2026-12-11), before the multi-worker hardening rounds. Current numbers (tests, bundle sizes, modules, findings) and the evidence behind them are in [`RELEASE_READINESS.md`](RELEASE_READINESS.md); "Run fresh"/"verified" wording below refers to that baseline run only and is not a claim about the current head.
+
 All candidate packages from `docs/UPSTREAM_REUSE.md` and runtime/dev dependencies were inspected against live npm registry metadata (`npm view <pkg> version license dist.unpackedSize`), transitive dependency footprint, license compatibility, and Tor/I2P static browser bundle suitability.
 
 ## Accepted Dependencies (Pinned in `package.json` + `package-lock.json`)

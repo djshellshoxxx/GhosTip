@@ -3,7 +3,7 @@
 ## Architectural Security Guarantees
 
 1. **Crypto-only & non-custodial:** GhosTip never collects fiat payments, never custodies donor or creator funds, and never requests private keys, recovery phrases, or WIF/xprv material. All spending authorizations stay inside the donor's own wallet.
-2. **Recipient & asset integrity:** Every receiving destination is cryptographically validated against its exact chain/network (Bech32/Bech32m, Base58Check, EIP-55 Keccak-256, Cryptonote Keccak-256 + Ed25519 curve, Solana Ed25519, XRPL double-SHA256 + uint32 destination tag, TRON `0x41` Base58Check). Stablecoins (`USDC`, `USDT`, `DAI`) are restricted to explicit allowlisted contracts/mints and verified decimals.
+2. **Recipient & asset integrity:** Every receiving destination is cryptographically validated against its exact chain/network (Bech32/Bech32m, Base58Check, EIP-55 Keccak-256, Cryptonote Keccak-256 + Ed25519 curve, Solana Ed25519, XRPL double-SHA256 + uint32 destination tag, TRON `0x41` Base58Check). Stablecoins (`USDC`, `USDT`, `DAI`) are restricted to explicit allowlisted contracts/mints with pinned decimals (issuer-side confirmation of USDT decimals and contract identity is still outstanding, see `docs/W1_NOTES.md`).
 3. **Approval-free ERC-20 transfers:** EVM token flows construct only direct `transfer(address,uint256)` (`0xa9059cbb`) calldata and explicitly reject `approve()` (`0x095ea7b3`) calls.
 4. **Zero-leak static defaults:** `index.html` and `widget.html` enforce, through a `<meta http-equiv="Content-Security-Policy">`, `default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; child-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'; media-src 'none'; font-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'` with zero remote fonts, zero third-party CDNs, zero analytics, and zero inline `style=` or `innerHTML` assignments. Standalone downloadable HTML widgets use SHA-256 hash-pinned CSP.
 5. **Opt-in additive maintainer contribution (`0.0055` exact units):** Maintainer support is disabled until the project owner supplies verified per-network public addresses. Creator donations are never skimmed; declining maintainer support never blocks ordinary creator donations.
@@ -27,12 +27,12 @@ On a server you control (Nginx, Caddy, Tor, I2P), send these response headers as
 
 ## Trust Limits (read before relying on a "verified" badge)
 
-- **"ED25519 VERIFIED" proves integrity, not identity.** Anyone can generate a key and self-sign a profile that verifies. Compare the signer key (or, after key rotation, the pinned `genesisPublicKeyHex`) with one you obtained from the creator over an independent channel. Open item W5-12 in `docs/SECURITY_AUDIT_REPORT.md` tracks showing the signer fingerprint in the checkout and widget UI.
+- **"ED25519 VERIFIED" proves integrity, not identity.** Anyone can generate a key and self-sign a profile that verifies. Compare the signer key (or, after key rotation, the pinned `genesisPublicKeyHex`) with one you obtained from the creator over an independent channel. The signer fingerprint is displayed next to the signature verdict in the checkout and widget UI (W5-12, fixed).
 - **Small-order Ed25519 keys** (the weak keys for which a trivial signature verifies any message) are refused by the profile, credential, ballot and rotation-chain verifiers (W5-06, fixed in round 2). Verification still proves integrity only; pin the key you trust.
 - **Solana addresses have no checksum.** A mistyped character can still be a valid address; verify the whole address out of band.
 - **Memo fields are scanned** for seed phrases, 64-hex secrets and BiDi/control characters on the profile, payment-request and embed paths (W5-04, fixed in round 2). A scanner cannot recognise every secret: never put a seed phrase, private key or other secret in any field.
 - **The `<meta>` CSP cannot set `frame-ancestors`, `Referrer-Policy` or `X-Content-Type-Options`.** Send them as real response headers when self-hosting. Trusted Types (`require-trusted-types-for 'script'`) is a recommended additional directive for hosts that can send headers.
-- **Supply chain:** `npm ci --ignore-scripts` is the supported install (only the dev-only `esbuild` has an install script and it is not needed to build). CI actions are first-party and pinned to commit SHAs.
+- **Supply chain:** `npm ci` is the supported install (CI runs it as written; `npm ci --ignore-scripts` also works because the dev-only `esbuild` install script is not needed to build). CI actions are first-party and pinned to commit SHAs.
 
 ## Production Mainnet Readiness Gate
 

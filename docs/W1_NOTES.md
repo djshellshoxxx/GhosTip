@@ -199,11 +199,12 @@ worker report; results are reproducible with the same one-line edits).
 
 UNVERIFIED against a primary source in this session: the Bitcoin Eater address (community knowledge; the bitcoin.it page returned 404), the Solana program/incinerator addresses (solana.com returned HTTP 429), and the 0x01-0x0a precompile numbers (protocol knowledge, only EIP-2537 was re-fetched). The list is deliberately small; add entries only with a cited source.
 
-### Needs changing outside W1's ownership
+### Needs changing outside W1's ownership (status at integration head)
 
-- `tests/unit/campaigns.test.mjs` line 20 and `tests/pbt/properties.test.mjs` line 101 use the USDC contract `0xA0b8...eB48` as an ordinary recipient; use `0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359`.
-- `fixtures/vectors/address-validation.json`: `addr.valid.003` (Solana USDC mint) and `addr.registry-contract.001` (TRON USDT contract) are now refused as receiving addresses; convert them to `kind:"policy"` vectors with `specValid:true`, `expect.valid:false` and a `deviation` note.
-- `fixtures/vectors/payment-uri.json` `uri.parse.030` (`value=2.014e18`) is now valid with `amountAtomic` `2014000000000000000`; docs/adr/0002 text "Scientific notation is prohibited" must be updated.
-- `KNOWN_FAILURES` entries KCF-1/KCF-2/KCF-3 in `tests/contract/*` are fixed and can be dropped.
-- User-facing KDF text still says 310k: `index.html:326`, `apps/web/main.ts:1838`, `docs/RECOVERY.md:12`, ADR 0001, `docs/COMPLETION_LEDGER.md:23`.
-- `apps/web`: persist `requireDestinationTag` and the number/string `destinationTag`, handle Solana `references[]` and `uri === undefined` for over-long Solana requests, and surface `unverifiableReason`.
+Round-2 hand-off list, reconciled by the integration lead; see `docs/RELEASE_READINESS.md` for current evidence.
+
+- **Done:** recipient fixtures in `tests/unit/campaigns.test.mjs` and `tests/pbt/properties.test.mjs` use `0xfB69...5d359` instead of the USDC contract.
+- **Done:** `addr.valid.003` and `addr.registry-contract.001` are `policy` vectors (`specValid:true`, `expect.valid:false`, deviation text); `uri.parse.030` is `valid:true` with `amountAtomic` `2014000000000000000` (labelled `derived`).
+- **Done:** `KNOWN_FAILURES` is empty (KCF-1/2/3 fixed).
+- **Done:** user-facing KDF text says 600k for new blobs (legacy 310k blobs still decrypt).
+- **Open (UI follow-up, not done):** persist `requireDestinationTag` on `CreatorTarget` (embed extra targets also drop it, final-review SEAM-3, owned by W2 round 4), surface `unverifiableReason`, and handle Solana `references[]` in the UI (`apps/web` does not reference either field today; `parsePaymentUri` returns `references`).
