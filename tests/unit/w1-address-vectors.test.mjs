@@ -358,10 +358,9 @@ test('Monero integrated address carries a payment-id disclosure warning; standar
 // ---------------------------------------------------------------------------
 test('Solana accepts well-known 32-byte base58 keys, rejects System Program, bad alphabet, wrong length, and 33-byte decodes', () => {
   for (const a of [
-    'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
-    'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB',
+    'vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36NKPTg',
+    '9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM',
     'So11111111111111111111111111111111111111112',
-    'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
   ]) {
     assert.equal(v('SOL', SOL, a).valid, true, a);
   }
@@ -380,7 +379,6 @@ test('Solana accepts well-known 32-byte base58 keys, rejects System Program, bad
 // ---------------------------------------------------------------------------
 test('TRON base58check 0x41 vectors; rejects other prefixes, bad checksum, hex form, EVM form, BTC form', () => {
   for (const a of [
-    'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t', // USDT-TRC20 contract
     'TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7',
     'TJRabPrwbZy45sbavfcjinPJC18kjpRTv8',
     'TNPeeaaFB7K9cmo4uQpcU32zGK8G1NYqeL',
@@ -449,7 +447,7 @@ test('XRPL X-address network isolation: T... never validates on mainnet and X...
 });
 
 test('XRPL classic address vectors and corruption: genesis account, bad checksum, ed25519/secp variants, zero account, 0x00-version only', () => {
-  assert.equal(v('XRP', XRP, 'rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh').valid, true, 'genesis/master account');
+  assert.equal(v('XRP', XRP, 'rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh').valid, false, 'genesis account: valid on the wire, refused by policy (public master secret)');
   assert.equal(v('XRP', XRP, 'rJrRMgiRgrU6hDF4pgu5DXQdWyPbY35ErN').valid, true, 'xrpl.js vector');
   assert.equal(v('XRP', XRP, 'rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTi').valid, false, 'last char changed');
   assert.equal(v('XRP', XRP, 'rrrrrrrrrrrrrrrrrrrrrhoLvTp').valid, false, 'ACCOUNT_ZERO');
@@ -464,7 +462,7 @@ test('XRPL classic address vectors and corruption: genesis account, bad checksum
 });
 
 test('XRPL destination tag boundaries: 0, uint32 max accepted; uint32 max + 1, negatives, floats, hex, spaces rejected', () => {
-  const a = 'rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh';
+  const a = 'rLUEXYuLiQptky37CqLcm9USQpPiz5rkpD';
   for (const t of ['0', '1', '4294967295']) {
     assert.equal(v('XRP', XRP, a, { destinationTag: t }).valid, true, t);
   }
@@ -481,18 +479,18 @@ test('XRPL destination tag boundaries: 0, uint32 max accepted; uint32 max + 1, n
 });
 
 test('XRPL classic address without destination tag is valid but warns that custodial/exchange deposits require one', () => {
-  const r = v('XRP', XRP, 'rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh');
+  const r = v('XRP', XRP, 'rLUEXYuLiQptky37CqLcm9USQpPiz5rkpD');
   assert.equal(r.valid, true);
   assert.ok(
     r.warnings.some((w) => /destination tag/i.test(w) && /exchange|custod/i.test(w)),
     'must warn when no tag is set on a classic address'
   );
-  const tagged = v('XRP', XRP, 'rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh', { destinationTag: '7' });
+  const tagged = v('XRP', XRP, 'rLUEXYuLiQptky37CqLcm9USQpPiz5rkpD', { destinationTag: '7' });
   assert.equal(tagged.warnings.some((w) => /exchange|custod/i.test(w)), false);
 });
 
 test('XRPL requireDestinationTag flag: an exchange-like target without tag is refused', () => {
-  const a = 'rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh';
+  const a = 'rLUEXYuLiQptky37CqLcm9USQpPiz5rkpD';
   const missing = v('XRP', XRP, a, { requireDestinationTag: true });
   assert.equal(missing.valid, false);
   assert.match(missing.error, /destination tag.*required/i);
@@ -516,10 +514,10 @@ test('address field rejects embedded whitespace, zero-width chars, BiDi, and hom
   const ok = 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4';
   assert.equal(v('BTC', BTC, `  ${ok}\n`).valid, true, 'leading/trailing whitespace is trimmed by design');
   assert.equal(v('BTC', BTC, ok.slice(0, 10) + ' ' + ok.slice(10)).valid, false);
-  assert.equal(v('BTC', BTC, ok.slice(0, 10) + '​' + ok.slice(10)).valid, false);
-  assert.equal(v('BTC', BTC, '‮' + ok).valid, false);
+  assert.equal(v('BTC', BTC, ok.slice(0, 10) + '\u200b' + ok.slice(10)).valid, false);
+  assert.equal(v('BTC', BTC, '\u202e' + ok).valid, false);
   assert.equal(v('BTC', BTC, ok.replace('q', 'q')).valid, true, 'plain ASCII q is fine');
-  assert.equal(v('BTC', BTC, ok.replace('w', 'ｗ')).valid, false, 'fullwidth w homoglyph');
+  assert.equal(v('BTC', BTC, ok.replace('w', '\uff57')).valid, false, 'fullwidth w homoglyph');
   assert.equal(v('ETH', ETH, '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed\u0000').valid, false);
 });
 

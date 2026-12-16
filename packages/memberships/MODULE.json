@@ -55,7 +55,7 @@
     "buildManualRecurringReminder throws for cadenceDays outside 1..3650 or an invalid startIso.",
     "encryptForSupporter/decryptBySupporter/encryptDigitalDownload/decryptDigitalDownload throw for invalid or low-order X25519 keys, malformed envelopes, unsupported formats/ciphers, metadata mismatches, invalid filename/MIME and failed SHA-256 integrity.",
     "createObsAlertPayload throws unless the relay is an explicit localhost URL without credentials.",
-    "verifySupporterCredential returns a failure result (not an exception) for bad signatures, expiry, revocation or tier mismatch."
+    "verifySupporterCredential returns a failure result (not an exception) for bad signatures, expiry, revocation, tier mismatch or a weak (small-order/non-canonical) issuer key."
   ],
   "runtimeRequirements": [
     "ECMAScript 2022 runtime (native BigInt, Uint8Array)",

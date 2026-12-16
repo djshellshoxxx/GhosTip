@@ -1,6 +1,7 @@
 export * from './types.ts';
 export * from './networks.ts';
 export * from './address-check.ts';
+export * from './text-safety.ts';
 
 import { validateAddressForPair } from './address-check.ts';
 import { getSupportedPair } from './networks.ts';

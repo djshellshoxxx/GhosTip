@@ -5,6 +5,7 @@
   "entry": "index.ts",
   "exports": [
     "ReplayGuard",
+    "WebCryptoUnavailableError",
     "canonicalTxHash",
     "canonicalTxKey",
     "createGuardedRpcProvider",
@@ -17,6 +18,7 @@
     "parseTronTxEvidence",
     "parseUtxoTxEvidence",
     "parseXrplTxEvidence",
+    "requireSubtleCrypto",
     "verifyChainEvidence",
     "verifyViaProvider"
   ],
@@ -43,8 +45,8 @@
   "errors": [
     "createReceipt throws when asked to issue a receipt for an unverified payment.",
     "createGuardedRpcProvider/verifyViaProvider throw for endpoints blocked by the transport policy or a provider network that differs from the intent network.",
-    "encryptReceiptBundle/decryptReceiptBundle throw for passphrases shorter than 8 characters, unsupported bundle format or KDF, weak or excessive KDF iteration counts, malformed salt/IV/ciphertext and corrupt payloads.",
-    "verifyChainEvidence and parse*Evidence return unverified/failed statuses (not exceptions) for mismatched recipients, amounts, assets, networks, confirmations or replayed transaction keys."
+    "encryptReceiptBundle/decryptReceiptBundle throw WebCryptoUnavailableError (a typed error with a user-facing message) when crypto.subtle is missing (non-secure origin), and Error for passphrases shorter than 8 characters, unsupported bundle format or KDF, iteration counts outside 100,000..2,000,000, malformed salt/IV/ciphertext and corrupt payloads. New bundles use 600,000 PBKDF2-SHA256 iterations; bundles written with 310,000 still decrypt.",
+    "verifyChainEvidence and parse*Evidence return unverified/failed statuses (not exceptions) for mismatched recipients, amounts, assets, networks, confirmations or replayed transaction keys. Evidence a parser cannot trust carries unverifiableReason and verifies as 'unverified': UTXO outputs paid to the recipient whose amount is not an exact satoshi value (non-finite, over-precise or above 2^53 satoshi floats), and native EVM evidence whose transaction object and receipt do not carry the same transaction hash."
   ],
   "runtimeRequirements": [
     "ECMAScript 2022 runtime (native BigInt, Uint8Array)",
