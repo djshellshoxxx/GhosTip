@@ -55,9 +55,9 @@ both started 2026-12-11T06:02:29Z. Durations are `completed_at - started_at`, wh
   through `upload-artifact`/`download-artifact` would cost 2 to 4 s per hop. **Not adopted: it would be slower.**
   The two workflows are separate runs, so they cannot share an artifact without a `workflow_run` trigger, which is
   forbidden by the policy test in section 4.
-- Local `npm test` is now 245 tests (131 before the Wave 6 independent suites). Measured on this 4-core sandbox: 14 s when
+- Local `npm test` is now 358 tests (131 before the Wave 6 independent suites). Measured on this 4-core sandbox: 14 s when
   idle, 38 to 53 s while other workers were loading the host (load average 17 to 19), so the local number is not a CI
-  prediction. Single-file times on a quiet moment: `w5-audit-gate` 4.1 s (42 injected-violation runs), `w5-uri-fuzz` 2.0 s,
+  prediction. Single-file times on a quiet moment: `w5-audit-gate` 4.1 s on round 1 (42 injected-violation runs; 101 since round 2, measured 8 to 12 s), `w5-uri-fuzz` 2.0 s,
   `w5-build-reproducibility` 1.8 s; they run in parallel inside `node --test`. Expectation for the CI runner (unmeasured):
   `verify` grows from about 26 s to roughly 35 to 40 s.
 
@@ -96,7 +96,7 @@ docs-reading tests).
 
 ### 2.2 The single-job fast gate
 
-`verify` in `pages.yml` is the fast gate: typecheck, build, clean-tree reproducibility rebuild, 245 tests, 7 static
+`verify` in `pages.yml` is the fast gate: typecheck, build, clean-tree reproducibility rebuild, 358 tests, 7 static
 and bytecode gates. It needs nothing else, runs on every PR, push and dispatch, and its job id is unchanged so an
 existing required-check name still matches. The browser job has no `needs:` edge to it, so wall time stays
 `max(verify, browsers)`, not the sum.
@@ -168,4 +168,4 @@ can read. A PR therefore cannot poison the browser cache that `main` restores.
 8. `GET /repos/djshellshoxxx/GhosTip/branches/main/protection` returned 404 "Branch not protected" from this session, so
    no check is currently required. Branch protection was not touched. If the lead adds it, require the exact job names
    `verify` and `Chromium, Firefox and WebKit (local fixtures)`; both always report, so neither can deadlock.
-9. Record the new `verify` duration with 245 tests (expected 35 to 40 s) and update section 1.
+9. Record the new `verify` duration with 358 tests (expected 35 to 40 s) and update section 1.

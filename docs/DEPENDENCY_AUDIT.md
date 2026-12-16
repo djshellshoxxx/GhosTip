@@ -74,18 +74,16 @@ lockfile `sha512` values, enforced by `npm ci` and by the static gate.
 
 All variants produced the same manifest (sha256 prefix `8bd85436b5391c18` of `SHA256SUMS` at that tree state; the value changes
 whenever `docs/` changes because docs are copied into `dist/`). The same matrix now runs inside `npm test`
-(`tests/security/w5-build-reproducibility.test.mjs`, in temp copies, so it never touches `dist/`).
+(`tests/security/w5-build-reproducibility.test.mjs`, in temp copies, so it never touches `dist/`). After the W5-07 fix the matrix was run again by that test and still passes.
 
-Two residual hazards, both filed as W5-07 in `docs/SECURITY_AUDIT_REPORT.md`:
+Two hazards were found and are **fixed** (W5-07, commit `cc52e1e`, `tools/build.mjs`):
 
-1. `tools/build.mjs` never removes `dist/`; a leftover `dist/docs/STALE_LEFTOVER.md` survived a rebuild and was listed in `SHA256SUMS`.
-   CI is not affected (fresh checkout, and the CI rebuild now starts from `rm -rf dist .build`).
-2. The SBOM component sort uses `localeCompare`. Under `tr-TR` ICU collation `['ı','I','i']` reorders, so a future package name with
-   such letters would make the SBOM locale-dependent. No difference today because every current name is lowercase ASCII.
+1. `tools/build.mjs` never removed `dist/`; a leftover `dist/docs/STALE_LEFTOVER.md` survived a rebuild and was listed in `SHA256SUMS`. The build now starts with `rmSync(dist)` and `rmSync(.build)`. `w5-build-reproducibility` pollutes `dist/` (stale file, planted `LICENSE`, planted directory) and `.build/` and requires the rebuild to equal the clean build byte for byte.
+2. The SBOM component sort used `localeCompare`, which reorders under `tr-TR` ICU collation (`['ı','I','i']`). It now uses a UTF-16 code-unit comparator (then version). For the current 54 components the order, and so `SHA256SUMS`, is unchanged (verified by diff before and after).
 
 ### Supply-chain gate (`npm run audit:static`, gate 6)
 
 Now fails the build when: any lock entry resolves outside `https://registry.npmjs.org/`, lacks `sha512-`, has a non-exact version or a
 licence outside MIT/Apache-2.0/ISC/BSD-2/BSD-3/0BSD/BlueOak-1.0.0; any install script appears outside dev-only `esbuild`; `package.json`
 deviates from the pinned dependency set or gains `overrides`/lifecycle scripts; `.npmrc` appears; the SBOM differs from the lock; or an
-SBOM component has no licence. 42 injected violations are verified to fail in `tests/security/w5-audit-gate.test.mjs`.
+SBOM component has no licence. Round 2 adds publish-side checks: every `dist/` file must be byte-identical to its source and listed (with the right digest) in `SHA256SUMS`, with no symlinks and no unreviewed file types. The injected violations are verified to fail in `tests/security/w5-audit-gate.test.mjs`.
