@@ -88,3 +88,19 @@ test('generated embeds for .onion / .i2p / subpath / relative origin never emit 
     assert.ok(!/(?:^|[^:])\/\/\/|[^:]\/\/GhosTip|\.\.\//.test(e.iframeWidget.replace(/https?:\/\//g, '')), 'no double slashes / traversal');
   }
 });
+
+test('hostedOrigin path cannot smuggle Markdown image/link syntax (no third-party beacon in the README snippet) (W2-3)', () => {
+  const evil = [
+    'https://example.org/a)![x](https://evil.example/p.png',
+    'https://example.org/a](https://evil.example/)[b',
+    "https://example.org/a'*!(b)",
+  ];
+  for (const o of evil) {
+    const origin = sanitizeHostedOrigin(o);
+    assert.doesNotMatch(origin, /[!'()*[\]]/, `sanitized origin keeps only URL-safe path characters: ${origin}`);
+    const md = generateAllEmbeds({ ...BTC, hostedOrigin: o }).markdownReadme;
+    assert.doesNotMatch(md, /!\[/, 'no markdown image');
+    assert.equal([...md.matchAll(/\]\(/g)].length, 1, 'exactly one markdown link destination');
+    assert.doesNotMatch(md, /evil\.example\/p\.png\)/);
+  }
+});

@@ -115,6 +115,16 @@ export function pickContrastInk(hexColor: string): '#071b16' | '#ffffff' {
   return contrastDark >= contrastWhite ? '#071b16' : '#ffffff';
 }
 
+/**
+ * URL-parser output still allows `!'()*[]` raw in a path. Inside the Markdown snippet `(...)` / `![..](..)` would
+ * let a crafted origin path end the link early and append an image (tracking-pixel) destination, so percent-encode them.
+ */
+function safeOriginPath(pathname: string): string {
+  return pathname
+    .replace(/\/+$/, '')
+    .replace(/[!'()*[\]]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'));
+}
+
 export function sanitizeHostedOrigin(raw: string | undefined): string {
   const s = String(raw ?? DEFAULT_HOSTED_ORIGIN).trim().replace(/\/+$/, '');
   if (!s) return DEFAULT_HOSTED_ORIGIN;
@@ -139,7 +149,7 @@ export function sanitizeHostedOrigin(raw: string | undefined): string {
       throw new Error('Invalid Tor v3 .onion hostname in hostedOrigin.');
     }
     if (proto === 'http:' || proto === 'https:') {
-      return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+      return parsed.origin + safeOriginPath(parsed.pathname);
     }
   }
   if (host.endsWith('.i2p')) {
@@ -147,11 +157,11 @@ export function sanitizeHostedOrigin(raw: string | undefined): string {
       throw new Error('Invalid I2P .i2p hostname in hostedOrigin.');
     }
     if (proto === 'http:' || proto === 'https:') {
-      return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+      return parsed.origin + safeOriginPath(parsed.pathname);
     }
   }
   if (proto === 'https:' || (proto === 'http:' && isLocal)) {
-    return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+    return parsed.origin + safeOriginPath(parsed.pathname);
   }
   throw new Error(
     `Unsafe hostedOrigin protocol "${proto}". Only https://, localhost, valid Tor v3 .onion, or .i2p origins are permitted.`

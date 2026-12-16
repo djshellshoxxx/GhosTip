@@ -355,6 +355,28 @@ describe('browser privacy (Chromium, loopback only)', { skip: skipReason }, () =
     assert.doesNotMatch(msg, /Cannot read properties|undefined/);
   });
 
+  // Trusted Types (CSP3 require-trusted-types-for) is honoured from <meta> in Chromium (measured), but the QR mount uses a
+  // DOMParser HTML sink, so enforcing it today blanks every QR code. Shipping the directive is therefore deferred until
+  // apps/web creates a named policy (`trusted-types ghostip-svg`). Firefox >= 148 / Safari 26 support it; Tor Browser ESR
+  // (Firefox 140 base) does not, so it would be defence-in-depth for non-Tor users only. Header-level only until then.
+  test('Trusted Types enforcement (meta) does not break the app', { todo: 'apps/web/main.ts QR mount needs a trustedTypes policy before `require-trusted-types-for \'script\'` can ship (reported to Worker 3)' }, async () => {
+    const { context, page, consoleErrors } = await newPage({}, { hooks: false });
+    await context.route(/\/index\.html$/, async (route) => {
+      const res = await route.fetch();
+      const body = (await res.text()).replace("script-src 'self';", "script-src 'self'; require-trusted-types-for 'script';");
+      await route.fulfill({ response: res, body });
+    });
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.selectOption('#studio-asset', 'BTC');
+    await page.fill('#studio-address', BTC_ADDR);
+    await page.click('#generate-widget-btn');
+    await page.waitForTimeout(300);
+    const svgs = await page.evaluate(() => document.querySelectorAll('#embed-qr-preview svg').length);
+    await context.close();
+    assert.deepEqual(consoleErrors.filter((m) => /Trusted/i.test(m)), []);
+    assert.ok(svgs >= 1, 'QR renders under Trusted Types enforcement');
+  });
+
   test('restricted storage (indexedDB/localStorage/sessionStorage getters throw SecurityError): app boots, vault reports failure, 0 page errors', async () => {
     const deny = `
       for (const k of ['indexedDB','localStorage','sessionStorage']) {
