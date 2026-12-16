@@ -263,6 +263,36 @@ describe('browser privacy (Chromium, loopback only)', { skip: skipReason }, () =
     }
   });
 
+  test('IndexedDB: no database exists until a vault button is clicked; Load and Clear each create an EMPTY database (ledger C4a / P1)', async () => {
+    for (const id of ['load-idb-vault-btn', 'clear-idb-vault-btn']) {
+      const { context, page, pageErrors } = await newPage({}, { hooks: false });
+      await page.goto(`http://127.0.0.1:${port}/index.html`);
+      const names = () => page.evaluate(async () => (await indexedDB.databases()).map((d) => d.name));
+      assert.deepEqual(await names(), [], 'a fresh visit creates no database');
+      await page.evaluate((btn) => {
+        document.getElementById('vault-passphrase').value = 'correct horse battery staple';
+        document.getElementById(btn).click();
+      }, id);
+      await page.waitForTimeout(400);
+      assert.deepEqual(await names(), ['ghostip-encrypted-vault-v1'], `${id} opens (and therefore creates) the vault database`);
+      const records = await page.evaluate(
+        () =>
+          new Promise((resolve, reject) => {
+            const open = indexedDB.open('ghostip-encrypted-vault-v1');
+            open.onerror = () => reject(open.error);
+            open.onsuccess = () => {
+              const db = open.result;
+              const req = db.transaction(db.objectStoreNames[0], 'readonly').objectStore(db.objectStoreNames[0]).count();
+              req.onsuccess = () => { db.close(); resolve(req.result); };
+            };
+          })
+      );
+      assert.equal(records, 0, `${id} stores no record`);
+      assert.deepEqual(pageErrors, []);
+      await context.close();
+    }
+  });
+
   test('persistence: nothing is stored at rest until the user presses an explicit vault button; clear removes it', async () => {
     const { context, page, pageErrors } = await newPage();
     await page.goto(`http://127.0.0.1:${port}/index.html`);
