@@ -214,16 +214,16 @@ test('QR encoding, SVG generation, quiet-zone matrix, and payment URI round-trip
     const payload = req.uri ?? req.recipient;
     assert.ok(payload && payload.length > 0, `Expected non-empty payload for ${tc.key}`);
 
-    const qr = encode(payload, { border: 2, ecc: 'M' });
+    const qr = encode(payload, { border: 4, ecc: 'M' });
     const svg = generateQrSvg(payload, `${pair.assetId} QR`);
-    const rawSvg = renderSVG(payload, { border: 2, ecc: 'M', pixelSize: 6 });
+    const rawSvg = renderSVG(payload, { border: 4, ecc: 'M', pixelSize: 6 });
 
     assert.ok(qr.version >= 1 && qr.version <= 40, `${tc.key}: invalid QR version ${qr.version}`);
-    assert.ok(qr.size >= 25, `${tc.key}: QR size ${qr.size} must be >= 25 (21 + 4 quiet border)`);
+    assert.ok(qr.size >= 29, `${tc.key}: QR size ${qr.size} must be >= 29 (21 + 2 x 4-module quiet zone)`);
     assert.equal(qr.data.length, qr.size, `${tc.key}: matrix row count mismatch`);
 
-    // Verify 2-module quiet-zone border on all 4 edges
-    const borderIndices = [0, 1, qr.size - 2, qr.size - 1];
+    // Verify 4-module quiet-zone border (ISO/IEC 18004) on all 4 edges
+    const borderIndices = [0, 1, 2, 3, qr.size - 4, qr.size - 3, qr.size - 2, qr.size - 1];
     for (const b of borderIndices) {
       for (let i = 0; i < qr.size; i++) {
         assert.equal(qr.data[b][i], false, `${tc.key}: quiet-zone row ${b} col ${i} must be false`);

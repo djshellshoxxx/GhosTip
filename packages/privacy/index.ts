@@ -6,6 +6,8 @@ import { base32, base32nopad, base58, hex, utf8 } from '@scure/base';
 import { getNetwork } from '../registry/index.ts';
 import type { AssetId } from '../registry/index.ts';
 
+export * from './capabilities.ts';
+
 export type PrivacyProfileLevel = 'standard' | 'enhanced' | 'anonymous' | 'confidential' | 'maximum';
 
 export type TransportPolicyMode = 'offline-only' | 'tor-only' | 'i2p-only' | 'tor-or-i2p' | 'user-rpc-opt-in';
@@ -16,7 +18,12 @@ export interface PrivacyEvaluationInput {
   networkId: string;
   addressType?: string;
   hostedOnTorOrI2p?: boolean;
-  qualifiedFheRuntime?: boolean;
+  /**
+   * Only honoured when it is a gate minted by {@link mintQualifiedFheGate} (module-private registry, see
+   * {@link isQualifiedFheGate}); no runtime ships, so nothing in this repository can produce one. `true`, strings,
+   * numbers, plain objects, frozen look-alikes and anything deserialised from JSON / URL / storage are ignored (fail closed).
+   */
+  qualifiedFheRuntime?: unknown;
 }
 
 export interface PrivacyEvaluationResult {
@@ -120,6 +127,76 @@ export function isValidI2pHost(hostname: string): boolean {
   return labels.slice(0, -1).every((l) => DNS_LABEL_REGEX.test(l));
 }
 
+/**
+ * `abc.onion.` / `name.i2p.` (absolute FQDN form) never match `endsWith('.onion')`, so they would skip
+ * the v3-checksum / .i2p label validators and be treated as ordinary clearnet hosts (and then pass the
+ * `https:` clearnet rules). Overlay hostnames must be written without the trailing dot; callers reject this form.
+ */
+export function isTrailingDotOverlayHost(hostname: string): boolean {
+  return /\.(?:onion|i2p)\.+$/i.test(String(hostname ?? '').trim());
+}
+
+const FHE_GATE_SCHEMA = 'ghostip.fhe-gate.v1';
+
+/**
+ * Module-private registry of qualified FHE gates. Membership IS the trust test: an object is a qualified gate only if
+ * `mintQualifiedFheGate` created it in this realm. Shape checks (frozen, own data properties, ...) can be satisfied by
+ * any caller who copies a published gate, so they are not used.
+ */
+const QUALIFIED_FHE_GATES: WeakSet<object> = new WeakSet();
+
+export interface QualifiedFheRuntime {
+  /** The audited runtime entry point that encrypts a confidential amount. Never called by this module. */
+  encryptConfidentialAmount: (...args: never[]) => unknown;
+  /** Reference to the independent audit that qualified this runtime (report id or URL). Required, recorded verbatim. */
+  auditReference: string;
+}
+
+/**
+ * The ONLY way a gate becomes qualified. No FHE runtime ships with GhosTip: `createFheCapabilityGate()` (packages/zk)
+ * always returns `qualified: false` and nothing in packages/ or apps/ calls this function (a test scans the sources).
+ * A future, independently audited runtime must call it from its own reviewed module. The returned object is a fresh
+ * frozen copy that is added to the private set, so a clone, a prototype-derived object, a Proxy or a JSON round trip of
+ * it is NOT qualified. Same-realm code that can import this module can still call it: out of scope, that is code
+ * choosing to attest a runtime, and it is greppable.
+ */
+export function mintQualifiedFheGate(runtime: QualifiedFheRuntime): Readonly<{
+  schema: 'ghostip.fhe-gate.v1';
+  qualified: true;
+  status: string;
+  auditReference: string;
+  encryptConfidentialAmount: (...args: never[]) => unknown;
+}> {
+  if (!runtime || typeof runtime !== 'object' || typeof runtime.encryptConfidentialAmount !== 'function') {
+    throw new Error('mintQualifiedFheGate requires an object with an encryptConfidentialAmount function.');
+  }
+  const auditReference = typeof runtime.auditReference === 'string' ? runtime.auditReference.trim() : '';
+  if (auditReference === '') {
+    throw new Error('mintQualifiedFheGate requires a non-empty auditReference naming the independent audit.');
+  }
+  const gate = Object.freeze({
+    schema: FHE_GATE_SCHEMA,
+    qualified: true as const,
+    status: 'Qualified confidential runtime attached',
+    auditReference,
+    encryptConfidentialAmount: runtime.encryptConfidentialAmount,
+  });
+  QUALIFIED_FHE_GATES.add(gate);
+  return gate;
+}
+
+/**
+ * Trust test for the FHE capability gate (W5-10, INV5-F4): true only for a gate minted by `mintQualifiedFheGate`.
+ * A caller-supplied boolean or a perfect-looking frozen look-alike never unlocks the confidential / maximum profiles.
+ */
+export function isQualifiedFheGate(candidate: unknown): boolean {
+  try {
+    return typeof candidate === 'object' && candidate !== null && QUALIFIED_FHE_GATES.has(candidate);
+  } catch {
+    return false;
+  }
+}
+
 export function evaluatePrivacyProfile(input: PrivacyEvaluationInput): PrivacyEvaluationResult {
   const net = getNetwork(input.networkId);
   const disclosures: string[] = [
@@ -184,7 +261,7 @@ export function evaluatePrivacyProfile(input: PrivacyEvaluationInput): PrivacyEv
       };
     case 'confidential':
     case 'maximum':
-      if (!input.qualifiedFheRuntime) {
+      if (!isQualifiedFheGate(input.qualifiedFheRuntime)) {
         return {
           allowed: false,
           profile: input.profile,
@@ -201,11 +278,23 @@ export function evaluatePrivacyProfile(input: PrivacyEvaluationInput): PrivacyEv
   }
 }
 
+const TRANSPORT_POLICY_MODES: readonly string[] = ['offline-only', 'tor-only', 'i2p-only', 'tor-or-i2p', 'user-rpc-opt-in'];
+
 export function validateTransportEndpoint(
   endpointUrl: string,
   policy: TransportPolicyMode
 ): EndpointValidationResult {
   const warnings: string[] = [];
+  // Fail closed: a misspelled / missing / non-string policy (config drift, JSON, `undefined`) must never fall through
+  // to the permissive clearnet branch below. Exact, case-sensitive match against the closed set only.
+  if (typeof policy !== 'string' || !TRANSPORT_POLICY_MODES.includes(policy)) {
+    return {
+      allowed: false,
+      transport: 'invalid',
+      reason: `Unknown transport policy ${typeof policy === 'string' ? JSON.stringify(policy.slice(0, 40)) : `(${typeof policy})`}; failing closed. Expected one of: ${TRANSPORT_POLICY_MODES.join(', ')}.`,
+      warnings,
+    };
+  }
   if (policy === 'offline-only') {
     return {
       allowed: false,
@@ -237,6 +326,14 @@ export function validateTransportEndpoint(
   }
 
   const host = parsed.hostname.toLowerCase();
+  if (isTrailingDotOverlayHost(host)) {
+    return {
+      allowed: false,
+      transport: 'invalid',
+      reason: 'Trailing-dot .onion./.i2p. hostnames bypass overlay-network validation and are rejected; remove the trailing dot.',
+      warnings,
+    };
+  }
   if (host.endsWith('.onion')) {
     if (!isValidTorV3OnionHost(host)) {
       return {
@@ -318,6 +415,22 @@ export function createGhostPayAdapterV1(): GhostPayAdapterV1 {
   });
 }
 
+/** Maximum length of the normalised public URL returned by {@link sanitizeSafePublicUrl}. */
+const MAX_PUBLIC_URL_LENGTH = 200;
+
+/**
+ * The string that is returned MUST be the string that was validated. The previous `href.slice(0, 200)` could cut a
+ * percent-escape or a host in half after validation had passed. Over-long normalised URLs are rejected instead; the
+ * returned value is `parsed.href` untouched, which is the exact serialization every host/scheme check above ran on.
+ */
+function finalizePublicUrl(parsed: URL): string {
+  const href = parsed.href;
+  if (href.length > MAX_PUBLIC_URL_LENGTH) {
+    throw new Error(`Public URL is too long after normalisation (${href.length} > ${MAX_PUBLIC_URL_LENGTH} characters); use a shorter URL.`);
+  }
+  return href;
+}
+
 export function sanitizeSafePublicUrl(rawUrl: string): string {
   const trimmed = String(rawUrl ?? '').trim();
   if (!trimmed || trimmed.length > 2048) {
@@ -341,6 +454,9 @@ export function sanitizeSafePublicUrl(rawUrl: string): string {
   }
   const host = parsed.hostname.toLowerCase();
   const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+  if (isTrailingDotOverlayHost(host)) {
+    throw new Error('Trailing-dot .onion./.i2p. hostnames are not permitted in public URLs.');
+  }
   if (host.endsWith('.onion')) {
     if (!isValidTorV3OnionHost(host)) {
       throw new Error('Invalid Tor v3 .onion hostname in public URL.');
@@ -348,7 +464,7 @@ export function sanitizeSafePublicUrl(rawUrl: string): string {
     if (proto !== 'http:' && proto !== 'https:') {
       throw new Error(`Unsupported protocol "${proto}" for .onion URL.`);
     }
-    return parsed.href.slice(0, 200);
+    return finalizePublicUrl(parsed);
   }
   if (host.endsWith('.i2p')) {
     if (!isValidI2pHost(host)) {
@@ -357,10 +473,10 @@ export function sanitizeSafePublicUrl(rawUrl: string): string {
     if (proto !== 'http:' && proto !== 'https:') {
       throw new Error(`Unsupported protocol "${proto}" for .i2p URL.`);
     }
-    return parsed.href.slice(0, 200);
+    return finalizePublicUrl(parsed);
   }
   if (proto === 'https:' || (proto === 'http:' && isLocal)) {
-    return parsed.href.slice(0, 200);
+    return finalizePublicUrl(parsed);
   }
   throw new Error(
     `Unsafe public URL protocol "${proto}". Only https:, localhost http:, valid Tor v3 .onion, or .i2p URLs are permitted.`

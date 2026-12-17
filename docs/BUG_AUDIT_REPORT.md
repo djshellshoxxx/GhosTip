@@ -1,5 +1,7 @@
 # GhosTip Bug Audit Report
 
+> **Baseline snapshot (not current).** Figures, line numbers, sizes and counts in this document were measured at the baseline commit `70db9fa` (2026-12-11), before the multi-worker hardening rounds. Current numbers (tests, bundle sizes, modules, findings) and the evidence behind them are in [`RELEASE_READINESS.md`](RELEASE_READINESS.md); "Run fresh"/"verified" wording below refers to that baseline run only and is not a claim about the current head.
+
 - **Repository:** `djshellshoxxx/GhosTip`
 - **Audit Date:** 2026-12-11 (Waves 1–5 verified)
 - **Scope:** Full-stack defect audit across all 11 `packages/*` modules, web app (`apps/web/main.ts`), embeddable widget (`apps/web/widget.ts`), HTML/CSS templates (`index.html`, `widget.html`, `assets/site.css`), build output (`dist/`), and live cross-browser Playwright E2E sessions (`chromium`, `firefox`, `webkit`).

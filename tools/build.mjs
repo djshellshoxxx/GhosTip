@@ -1,6 +1,6 @@
 import { build } from 'esbuild';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync, copyFileSync, existsSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, copyFileSync, existsSync } from 'node:fs';
 import { join, relative, dirname } from 'node:path';
 
 const ROOT = process.cwd();
@@ -100,7 +100,7 @@ function buildDistAndSbom() {
   mkdirSync(join(distDir, 'assets'), { recursive: true });
   mkdirSync(join(distDir, 'docs'), { recursive: true });
 
-  const rootFiles = ['index.html', 'widget.html', '.nojekyll', 'README.md', 'SECURITY.md', 'CONTRIBUTING.md'];
+  const rootFiles = ['index.html', 'widget.html', '.nojekyll', 'README.md', 'SECURITY.md', 'CONTRIBUTING.md', 'THIRD_PARTY_NOTICES.md'];
   for (const f of rootFiles) {
     const src = join(ROOT, f);
     if (existsSync(src)) copyFileSync(src, join(distDir, f));
@@ -143,7 +143,8 @@ function buildDistAndSbom() {
       purl: `pkg:npm/${name.replace('@', '%40')}@${meta.version || 'unknown'}`,
     });
   }
-  components.sort((a, b) => a.name.localeCompare(b.name));
+  // Locale-independent total order (UTF-16 code units, then version); collator-based ordering would change with LANG/ICU data.
+  components.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.version < b.version ? -1 : a.version > b.version ? 1 : 0));
 
   const sbom = {
     bomFormat: 'CycloneDX',
@@ -174,6 +175,11 @@ function buildDistAndSbom() {
   const lines = files.map((f) => `${sha256File(f)}  ${relative(distDir, f)}`);
   writeFileSync(join(distDir, 'SHA256SUMS'), lines.join('\n') + '\n', 'utf8');
 }
+
+// Start from a clean slate: a stale or planted file left in dist/ or .build/ must never be published or hashed into SHA256SUMS.
+// (assets/*.js are committed build outputs and are regenerated in place by buildWebBundles, not deleted.)
+rmSync(join(ROOT, 'dist'), { recursive: true, force: true });
+rmSync(join(ROOT, '.build'), { recursive: true, force: true });
 
 await buildPackagesEsm();
 await buildWebBundles();

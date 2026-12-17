@@ -1,6 +1,7 @@
 import { SUPPORTED_PAIRS, validateAddressForPair, validateSolAddress } from '../../registry/index.ts';
 import type { AssetId, ReceivingTarget, ValidationResult } from '../../registry/index.ts';
 import {
+  cleanUriText,
   encodeQueryParams,
   requireValidPairAndTarget,
   type ChainAdapter,
@@ -9,6 +10,9 @@ import {
   type SolanaWalletAction,
   type WalletCapabilities,
 } from '../shared.ts';
+
+/** Longest Solana Pay URI GhosTip will emit (QR scannability and wallet deep-link limits). */
+export const MAX_SOLANA_URI_LENGTH = 2048;
 
 export interface SolanaWalletProvider {
   publicKey?: { toBase58(): string } | string;
@@ -99,16 +103,33 @@ export const solanaAdapter: ChainAdapter = {
   createPaymentRequest(params: CreateRequestParams): PaymentRequest {
     const { pair, net, validation, recipient, amountDecimal } = requireValidPairAndTarget(params);
     const isSpl = pair.namespace === 'spl';
+    const memo = cleanUriText(params.target.memo, 120, 'memo');
     const query = encodeQueryParams([
       ['amount', amountDecimal],
       ['spl-token', isSpl ? pair.contractOrMint : undefined],
-      ['label', params.label?.trim().slice(0, 64)],
-      ['message', params.message?.trim().slice(0, 120)],
-      ['memo', params.target.memo?.trim().slice(0, 120)],
+      ['label', cleanUriText(params.label, 64, 'label')],
+      ['message', cleanUriText(params.message, 120, 'message')],
+      ['memo', memo],
     ]);
-    const uri = `solana:${recipient}${query}`;
+    // Solana Pay transfer-request URIs have no cluster field: wallets resolve them on their own (normally mainnet-beta)
+    // cluster, so a devnet request must never be rendered as a URI that would be paid on mainnet.
+    const fullUri = net.testnet ? undefined : `solana:${recipient}${query}`;
+    // QR codes and wallet intent handlers choke on very long URIs (and a QR that large is unscannable), so a
+    // request whose label/message/memo push it past the cap falls back to copy-and-verify instead of emitting it.
+    const tooLong = fullUri !== undefined && fullUri.length > MAX_SOLANA_URI_LENGTH;
+    const uri = tooLong ? undefined : fullUri;
 
     const warnings = [...validation.warnings];
+    if (tooLong) {
+      warnings.push(
+        `The Solana Pay URI would be ${fullUri!.length} characters (limit ${MAX_SOLANA_URI_LENGTH}), too long for a reliable QR code or wallet link, so none is generated. Shorten the label/message/memo, use the direct wallet action, or copy the recipient and amount and verify them in your wallet.`
+      );
+    }
+    if (net.testnet) {
+      warnings.push(
+        'Solana devnet: Solana Pay URIs cannot encode the cluster, so no solana: URI or QR is generated (a wallet would pay on mainnet-beta). Use the direct wallet action or copy-and-verify on devnet.'
+      );
+    }
     if (isSpl) {
       warnings.push(
         `SPL token mint ${pair.contractOrMint}: if the creator does not yet have an Associated Token Account (ATA), the sender wallet may require a small SOL rent-exemption deposit (~0.00204 SOL).`
@@ -126,9 +147,9 @@ export const solanaAdapter: ChainAdapter = {
       amountAtomic: params.amountAtomic.toString(),
       amountDecimal,
       contractOrMint: pair.contractOrMint,
-      memo: params.target.memo?.trim() || undefined,
+      memo: memo || undefined,
       uri,
-      copyFallbackRequired: false,
+      copyFallbackRequired: net.testnet || tooLong,
       walletAction: {
         kind: 'solana-wallet-standard',
         recipient,

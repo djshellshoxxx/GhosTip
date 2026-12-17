@@ -16,7 +16,13 @@ export type AssetNamespace = 'native' | 'erc20' | 'spl' | 'trc20';
 export type ChainFamily = 'utxo' | 'evm' | 'xmr' | 'solana' | 'xrpl' | 'tron';
 
 export interface NetworkDef {
-  id: string; // CAIP-2 / genesis-pinned identifier
+  /**
+   * CAIP-2-STYLE identifier (`<namespace>:<reference>`), genesis-pinned where the chain has a genesis hash.
+   * `bip122:`, `eip155:` and `solana:` are registered CAIP-2 namespaces; `xrpl:`, `monero:` and `tron:` are
+   * GhosTip-defined namespaces (no CAIP-2 registration exists for them), so these ids are stable inside GhosTip
+   * and in its signed artefacts but must not be assumed to resolve in other CAIP-2 tooling.
+   */
+  id: string;
   name: string;
   family: ChainFamily;
   nativeAsset: AssetId;
@@ -52,6 +58,11 @@ export interface ReceivingTarget {
   address: string;
   destinationTag?: string;
   memo?: string;
+  /**
+   * XRPL only. Set when the recipient is an exchange/custodial deposit account that requires a
+   * destination tag; validation then fails closed if no tag (explicit or X-address-embedded) is present.
+   */
+  requireDestinationTag?: boolean;
 }
 
 export interface ValidationResult {

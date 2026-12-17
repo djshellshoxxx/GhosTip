@@ -26,5 +26,5 @@ Users accessing or hosting GhosTip via Tor Browser or I2P often expect strong an
 
 ## Consequences
 
-- **Positive:** Prevents silent clearnet leaks, rejects forged `.onion` destinations, avoids misleading anonymity claims, and keeps static donation flows operational under Tor Browser Safest Mode (`java_script_enabled=False` verified across Chromium, Firefox, and WebKit).
+- **Positive:** Prevents silent clearnet leaks, rejects forged `.onion` destinations, avoids misleading anonymity claims, and keeps static donation flows operational under Tor Browser Safest Mode (emulated with `java_script_enabled=False` in Playwright Chromium, Firefox and WebKit; not run in a real Tor Browser).
 - **Trade-offs / Limits:** Interactive Studio authoring, Ed25519 signing, Donor Checkout dynamic builders, IndexedDB encrypted vault, and client-side ZK provers require JavaScript (Tor Browser Standard/Safer or offline desktop generation prior to publishing zero-JS embeds). Live Tor/I2P daemon smoke testing remains an owner pre-release check (`docs/OWNER_HANDOFF.md`).

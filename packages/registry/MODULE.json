@@ -1,0 +1,97 @@
+{
+  "name": "registry",
+  "version": "0.1.0",
+  "description": "Asset and network registry (CAIP-2-style ids; xrpl:/monero:/tron: are GhosTip-defined namespaces, decimals, allowlisted stablecoin contracts/mints), per-family address validators (BTC, DOGE, EVM EIP-55, XMR, SOL, XRP classic/X-address, TRX), watch-only xpub check, secret-input detection, per-chain maximum atomic amounts (getMaxAtomicAmount) and maintainer-config validation.",
+  "entry": "index.ts",
+  "exports": [
+    "ASSETS",
+    "ASSET_DUST_MIN_ATOMIC",
+    "DEFAULT_MAINTAINER_CONFIG",
+    "MAINTAINER_SUGGESTED_UNITS",
+    "MAX_ADDRESS_INPUT_LENGTH",
+    "MAX_MEMO_INPUT_LENGTH",
+    "NETWORKS",
+    "SUPPORTED_PAIRS",
+    "URI_TEXT_FORBIDDEN",
+    "checkMemoField",
+    "cleanUriText",
+    "decodeXrpCanonicalAccount",
+    "detectSecretInput",
+    "getAsset",
+    "getMaintainerEconomicAssessment",
+    "getMaxAtomicAmount",
+    "getNetwork",
+    "getSupportedPair",
+    "listSupportedPairs",
+    "toEip55Checksum",
+    "validateAddressForPair",
+    "validateBtcAddress",
+    "validateDogeAddress",
+    "validateEvmAddress",
+    "validateMaintainerConfig",
+    "validateSolAddress",
+    "validateSolanaPayReference",
+    "validateTrxAddress",
+    "validateWatchOnlyExtendedPubKey",
+    "validateXmrAddress",
+    "validateXrpAddress",
+    "validateXrpDestinationTag"
+  ],
+  "typeExports": [
+    "AssetDef",
+    "AssetId",
+    "AssetNamespace",
+    "AssetNetworkPair",
+    "ChainFamily",
+    "MaintainerConfig",
+    "MaintainerRecipientEntry",
+    "MaintainerValidationResult",
+    "NetworkDef",
+    "ReceivingTarget",
+    "ValidationResult"
+  ],
+  "dependsOn": [],
+  "externalDeps": [
+    {
+      "name": "@noble/curves",
+      "version": "2.5.0",
+      "license": "MIT"
+    },
+    {
+      "name": "@noble/hashes",
+      "version": "2.5.0",
+      "license": "MIT"
+    },
+    {
+      "name": "@scure/base",
+      "version": "2.4.0",
+      "license": "MIT"
+    }
+  ],
+  "errors": [
+    "Validators return {valid:false, error} and never throw for any input type: non-string addresses/destination tags/memos, empty input, secret-like material (seed phrase, WIF, xprv, nsec, keystore, raw 32-byte hex key), BiDi/zero-width/control/non-ASCII characters and whitespace are all refused with an error result. Input is capped (address 512, memo 1024 characters) before any pattern is run, so hostile megabyte strings cannot burn CPU.",
+    "validateAddressForPair returns {valid:false} when the asset is not allowlisted on the network, the network is unknown, the checksum/version byte/HRP does not match, or the address belongs to the other network (mainnet vs testnet).",
+    "validateAddressForPair also refuses destinations that cannot or must not receive funds: allowlisted token contracts and mints, EVM precompiles 0x01..0x11, zero/burn (0x..dead) addresses, the Bitcoin Eater and zero-hash160 BTC/DOGE addresses, bech32 all-zero programs, Solana system/token programs and the incinerator, TRON zero-ish accounts and TRC-20 contracts, and the XRPL special accounts (ACCOUNT_ZERO, ACCOUNT_ONE, genesis, name-reservation blackhole, NaN blackhole).",
+    "Foreign-chain addresses (for example a Litecoin, Bitcoin Cash or Cardano address on a Bitcoin target) are refused with a hint naming the likely chain.",
+    "XRP: destination tag outside uint32 or not a string, tag supplied with an X-address, X-address tag conflicting with an explicit tag, requireDestinationTag without any tag. A destination tag (or requireDestinationTag) on a non-XRPL network is refused.",
+    "validateMaintainerConfig returns {valid:false, errors[]} for wrong schema, non-boolean enabled flag, prototype-pollution keys, enabled without recipients or ownerVerifiedAt, non-allowlisted pair keys, invalid recipient addresses and memos with control/BiDi/secret content.",
+    "checkMemoField returns an error string (never throws) for non-string, over-long, control/BiDi/invisible-character and secret-like memos; cleanUriText throws for the same classes and truncates at a code point boundary.",
+    "getAsset/getNetwork/getSupportedPair return undefined for unknown identifiers.",
+    "getMaxAtomicAmount returns undefined for pairs that are not allowlisted; otherwise the per-transfer ceiling: UTXO MAX_MONEY (BTC 21,000,000 BTC; DOGE 10,000,000,000 DOGE), EVM uint256, Solana and Monero u64, XRPL 10^17 drops, TRON int64 (TRX) or uint256 (TRC-20)."
+  ],
+  "runtimeRequirements": [
+    "ECMAScript 2022 runtime (native BigInt, Uint8Array)",
+    "TextEncoder/TextDecoder (WHATWG Encoding)"
+  ],
+  "determinism": [],
+  "status": "experimental",
+  "tests": [
+    "tests/unit/registry-core.test.mjs",
+    "tests/contract/address-validation.test.mjs",
+    "tests/contract/vectors-integrity.test.mjs"
+  ],
+  "vectors": [
+    "fixtures/vectors/address-validation.json",
+    "fixtures/vectors/eip55-checksum.json"
+  ]
+}

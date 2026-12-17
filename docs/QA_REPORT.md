@@ -1,5 +1,7 @@
 # GhosTip QA Report
 
+> **Baseline snapshot (not current).** Figures, line numbers, sizes and counts in this document were measured at the baseline commit `70db9fa` (2026-12-11), before the multi-worker hardening rounds. Current numbers (tests, bundle sizes, modules, findings) and the evidence behind them are in [`RELEASE_READINESS.md`](RELEASE_READINESS.md); "Run fresh"/"verified" wording below refers to that baseline run only and is not a claim about the current head.
+
 - **Repository:** `djshellshoxxx/GhosTip` ([github.com/djshellshoxxx/GhosTip](https://github.com/djshellshoxxx/GhosTip))
 - **QA Date:** 2026-12-11 (Waves 1–5 verified)
 - **Runtime Environment:** Ubuntu 24.04 Linux · Node.js `v22.23.5` · npm `12.2.2` · Python `3.12.16` · TypeScript `7.0.2` · esbuild `0.28.2` · fast-check `4.11.0` · Playwright (`chromium`, `firefox`, `webkit`)
@@ -122,3 +124,40 @@ Measured via `tools/benchmark.mjs` on Node `v22.23.5` (`linux/x64`), modeling a 
 - **Benchmark Heap Delta:** `2.631 MB` (`9.289 MB` -> `11.920 MB`).
 
 
+
+---
+
+## 7. Wave 6 independent QA (Worker 5)
+
+Sections 1 to 6 describe Waves 1 to 5 and were not re-measured. This section records only what Worker 5 observed on branch
+`worktree-agent-a4ef38a469d53089f` (Node `v22.23.5`, 4 CPU cores, no browsers installed, **no GitHub runner used**).
+
+| Gate | Command | Result |
+|---|---|---|
+| Typecheck | `npm run typecheck` | 0 errors |
+| Build | `npm run build` | `assets/*.js` unchanged after rebuild (`git status` clean) |
+| Combined tests | `npm test` | **1954 tests: 1953 pass, 0 fail, 1 skipped, 0 `todo`** on the merged integration tree at `de4ce93` (W3 round 2) plus this branch, round 5 (was 131/131 at baseline); the skip is W2's real-Markdown-renderer check (needs an external renderer directory, not run in CI). Wall time of the test step 113 s at load average 15 to 19 on a shared 4-core sandbox (72 to 142 s at load 27 to 60 earlier). Under that load `tests/contract/check-modules.test.mjs` "fast (< 2 s)" (W4) failed twice at 2.2 s (it takes 0.3 s alone, and the whole suite passed on the next run); a fixed time budget is load-sensitive and is reported, not changed (not a W5 file) |
+| Static gates | `npm run audit:static` | 7 / 7 PASS, hardened (see `docs/SECURITY_AUDIT_REPORT.md` section 6.5) |
+| Flake check | each new test file run 12 times, `w5-uri-fuzz` 15 times, full `npm test` 4 times | 0 flaky failures after the fix below |
+
+No W5 defect is open: W5-01, 02, 03, 10 (W2 round 2), W5-04, 04b, 05, 06, 06b, 06c, 08 (W1 round 2), W5-07 (build, W5), W5-11, W5-12 (W3) are fixed and run as ordinary regression tests. While they were open they were guarded by `expectOpenDefect` (pass while the defect exists, fail with `remove todo marker from <id>` once it is fixed; the guard fired for every merge and `w5-open-defects` checks the registry against the audit report). The guard stays for the next defect.
+
+W5 suites (334 tests): `w5-embed-injection` 13, `w5-uri-fuzz` 6, `w5-signature-verification` 12, `w5-imports-secrets` 15,
+`w5-config-integrity` 11, `w5-build-reproducibility` 8, `w5-audit-gate` 103, `w5-ci-workflow-policy` 151 (19 rules, 129 mutants, executed 40-row aggregate truth table), `w5-open-defects` 10, `w5-docs-headers` 5.
+
+QA finding in my own test: the first version of the URI mutation property sampled randomly and failed once in about 7 runs
+(BTC `amount=10` mutated to `1.0`, a valid re-amounted URI, not a redirect). It now checks every seed x mutation x magnitude
+exhaustively plus the sampled property, and amount-token edits must only stay plain decimal. Recorded as a test defect, not a product defect.
+
+Reproducibility: `dist/SHA256SUMS` was byte-identical across baseline, `TZ=Pacific/Kiritimati`, `tr_TR.UTF-8`, `de_DE.UTF-8` with
+New York time, `umask 077` and `000`, `SOURCE_DATE_EPOCH=0` with 2001 mtimes, and a copy at a non-ASCII deep path. One hazard
+(W5-07) was fixed: `tools/build.mjs` now cleans `dist/` and `.build/` first.
+
+**Not run by Worker 5:** Chromium, Firefox and WebKit journeys, the 320 px standalone smoke, live Tor/I2P, and every GitHub Actions
+workflow. The edited workflows were checked statically only (YAML parse, `actionlint` with `shellcheck`, `needs:` graph, policy tests with the
+aggregate script executed against a 40-row truth table). See `docs/CI_PERFORMANCE.md` for the measured before-times and the checklist the lead must confirm on a real run.
+
+Round 4, CI coverage change to know about: the lead measured the round-3 split browser workflow at 7.8 and 8.4 min on PR #6 (runner queue waits between separate
+jobs), so on a **pull request** the one `journeys` job now runs the three-engine journeys and standalone download plus the **Chromium-only** UI flows, accessibility
+audit, UI-regression suite (`run_ui_regressions.py`, added in round 5) and privacy browser tests; the Firefox and WebKit UI-flow, UI-regression and accessibility runs happen on push to `main` and `workflow_dispatch` (the `flows` matrix), i.e. after
+merge. The pull request gate time was measured by the lead at 3 min 8 s and 4 min 8 s before the round-5 step; with it, about 3.9 to 4.9 min (estimate, not measured). Details: `docs/CI_PERFORMANCE.md` section 2.4.

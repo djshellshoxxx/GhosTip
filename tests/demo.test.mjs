@@ -75,7 +75,7 @@ test('dist includes ADRs 0001-0005 and every relative markdown link across dist 
   }
   assert.equal(existsSync('dist/docs/superpowers'), false);
 
-  const mdFiles = ['dist/README.md', 'dist/SECURITY.md', 'dist/CONTRIBUTING.md'];
+  const mdFiles = ['dist/README.md', 'dist/SECURITY.md', 'dist/CONTRIBUTING.md', 'dist/THIRD_PARTY_NOTICES.md'];
   const collectMd = (dir) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const p = join(dir, entry.name);

@@ -1,9 +1,9 @@
 # GhosTip — Architecture and Development Specification (Updated 2026-12-11)
 
-Status: IMPLEMENTED & VERIFIED (Waves 1–5 complete; final verification & owner release gates documented — see `docs/SECURITY_AUDIT_REPORT.md`, `docs/BUG_AUDIT_REPORT.md`, `docs/QA_REPORT.md`, `docs/OWNER_HANDOFF.md`, and `docs/adr/0001`–`0005`).
+Status: implemented; automated checks pass (counts and limits in `docs/RELEASE_READINESS.md`). Real-device, Tor Browser, I2P, screen-reader and wallet qualification are NOT done, and no independent audit has happened. See `docs/SECURITY_AUDIT_REPORT.md`, `docs/BUG_AUDIT_REPORT.md`, `docs/QA_REPORT.md`, `docs/OWNER_HANDOFF.md`, and `docs/adr/0001`–`0006`.
 
 ## Charter
-GhosTip provides crypto-only, non-custodial support of creators through donations, memberships, fundraising and private credentials. No fiat, credit cards, bank transfers, Stripe or PayPal. No mandatory accounts or service-operated custody. Support BTC, ETH, XMR, BNB, SOL, XRP, TRX, DOGE; stablecoins USDC, USDT, DAI on verified and explicitly allowlisted networks/contracts. These five extra native assets are initial choices, not a claim of an up-to-the-minute market-cap ranking.
+GhosTip provides crypto-only, non-custodial support of creators through donations, memberships, fundraising and private credentials. No fiat, credit cards, bank transfers, Stripe or PayPal. No mandatory accounts or service-operated custody. Support BTC, ETH, XMR, BNB, SOL, XRP, TRX, DOGE; stablecoins USDC, USDT, DAI on explicitly allowlisted networks/contracts. These five extra native assets are initial choices, not a claim of an up-to-the-minute market-cap ranking.
 
 ## Architecture
 ```mermaid
@@ -28,7 +28,7 @@ apps/web/                   creator studio, multi-asset signed widget, donor che
 packages/core/              typed domain, state machines, pure-BigInt atomic & informational FX arithmetic, below-dust maintainer fail-closed guard
 packages/profile/           signed portable profiles, strict canonicalJson equality check, key rotation chains (<= 32), prototype-safe URL hash codec
 packages/embed/             all 7 copy-paste embed modes, RFC 3986 escaping, WCAG pickContrastInk, offline SVG QR, poster HTML, signed SVG badge
-packages/registry/          CAIP-2 chains, stablecoin allowlists, ASSET_DUST_MIN_ATOMIC, getMaintainerEconomicAssessment, decodeXrpCanonicalAccount, xpub curve checks
+packages/registry/          CAIP-2-style chains (xrpl:/monero:/tron: namespaces are GhosTip-defined), stablecoin allowlists, ASSET_DUST_MIN_ATOMIC, getMaintainerEconomicAssessment, decodeXrpCanonicalAccount, xpub curve checks
 packages/adapters/          UTXO (BTC/DOGE), EVM (ETH/BNB/ERC20), XMR, SOL/SPL, XRP, TRX/TRC20, strict URI parser (BIP70 r= & MAX_UINT256 guards)
 packages/receipts/          6 read-only RPC parsers (Solana v0 loadedAddresses, TRON ret[0], EVM tx.hash, XRPL Payment/delivered_amount), ReplayGuard, AES-GCM
 packages/memberships/       tiers, Ed25519 credentials, revocations, iCal reminders, X25519 content/downloads (finally zeroization), OBS alerts
@@ -38,7 +38,7 @@ packages/zk/                secp256k1 Pedersen/Schnorr/CDS threshold (1043 B, 0 
 packages/ui/                5-locale i18n, 4 WCAG themes, pair-aware accounting/CSV/tax, EncryptedLocalVault (CAS + IDB)
 tools/                      static release builder, SBOM & SHA256SUMS generator, static & V8 bytecode security audit, benchmark runner
 tests/                      unit, fast-check PBT/fuzz, stress/concurrency, adversarial security, 3-browser Playwright E2E + NoScript + mobile standalone
-docs/                       ADRs (0001..0005), security/bug/QA reports, architecture, threat model, ledger, owner handoff
+docs/                       ADRs (0001..0006), security/bug/QA reports, architecture, threat model, ledger, owner handoff
 ```
 TypeScript strict compilation and deterministic esbuild bundling produce zero-remote-dependency static HTML/CSS/JS bundles suitable for offline preview, GitHub Pages, Tor `.onion`, and I2P `.i2p` hosting.
 
@@ -48,6 +48,7 @@ TypeScript strict compilation and deterministic esbuild bundling produce zero-re
 - [ADR-0003: Fixed 0.0055 Maintainer Contribution Economics and Dust Handling](./adr/0003-fixed-00055-maintainer-contribution-economics-and-dust-handling.md)
 - [ADR-0004: Ed25519 Canonical Profile Verification and Zero-JS Embeds](./adr/0004-ed25519-profile-canonical-verification-and-zero-js-embeds.md)
 - [ADR-0005: Tor/I2P Transport Boundaries and NoScript Degradation](./adr/0005-tor-i2p-transport-boundaries-and-noscript-degradation.md)
+- [ADR-0006: Portable Modules and SDK Suitability](./adr/0006-portable-modules-and-sdk-suitability.md)
 
 ## Payment model
 ```ts
@@ -125,4 +126,4 @@ Phase 6: independent privacy/security audits, supply-chain SBOM, reproducible bu
 No speculative FHE/ZK feature may be marketed as shipped before cryptographic qualification. Static-only mode cannot perform dependable background scheduling, push delivery or on-chain verification without independent optional infrastructure.
 
 ## Qualification gates
-TDD; strict amount and chain invariants; deterministic test vectors; fuzz request parsers and QR/profile readers; replay/duplicate donation tests; malicious wallet/RPC/clipboard tests; isolated testnet transaction simulator; state-machine property tests; long-running stress tests and session/reorg simulations; Chromium, Chrome, Firefox, WebKit, Tor Browser and I2P browser; mobile, keyboard, screen-reader and offline tests. Verify CSP and no network leakage using network tracing. Independent professional audits before mainnet/security claims.
+The list below is the target gate set, not a record of what ran. Automated gates that ran are listed in `docs/RELEASE_READINESS.md`; Tor Browser, I2P browser, real-wallet, real-device and screen-reader runs have NOT been performed. Target set: TDD; strict amount and chain invariants; deterministic test vectors; fuzz request parsers and QR/profile readers; replay/duplicate donation tests; malicious wallet/RPC/clipboard tests; isolated testnet transaction simulator; state-machine property tests; long-running stress tests and session/reorg simulations; Chromium, Chrome, Firefox, WebKit, Tor Browser and I2P browser; mobile, keyboard, screen-reader and offline tests. Verify CSP and no network leakage using network tracing. Independent professional audits before mainnet/security claims.

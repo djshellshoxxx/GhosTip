@@ -1,5 +1,7 @@
 # Upstream Reuse & Dependency Security Audit (2026-12-11)
 
+> **Baseline snapshot (not current).** Figures, line numbers, sizes and counts in this document were measured at the baseline commit `70db9fa` (2026-12-11), before the multi-worker hardening rounds. Current numbers (tests, bundle sizes, modules, findings) and the evidence behind them are in [`RELEASE_READINESS.md`](RELEASE_READINESS.md); "Run fresh"/"verified" wording below refers to that baseline run only and is not a claim about the current head.
+
 All candidate packages from `docs/UPSTREAM_REUSE.md` and runtime/dev dependencies were inspected against live npm registry metadata (`npm view <pkg> version license dist.unpackedSize`), transitive dependency footprint, license compatibility, and Tor/I2P static browser bundle suitability.
 
 ## Accepted Dependencies (Pinned in `package.json` + `package-lock.json`)
@@ -38,3 +40,52 @@ All candidate packages from `docs/UPSTREAM_REUSE.md` and runtime/dev dependencie
 Every build (`npm run build`) generates:
 - `dist/sbom.cdx.json`: deterministic CycloneDX 1.5 SBOM with exact package versions, licenses, purls, and SHA-512 integrity hashes from `package-lock.json`.
 - `dist/SHA256SUMS`: sorted SHA-256 digest manifest verified for byte-for-byte reproducibility in CI (`diff -u`).
+
+## Wave 6 independent verification (observed 2026-12-16, Node `v22.23.5`, npm `10.9.9`)
+
+Only observed output is recorded here. Registry access went through the session proxy.
+
+| Check | Command | Observed |
+|---|---|---|
+| Vulnerabilities, all deps | `npm audit` | `found 0 vulnerabilities` |
+| Vulnerabilities, runtime only | `npm audit --omit=dev` | `found 0 vulnerabilities` |
+| Registry signatures | `npm audit signatures` | `audited 10 packages`, `10 packages have verified registry signatures`, `7 packages have verified attestations` |
+| Lockfile shape | node script over `package-lock.json` | `lockfileVersion 3`, 54 entries (4 runtime, 50 dev), 46 marked `optional`, 0 entries not resolved from `https://registry.npmjs.org/`, 0 entries without a `sha512-` integrity, licences MIT 33 and Apache-2.0 21 |
+| Install scripts | `hasInstallScript` in the lock | only `node_modules/esbuild` (dev). `npm ci --ignore-scripts` then `npm run build` and `npm test` succeed, so CI now installs with `--ignore-scripts` |
+| Pins | `package.json` | 4 runtime and 3 dev dependencies, all exact versions; no `overrides`, no lifecycle scripts, no `.npmrc`, no second lockfile |
+| SBOM vs lock | `dist/sbom.cdx.json` | 54 components, 1:1 with lock entries by name, version and SHA-512; every component lists a licence |
+| Installed tree | `npm ls --all` | matches the lock; the platform-specific `esbuild`/`typescript` optional packages for other OS/CPU are `UNMET` by design (only linux-x64 installed), which is why `npm audit signatures` audits 10 packages, not 54 |
+
+Why `audit signatures` says 10 and not 54: it audits installed packages only. 46 lock entries are optional platform
+binaries that were not installed on this machine, so their signatures were not checked here. Their integrity is covered by the
+lockfile `sha512` values, enforced by `npm ci` and by the static gate.
+
+### Build reproducibility matrix (observed)
+
+`rm -rf dist .build` then `npm run build`, then compare `dist/SHA256SUMS` (29 lines at that tree state):
+
+| Variant | Result |
+|---|---|
+| baseline build 1 and build 2 | identical |
+| `TZ=Pacific/Kiritimati` | identical |
+| `LANG=LC_ALL=tr_TR.UTF-8` | identical |
+| `LANG=de_DE.UTF-8` with `TZ=America/New_York` | identical |
+| `umask 077` and `umask 000` | identical |
+| `SOURCE_DATE_EPOCH=0` plus all source mtimes set to 2001 | identical |
+| repository copied to a deep non-ASCII path (`.../Ünïcode path/ghostip-copy`) | identical |
+
+All variants produced the same manifest (sha256 prefix `8bd85436b5391c18` of `SHA256SUMS` at that tree state; the value changes
+whenever `docs/` changes because docs are copied into `dist/`). The same matrix now runs inside `npm test`
+(`tests/security/w5-build-reproducibility.test.mjs`, in temp copies, so it never touches `dist/`). After the W5-07 fix the matrix was run again by that test and still passes.
+
+Two hazards were found and are **fixed** (W5-07, commit `cc52e1e`, `tools/build.mjs`):
+
+1. `tools/build.mjs` never removed `dist/`; a leftover `dist/docs/STALE_LEFTOVER.md` survived a rebuild and was listed in `SHA256SUMS`. The build now starts with `rmSync(dist)` and `rmSync(.build)`. `w5-build-reproducibility` pollutes `dist/` (stale file, planted `LICENSE`, planted directory) and `.build/` and requires the rebuild to equal the clean build byte for byte.
+2. The SBOM component sort used `localeCompare`, which reorders under `tr-TR` ICU collation (`['ı','I','i']`). It now uses a UTF-16 code-unit comparator (then version). For the current 54 components the order, and so `SHA256SUMS`, is unchanged (verified by diff before and after).
+
+### Supply-chain gate (`npm run audit:static`, gate 6)
+
+Now fails the build when: any lock entry resolves outside `https://registry.npmjs.org/`, lacks `sha512-`, has a non-exact version or a
+licence outside MIT/Apache-2.0/ISC/BSD-2/BSD-3/0BSD/BlueOak-1.0.0; any install script appears outside dev-only `esbuild`; `package.json`
+deviates from the pinned dependency set or gains `overrides`/lifecycle scripts; `.npmrc` appears; the SBOM differs from the lock; or an
+SBOM component has no licence. Round 2 adds publish-side checks: every `dist/` file must be byte-identical to its source and listed (with the right digest) in `SHA256SUMS`, with no symlinks and no unreviewed file types. The injected violations are verified to fail in `tests/security/w5-audit-gate.test.mjs`.

@@ -4,44 +4,64 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="x-dns-prefetch-control" content="off">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; child-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'; media-src 'none'; font-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'">
   <title>GhosTip Support Widget</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./assets/site.css">
   <script src="./assets/ghostip-widget.js" defer></script>
 </head>
 <body>
-  <main class="widget-main">
+  <main class="widget-main" id="main">
     <noscript><div class="notice small-text">JavaScript is disabled (e.g., Tor Browser Safest mode). Use GhosTip Plain HTML Card or Offline Standalone HTML export for zero-JavaScript manual copy and QR payment support.</div></noscript>
-    <article class="card" aria-label="GhosTip cryptocurrency support widget">
+    <article class="card" aria-labelledby="w-name">
       <p class="eyebrow">GHOSTIP &middot; NON-CUSTODIAL CRYPTO SUPPORT</p>
       <h1 id="w-name" class="widget-title">Creator Support</h1>
       <p id="w-bio" class="muted small-text"></p>
       <div id="w-sig" class="pill widget-sig">VERIFYING PROFILE...</div>
+      <p id="w-sig-note" data-status class="muted small-text hidden"></p>
+      <div id="w-sig-key-wrap" class="hidden">
+        <label for="w-sig-key" class="small-text">Signer key (full Ed25519 public key)</label>
+        <input id="w-sig-key" class="mono-input" readonly spellcheck="false" autocomplete="off">
+        <button id="w-sig-copy" class="button small" type="button">Copy signer key</button>
+        <p id="w-sig-key-status" data-status class="muted small-text"></p>
+      </div>
 
-      <label for="w-target-select">Asset &amp; Exact Network</label>
-      <select id="w-target-select"></select>
+      <label for="w-target-select">Coin and network</label>
+      <select id="w-target-select" aria-describedby="w-net-line"></select>
+      <p id="w-net-line" class="net-line">Paying on <strong id="w-net-name"></strong> <span id="w-network-badge" class="net-badge"></span></p>
 
       <div id="w-contract" class="muted small-text hidden"></div>
       <div id="w-tag" class="notice small-text hidden"></div>
 
       <label for="w-amount">Amount</label>
-      <input id="w-amount" inputmode="decimal" autocomplete="off" value="0.01">
-      <div id="w-presets" class="presets" aria-label="Amount presets"></div>
+      <input id="w-amount" inputmode="decimal" autocomplete="off" value="0.01" aria-describedby="w-amount-feedback">
+      <div id="w-amount-feedback" data-status="debounce" class="muted small-text"></div>
+      <div id="w-presets" class="presets" role="group" aria-label="Amount presets"></div>
 
-      <div id="w-qr" class="qr-wrap" aria-label="Payment QR code"></div>
+      <section id="w-review" class="review hidden" aria-labelledby="w-review-h">
+        <h2 id="w-review-h" class="widget-review-title">Check before you send</h2>
+        <dl id="w-review-list"></dl>
+      </section>
 
-      <p class="muted small-text">Validated public receiving address:</p>
-      <div id="w-address" class="mono-box">No valid creator profile provided in URL fragment.</div>
+      <figure class="qr-figure">
+        <div id="w-qr" class="qr-wrap"></div>
+        <figcaption id="w-qr-caption"></figcaption>
+      </figure>
+
+      <p id="w-address-label" class="muted small-text">Validated public receiving address:</p>
+      <div id="w-address" class="mono-box" role="group" aria-labelledby="w-address-label">No valid creator profile provided in URL fragment.</div>
 
       <div class="stack mt-12">
         <button id="w-copy-btn" class="button primary wide" type="button" disabled>Copy Public Address</button>
+        <button id="w-copy-tag-btn" class="button wide hidden" type="button">Copy Destination Tag</button>
         <a id="w-wallet-link" class="button wide hidden" href="#" rel="noopener noreferrer">Open in Wallet</a>
       </div>
-      <p id="w-status" role="status" aria-live="polite" class="muted small-text"></p>
-      <div id="w-warnings" class="muted small-text hidden" aria-live="polite"></div>
+      <p id="w-status" data-status class="muted small-text"></p>
+      <div id="w-warnings" class="muted small-text hidden"></div>
       <div class="notice small-text">
-        Zero trackers, zero fiat, <code>connect-src 'none'</code>. Always verify network, contract/tag, and every character in your own wallet.
+        Zero trackers, zero fiat. Always verify the network, contract or tag, and every character of the address in your own wallet.
       </div>
     </article>
   </main>

@@ -1,4 +1,7 @@
 import {
+  URI_TEXT_FORBIDDEN,
+  cleanUriText,
+  getMaxAtomicAmount,
   getNetwork,
   getSupportedPair,
   validateAddressForPair,
@@ -101,6 +104,19 @@ export interface ChainAdapter {
   describePrivacyLimits(assetId: AssetId): string[];
 }
 
+// The forbidden-character rule and cleanUriText live in the registry so core, adapters and profile apply one rule.
+export { URI_TEXT_FORBIDDEN, cleanUriText };
+
+/**
+ * Derives a safe URI label from DISPLAY text (e.g. a creator name): strips (instead of rejecting) forbidden
+ * characters, cuts at a code point boundary and never throws. Use cleanUriText for caller-supplied URI fields
+ * where silent modification would be wrong.
+ */
+export function toSafeUriLabel(value: string, maxCodePoints = 64): string {
+  const stripped = String(value ?? '').replace(new RegExp(URI_TEXT_FORBIDDEN.source, 'g'), '').trim();
+  return Array.from(stripped).slice(0, maxCodePoints).join('');
+}
+
 export function encodeRfc3986(value: string): string {
   return encodeURIComponent(value).replace(/[!'()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
 }
@@ -121,8 +137,12 @@ export function requireValidPairAndTarget(params: CreateRequestParams) {
   if (!pair || !net) {
     throw new Error(`Unsupported asset/network pair: ${params.assetId} on ${params.networkId}`);
   }
-  if (params.amountAtomic <= 0n) {
+  if (typeof params.amountAtomic !== 'bigint' || params.amountAtomic <= 0n) {
     throw new Error('Payment amount must be strictly positive.');
+  }
+  const maxAtomic = getMaxAtomicAmount(params.assetId, params.networkId);
+  if (maxAtomic === undefined || params.amountAtomic > maxAtomic) {
+    throw new Error(`Payment amount exceeds the maximum transferable on ${net.name} (${String(maxAtomic)} atomic units).`);
   }
   const validation = validateAddressForPair(params.assetId, params.networkId, params.target);
   if (!validation.valid) {

@@ -1,4 +1,11 @@
-import { NETWORKS, SUPPORTED_PAIRS, getNetwork, getSupportedPair } from '../registry/index.ts';
+import {
+  NETWORKS,
+  SUPPORTED_PAIRS,
+  getMaxAtomicAmount,
+  getNetwork,
+  getSupportedPair,
+  validateSolanaPayReference,
+} from '../registry/index.ts';
 import type { AssetId, ReceivingTarget, ValidationResult } from '../registry/index.ts';
 import { formatAtomicToDecimal, parseDecimalToAtomic, type DonationIntent } from '../core/index.ts';
 import { utxoAdapter } from './utxo/index.ts';
@@ -7,7 +14,7 @@ import { xmrAdapter } from './xmr/index.ts';
 import { solanaAdapter, executeSolanaWalletPayment } from './solana/index.ts';
 import { xrplAdapter } from './xrpl/index.ts';
 import { tronAdapter, executeTronLinkPayment } from './tron/index.ts';
-import type { ChainAdapter, CreateRequestParams, PaymentRequest, WalletCapabilities } from './shared.ts';
+import { URI_TEXT_FORBIDDEN, type ChainAdapter, type CreateRequestParams, type PaymentRequest, type WalletCapabilities } from './shared.ts';
 
 export * from './shared.ts';
 export {
@@ -128,30 +135,108 @@ export interface ParsedPaymentUri {
   label?: string;
   message?: string;
   memo?: string;
+  /** Solana Pay `reference` keys (validated 32-byte base58), in URI order; absent when none were given. */
+  references?: string[];
+  /** True when the URI itself did not select a network and GhosTip assumed one (EIP-681 without @chain_id; every Solana Pay URI). */
+  networkAssumed?: boolean;
+  warnings?: string[];
   error?: string;
 }
 
-function parseStrictQueryParams(rawQuery: string): Map<string, string> {
-  const map = new Map<string, string>();
-  if (!rawQuery) return map;
+const MAX_PAYMENT_URI_LENGTH = 4096;
+
+const SOLANA_PAY_ASSUMED_WARNING =
+  'Solana Pay URIs do not specify a cluster; Solana Mainnet is ASSUMED. Verify the network in your wallet.';
+
+/** URI amounts are machine-generated: unlike human input fields, surrounding whitespace is not tolerated. */
+function parseUriAmount(raw: string, decimals: number, maxAtomic: bigint | undefined): bigint {
+  if (raw !== raw.trim() || /\s/.test(raw)) {
+    throw new Error('Payment URI amount must not contain whitespace.');
+  }
+  return parseDecimalToAtomic(raw, decimals, maxAtomic);
+}
+
+/** Solana Pay allows several `reference` keys (spec: "reference ... may be repeated"); everything else is single-use. */
+const MAX_SOLANA_REFERENCES = 8;
+const NO_REPEATABLE_KEYS: ReadonlySet<string> = new Set();
+
+interface QueryParams {
+  /** First value of every key. */
+  params: Map<string, string>;
+  /** Every value of the keys allowed to repeat, in order of appearance. */
+  repeated: Map<string, string[]>;
+}
+
+function parseStrictQueryParams(
+  rawQuery: string,
+  repeatable: ReadonlySet<string> = NO_REPEATABLE_KEYS
+): QueryParams {
+  const params = new Map<string, string>();
+  const repeated = new Map<string, string[]>();
+  if (!rawQuery) return { params, repeated };
   for (const part of rawQuery.split('&')) {
     if (!part) throw new Error('Malformed empty query parameter in payment URI.');
     const eq = part.indexOf('=');
     const rawKey = eq >= 0 ? part.slice(0, eq) : part;
     const rawVal = eq >= 0 ? part.slice(eq + 1) : '';
-    const key = decodeURIComponent(rawKey).trim();
+    const key = decodeURIComponent(rawKey);
     const val = decodeURIComponent(rawVal);
     if (!key) throw new Error('Empty query parameter key in payment URI.');
-    if (map.has(key)) throw new Error(`Duplicate query parameter "${key}" in payment URI.`);
-    if (/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(key + val)) {
+    if (URI_TEXT_FORBIDDEN.test(key + val)) {
       throw new Error('Payment URI contains disallowed control or BiDi spoofing characters.');
     }
-    map.set(key, val);
+    if (params.has(key)) {
+      if (!repeatable.has(key)) throw new Error(`Duplicate query parameter "${key}" in payment URI.`);
+      const all = repeated.get(key)!;
+      if (all.length >= MAX_SOLANA_REFERENCES) {
+        throw new Error(`Too many "${key}" parameters in payment URI (at most ${MAX_SOLANA_REFERENCES}).`);
+      }
+      all.push(val);
+      continue;
+    }
+    params.set(key, val);
+    if (repeatable.has(key)) repeated.set(key, [val]);
   }
-  return map;
+  return { params, repeated };
 }
 
 const MAX_UINT256 = (1n << 256n) - 1n;
+/**
+ * EIP-681 `number` (https://eips.ethereum.org/EIPS/eip-681): unsigned digits, optional fraction, optional
+ * non-negative exponent. Only the integer value of the result is meaningful for `value` / `uint256`, so the
+ * mantissa is scaled with exact BigInt arithmetic (never floating point). A result that is not an integer,
+ * is zero, or exceeds uint256 is refused. Exponents are limited to two digits BEFORE any power is computed
+ * (10^9999999 alone takes seconds), so a hostile URI cannot make the parser burn CPU or memory; everything above
+ * 10^77 is then rejected by the uint256 bound.
+ */
+const EIP681_NUMBER = /^(0|[1-9]\d*)(?:\.(\d+))?(?:[eE](\d+))?$/;
+const MAX_EIP681_EXPONENT_DIGITS = 2;
+
+function parseEip681Integer(raw: string, what: string): bigint {
+  const m = EIP681_NUMBER.exec(raw);
+  if (!m) throw new Error(`Invalid positive ${what} in EIP-681 URI.`);
+  const intPart = m[1]!;
+  const frac = m[2] ?? '';
+  const expDigits = m[3] ?? '0';
+  if (expDigits.length > MAX_EIP681_EXPONENT_DIGITS) {
+    throw new Error(`EIP-681 ${what} exponent is out of range.`);
+  }
+  const mantissa = BigInt(intPart + frac);
+  const shift = Number(expDigits) - frac.length;
+  let value: bigint;
+  if (shift >= 0) {
+    value = mantissa * 10n ** BigInt(shift);
+  } else {
+    const divisor = 10n ** BigInt(-shift);
+    if (mantissa % divisor !== 0n) throw new Error(`EIP-681 ${what} must be a whole number of atomic units.`);
+    value = mantissa / divisor;
+  }
+  if (value <= 0n) throw new Error(`Invalid positive ${what} in EIP-681 URI.`);
+  if (value > MAX_UINT256) throw new Error(`EIP-681 ${what} exceeds the uint256 maximum.`);
+  return value;
+}
+
+const SOLANA_REPEATABLE_KEYS: ReadonlySet<string> = new Set(['reference']);
 const ALLOWED_QUERY_PARAMS = {
   utxo: new Set(['amount', 'label', 'message']),
   monero: new Set(['tx_amount', 'recipient_name', 'tx_description']),
@@ -181,7 +266,13 @@ function assertAllowedQueryParams(
 export function parsePaymentUri(rawUri: string): ParsedPaymentUri {
   const raw = String(rawUri ?? '').trim();
   if (!raw) return { valid: false, error: 'Payment URI is empty.' };
-  if (/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(raw)) {
+  if (raw.length > MAX_PAYMENT_URI_LENGTH) {
+    return { valid: false, error: `Payment URI exceeds ${MAX_PAYMENT_URI_LENGTH} characters.` };
+  }
+  if (/\s/.test(raw)) {
+    return { valid: false, error: 'Payment URI must not contain whitespace (percent-encode it as %20).' };
+  }
+  if (URI_TEXT_FORBIDDEN.test(raw)) {
     return { valid: false, error: 'Payment URI contains disallowed control or BiDi characters.' };
   }
   const colon = raw.indexOf(':');
@@ -200,8 +291,9 @@ export function parsePaymentUri(rawUri: string): ParsedPaymentUri {
   const queryStr = qIdx >= 0 ? rest.slice(qIdx + 1) : '';
 
   let params: Map<string, string>;
+  let repeated: Map<string, string[]>;
   try {
-    params = parseStrictQueryParams(queryStr);
+    ({ params, repeated } = parseStrictQueryParams(queryStr, scheme === 'solana' ? SOLANA_REPEATABLE_KEYS : NO_REPEATABLE_KEYS));
   } catch (err) {
     return { valid: false, error: err instanceof Error ? err.message : 'Invalid payment URI query.' };
   }
@@ -227,7 +319,7 @@ export function parsePaymentUri(rawUri: string): ParsedPaymentUri {
       const amtStr = params.get('amount');
       let amountAtomic: string | undefined;
       if (amtStr !== undefined) {
-        amountAtomic = parseDecimalToAtomic(amtStr, 8).toString();
+        amountAtomic = parseUriAmount(amtStr, 8, getMaxAtomicAmount(assetId, networkId)).toString();
       }
       return {
         valid: true,
@@ -235,7 +327,7 @@ export function parsePaymentUri(rawUri: string): ParsedPaymentUri {
         assetId,
         networkId,
         recipient: check.normalizedAddress,
-        amountDecimal: amtStr,
+        amountDecimal: amountAtomic !== undefined ? formatAtomicToDecimal(amountAtomic, 8) : undefined,
         amountAtomic,
         label: params.get('label'),
         message: params.get('message'),
@@ -259,14 +351,15 @@ export function parsePaymentUri(rawUri: string): ParsedPaymentUri {
         return { valid: false, scheme, error: check.error ?? 'Invalid Monero address in URI.' };
       }
       const amtStr = params.get('tx_amount');
-      const amountAtomic = amtStr !== undefined ? parseDecimalToAtomic(amtStr, 12).toString() : undefined;
+      const amountAtomic =
+        amtStr !== undefined ? parseUriAmount(amtStr, 12, getMaxAtomicAmount('XMR', networkId)).toString() : undefined;
       return {
         valid: true,
         scheme,
         assetId: 'XMR',
         networkId,
         recipient: check.normalizedAddress,
-        amountDecimal: amtStr,
+        amountDecimal: amountAtomic !== undefined ? formatAtomicToDecimal(amountAtomic, 12) : undefined,
         amountAtomic,
         label: params.get('recipient_name'),
         message: params.get('tx_description'),
@@ -293,8 +386,14 @@ export function parsePaymentUri(rawUri: string): ParsedPaymentUri {
       if (!check.valid || !check.normalizedAddress) {
         return { valid: false, scheme, error: check.error ?? 'Invalid Solana address in URI.' };
       }
+      const references = repeated.get('reference');
+      for (const ref of references ?? []) {
+        const refCheck = validateSolanaPayReference(ref);
+        if (!refCheck.valid) return { valid: false, scheme, error: refCheck.error };
+      }
       const amtStr = params.get('amount');
-      const amountAtomic = amtStr !== undefined ? parseDecimalToAtomic(amtStr, decimals).toString() : undefined;
+      const amountAtomic =
+        amtStr !== undefined ? parseUriAmount(amtStr, decimals, getMaxAtomicAmount(assetId, mainnetId)).toString() : undefined;
       return {
         valid: true,
         scheme,
@@ -302,11 +401,15 @@ export function parsePaymentUri(rawUri: string): ParsedPaymentUri {
         networkId: mainnetId,
         recipient: check.normalizedAddress,
         contractOrMint: splMint,
-        amountDecimal: amtStr,
+        amountDecimal: amountAtomic !== undefined ? formatAtomicToDecimal(amountAtomic, decimals) : undefined,
         amountAtomic,
         label: params.get('label'),
         message: params.get('message'),
         memo: params.get('memo'),
+        ...(references ? { references } : {}),
+        // Solana Pay carries no cluster: mainnet-beta is assumed, exactly like a chain-less EIP-681 link.
+        networkAssumed: true,
+        warnings: [SOLANA_PAY_ASSUMED_WARNING],
       };
     }
 
@@ -315,6 +418,9 @@ export function parsePaymentUri(rawUri: string): ParsedPaymentUri {
     const slashIdx = trimmed.indexOf('/');
     const targetAndChain = slashIdx >= 0 ? trimmed.slice(0, slashIdx) : trimmed;
     const fnName = slashIdx >= 0 ? trimmed.slice(slashIdx + 1) : '';
+    if (slashIdx >= 0 && !fnName) {
+      return { valid: false, scheme, error: 'Empty EIP-681 function name after "/".' };
+    }
     if (fnName && fnName !== 'transfer') {
       return {
         valid: false,
@@ -330,9 +436,19 @@ export function parsePaymentUri(rawUri: string): ParsedPaymentUri {
       fnName === 'transfer' ? ALLOWED_QUERY_PARAMS.ethTransfer : ALLOWED_QUERY_PARAMS.ethNative,
       fnName === 'transfer' ? 'ethereum /transfer' : 'ethereum'
     );
+    for (const gasKey of ['gas', 'gasLimit', 'gasPrice']) {
+      const gv = params.get(gasKey);
+      if (gv !== undefined && !/^(?:0|[1-9]\d*)$/.test(gv)) {
+        return { valid: false, scheme, error: `Invalid EIP-681 ${gasKey} value (plain unsigned integer required).` };
+      }
+    }
     const atIdx = targetAndChain.indexOf('@');
     const targetAddr = atIdx >= 0 ? targetAndChain.slice(0, atIdx) : targetAndChain;
+    const networkAssumed = atIdx < 0;
     const chainStr = atIdx >= 0 ? targetAndChain.slice(atIdx + 1) : '1';
+    const assumedWarnings = networkAssumed
+      ? ['EIP-681 URI does not specify a chain id (the spec defers to the wallet\'s current network); Ethereum Mainnet (chainId 1) is ASSUMED. Verify the network in your wallet.']
+      : undefined;
     if (!/^[1-9]\d*$/.test(chainStr)) {
       return { valid: false, scheme, error: `Invalid EVM chainId "${chainStr}" in EIP-681 URI.` };
     }
@@ -361,14 +477,11 @@ export function parsePaymentUri(rawUri: string): ParsedPaymentUri {
       let amountAtomic: string | undefined;
       let amountDecimal: string | undefined;
       if (uintStr !== undefined) {
-        if (!/^[1-9]\d*$/.test(uintStr)) {
-          return { valid: false, scheme, error: 'Invalid positive uint256 amount in EIP-681 URI.' };
-        }
-        const uintVal = BigInt(uintStr);
-        if (uintVal > MAX_UINT256) {
+        const uintVal = parseEip681Integer(uintStr, 'uint256 amount');
+        if (uintVal > (getMaxAtomicAmount(pair.assetId, evmNet.id) ?? MAX_UINT256)) {
           return { valid: false, scheme, error: 'ERC-20 uint256 amount exceeds uint256 maximum in EIP-681 URI.' };
         }
-        amountAtomic = uintStr;
+        amountAtomic = uintVal.toString();
         amountDecimal = formatAtomicToDecimal(uintVal, pair.decimals);
       }
       return {
@@ -380,6 +493,7 @@ export function parsePaymentUri(rawUri: string): ParsedPaymentUri {
         contractOrMint: pair.contractOrMint,
         amountAtomic,
         amountDecimal,
+        ...(networkAssumed ? { networkAssumed: true, warnings: assumedWarnings } : {}),
       };
     }
 
@@ -393,14 +507,11 @@ export function parsePaymentUri(rawUri: string): ParsedPaymentUri {
     let amountAtomic: string | undefined;
     let amountDecimal: string | undefined;
     if (valStr !== undefined) {
-      if (!/^[1-9]\d*$/.test(valStr)) {
-        return { valid: false, scheme, error: 'Invalid positive wei value in EIP-681 URI.' };
-      }
-      const valWei = BigInt(valStr);
-      if (valWei > MAX_UINT256) {
+      const valWei = parseEip681Integer(valStr, 'wei value');
+      if (valWei > (getMaxAtomicAmount(pair.assetId, evmNet.id) ?? MAX_UINT256)) {
         return { valid: false, scheme, error: 'EVM wei value exceeds uint256 maximum in EIP-681 URI.' };
       }
-      amountAtomic = valStr;
+      amountAtomic = valWei.toString();
       amountDecimal = formatAtomicToDecimal(valWei, pair.decimals);
     }
     return {
@@ -411,6 +522,7 @@ export function parsePaymentUri(rawUri: string): ParsedPaymentUri {
       recipient: check.normalizedAddress,
       amountAtomic,
       amountDecimal,
+      ...(networkAssumed ? { networkAssumed: true, warnings: assumedWarnings } : {}),
     };
   } catch (err) {
     return { valid: false, scheme, error: err instanceof Error ? err.message : 'Failed to parse payment URI.' };

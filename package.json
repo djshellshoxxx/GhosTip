@@ -12,10 +12,14 @@
     "test:security": "node --test tests/security/*.test.mjs",
     "test:pbt": "node --test tests/pbt/*.test.mjs",
     "test:stress": "node --test tests/stress/*.test.mjs",
+    "test:contract": "node --test tests/contract/*.test.mjs",
+    "test:privacy": "node --test tests/privacy/*.test.mjs tests/unit/w2-*.test.mjs",
+    "test:privacy-browser": "GHOSTIP_REQUIRE_BROWSER_TESTS=1 node --test tests/privacy/browser.test.mjs tests/privacy/hosting-headers.test.mjs",
     "test:e2e": "python3 tests/e2e/run_playwright.py",
     "audit:static": "node tools/security-audit.mjs",
+    "check:modules": "node tools/check-modules.mjs",
     "bench": "node tools/benchmark.mjs",
-    "verify": "npm run typecheck && npm run build && npm run test && npm run audit:static"
+    "verify": "npm run typecheck && npm run build && npm run test && npm run audit:static && npm run check:modules"
   },
   "dependencies": {
     "@noble/curves": "2.5.0",

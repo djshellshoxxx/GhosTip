@@ -1,25 +1,107 @@
 name: GhosTip browser qualification
+
+# Slow gate: Chromium, Firefox and WebKit run the local mock-wallet journeys, the offline standalone download at 320 px,
+# the UI flow checks (creator and donor journeys, errors, insecure context, QR geometry, W5-11/W5-12), the UI regression
+# checks for the round-3 review findings (run_ui_regressions.py) and the computed-style accessibility audit (4 themes x 3 widths
+# x index and widget). It runs in parallel with `verify` in pages.yml (no `needs:`
+# edge, so wall time is the maximum of the two, not the sum).
+#
+# Job layout (measured and estimated in docs/CI_PERFORMANCE.md, section 2.4):
+#   scope     classifies the change once (the only job that holds a token, read-only);
+#   journeys  run_playwright.py + run_mobile_standalone.py (these two scripts hard-code all three engines, so they cannot be
+#             split by browser) with all three browsers installed. On a pull_request this same job ALSO runs the Chromium legs of
+#             run_ui_flows.py, run_a11y_audit.py, run_ui_regressions.py and the privacy browser tests, so the pull request gate is ONE runner: in two
+#             measured runs the separate per-engine jobs waited 2 to 5 minutes for runners and the gate took 7.8 and 8.4 minutes
+#             instead of about 2;
+#   flows     matrix chromium | firefox | webkit: run_ui_flows.py + run_a11y_audit.py + run_ui_regressions.py for ONE engine, installing only that engine
+#             (the chromium leg also runs the privacy browser tests). Runs on push to main and workflow_dispatch only, so Firefox
+#             and WebKit UI-flow, UI-regression and accessibility findings are caught after merge, not on the pull request (the journeys
+#             job still runs all three engines on every pull request);
+#   browsers  the aggregate. Its name, "Chromium, Firefox and WebKit (local fixtures)", is the required status check and must
+#             never change. It always runs (`if: always()`) and decides from the event: on a pull_request it needs
+#             journeys=success and flows=skipped; on push and workflow_dispatch both must be success; a Markdown-only pull request
+#             needs both skipped. A cancelled, failed or unexpectedly skipped job, an empty or unknown scope output and an
+#             unknown event all fail it, so none can read as green.
+#
+# There is NO workflow-level paths filter: a skipped workflow would leave a required status pending forever. Instead the
+# workflow always runs and always reports; on a pull_request whose changed files are ALL Markdown (docs/**/*.md or root *.md)
+# the expensive browser jobs are skipped with a visible notice and the aggregate still finishes green. Push to main and
+# manual dispatch always run the full qualification.
+#
+# Only first-party GitHub actions are used and every one is pinned to a full commit SHA.
+
 on:
   pull_request:
     branches: [main]
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# Only superseded pull_request runs are cancelled while running. A run that is IN PROGRESS on main (or a manual run) is never
+# cancelled. GitHub keeps at most one PENDING run per concurrency group, so when pushes to main arrive faster than runs
+# finish, an older pending run can be replaced by a newer pending run: an intermediate commit may then get no run of its
+# own, but the newest commit on main always gets a complete qualification.
 concurrency:
-  group: browser-qualification-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: browser-qualification-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  browsers:
-    name: Chromium, Firefox and WebKit (local fixtures)
+  scope:
+    name: Classify change scope
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      code: ${{ steps.scope.outputs.code }}
+    steps:
+      # No checkout: the classifier only needs the pull request API, and this is the only job with a token.
+      - name: Classify change scope (docs-only pull requests skip the browser run, never the check)
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          code=true
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            # Fail safe: every doubt keeps code=true (full run): API error, non-numeric or >= 3000 changed_files (the files API
+            # lists at most 3000), listed count different from changed_files, empty list, or any path that is not Markdown.
+            # One TSV line per file (filename, previous_filename); control characters are escaped by @tsv, so they cannot split a line.
+            if changed="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.changed_files')" \
+              && lines="$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" --jq '.[] | [.filename, (.previous_filename // "")] | @tsv')" \
+              && [[ "$changed" =~ ^[0-9]+$ ]] && [ "$changed" -gt 0 ] && [ "$changed" -lt 3000 ]; then
+              listed="$(printf '%s\n' "$lines" | grep -c . || true)"
+              if [ "$listed" = "$changed" ]; then
+                names="$(printf '%s\n' "$lines" | tr '\t' '\n' | grep -v '^$' || true)"
+                # Here-string, not a pipe: under pipefail `printf | grep -q` can report SIGPIPE (141) when grep -q exits early on a list
+                # larger than the pipe buffer, and the `!` would then read a non-Markdown file as "all Markdown" (fail-open).
+                if [ -n "$names" ] && ! grep -qvE '^(docs/.+\.md|[A-Za-z0-9_.-]+\.md)$' <<< "$names"; then
+                  code=false
+                fi
+              fi
+            fi
+          fi
+          echo "code=${code}" >> "$GITHUB_OUTPUT"
+          if [ "$code" = "false" ]; then
+            echo "::notice title=Browser qualification skipped::Markdown-only pull request; the full Chromium, Firefox and WebKit run happens on main."
+            printf '%s\n' '### Browser steps skipped: Markdown-only pull request' 'Push to main always runs the full qualification.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+  journeys:
+    name: Journeys and offline standalone download (Chromium, Firefox and WebKit)
+    needs: scope
+    if: needs.scope.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          fetch-depth: 1
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -27,9 +109,19 @@ jobs:
           cache: npm
       - name: Build the exact checkout from the npm lockfile
         run: |
-          git rev-parse HEAD HEAD^{tree}
-          npm ci --no-audit --no-fund
+          git rev-parse HEAD 'HEAD^{tree}'
+          npm ci --ignore-scripts --no-audit --no-fund
           npm run build
+      # Browser binaries and wheels are keyed on the hash-pinned requirements file: a Playwright bump changes
+      # the key. `playwright install --with-deps` below still runs (apt packages, revision check) and simply
+      # skips the browser downloads on a cache hit; pip still verifies every wheel against --require-hashes.
+      - name: Restore Playwright browser and pip caches
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            ~/.cache/pip
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-all-${{ hashFiles('tests/e2e/requirements-ci.txt') }}
       - name: Install locked Playwright dependencies and supported browsers
         id: setup_browsers
         run: |
@@ -37,11 +129,216 @@ jobs:
           "$RUNNER_TEMP/ghostip-browser-venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r tests/e2e/requirements-ci.txt
           "$RUNNER_TEMP/ghostip-browser-venv/bin/python" -m playwright install --with-deps chromium firefox webkit
       - name: Verify local mock-wallet browser journeys
+        timeout-minutes: 8
         env:
           PYTHONDONTWRITEBYTECODE: '1'
         run: '"$RUNNER_TEMP/ghostip-browser-venv/bin/python" tests/e2e/run_playwright.py'
       - name: Verify the offline standalone download at 320px
         if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' }}
+        timeout-minutes: 5
         env:
           PYTHONDONTWRITEBYTECODE: '1'
         run: '"$RUNNER_TEMP/ghostip-browser-venv/bin/python" tests/e2e/run_mobile_standalone.py'
+      - name: Verify UI flows (Chromium, pull request gate)
+        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && github.event_name == 'pull_request' }}
+        timeout-minutes: 8
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          BROWSER: chromium
+          GHOSTIP_FLOW_BROWSERS: chromium
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/ui-flows-$BROWSER.log"
+          "$RUNNER_TEMP/ghostip-browser-venv/bin/python" tests/e2e/run_ui_flows.py 2>&1 | tee "$log"
+          grep -qxF "UI FLOWS PASSED (browsers run: $BROWSER)" "$log"
+      - name: Verify accessibility audit (Chromium, pull request gate)
+        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && github.event_name == 'pull_request' }}
+        timeout-minutes: 6
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          BROWSER: chromium
+          GHOSTIP_AUDIT_BROWSERS: chromium
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/a11y-audit-$BROWSER.log"
+          "$RUNNER_TEMP/ghostip-browser-venv/bin/python" tests/e2e/run_a11y_audit.py 2>&1 | tee "$log"
+          grep -qxF "A11Y AUDIT PASSED (browsers run: $BROWSER)" "$log"
+      - name: Verify UI regressions (Chromium, pull request gate)
+        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && github.event_name == 'pull_request' }}
+        timeout-minutes: 6
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          BROWSER: chromium
+          GHOSTIP_FLOW_BROWSERS: chromium
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/ui-regressions-$BROWSER.log"
+          "$RUNNER_TEMP/ghostip-browser-venv/bin/python" tests/e2e/run_ui_regressions.py 2>&1 | tee "$log"
+          grep -qxF "UI REGRESSIONS PASSED (browsers run: $BROWSER)" "$log"
+      - name: Verify privacy browser tests (Chromium, loopback only, pull request gate)
+        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && github.event_name == 'pull_request' }}
+        timeout-minutes: 8
+        env:
+          GHOSTIP_REQUIRE_BROWSER_TESTS: '1'
+        run: |
+          set -euo pipefail
+          venv="$RUNNER_TEMP/ghostip-browser-venv"
+          shim="$RUNNER_TEMP/node-playwright"
+          mkdir -p "$shim"
+          ln -s "$("$venv/bin/python" -c 'import pathlib, playwright; print(pathlib.Path(playwright.__file__).parent / "driver" / "package")')" "$shim/playwright"
+          NODE_PATH="$shim" npm run test:privacy-browser
+  flows:
+    name: UI flows and accessibility audit (${{ matrix.browser }})
+    needs: scope
+    if: needs.scope.outputs.code == 'true' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Build the exact checkout from the npm lockfile
+        run: |
+          git rev-parse HEAD 'HEAD^{tree}'
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build
+      - name: Restore Playwright browser and pip caches
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            ~/.cache/pip
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ matrix.browser }}-${{ hashFiles('tests/e2e/requirements-ci.txt') }}
+      - name: Install locked Playwright dependencies and one browser
+        id: setup_browsers
+        env:
+          BROWSER: ${{ matrix.browser }}
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/ghostip-browser-venv"
+          "$RUNNER_TEMP/ghostip-browser-venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r tests/e2e/requirements-ci.txt
+          "$RUNNER_TEMP/ghostip-browser-venv/bin/python" -m playwright install --with-deps "$BROWSER"
+      # run_ui_flows.py, run_a11y_audit.py and run_ui_regressions.py print "SKIP [engine]" when an engine cannot launch (the first two
+      # still exit 0); the exact "PASSED (browsers run: <engine>)" line proves the engine really ran.
+      - name: Verify UI flows
+        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' }}
+        timeout-minutes: 8
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          BROWSER: ${{ matrix.browser }}
+          GHOSTIP_FLOW_BROWSERS: ${{ matrix.browser }}
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/ui-flows-$BROWSER.log"
+          "$RUNNER_TEMP/ghostip-browser-venv/bin/python" tests/e2e/run_ui_flows.py 2>&1 | tee "$log"
+          grep -qxF "UI FLOWS PASSED (browsers run: $BROWSER)" "$log"
+      - name: Verify accessibility audit
+        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' }}
+        timeout-minutes: 6
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          BROWSER: ${{ matrix.browser }}
+          GHOSTIP_AUDIT_BROWSERS: ${{ matrix.browser }}
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/a11y-audit-$BROWSER.log"
+          "$RUNNER_TEMP/ghostip-browser-venv/bin/python" tests/e2e/run_a11y_audit.py 2>&1 | tee "$log"
+          grep -qxF "A11Y AUDIT PASSED (browsers run: $BROWSER)" "$log"
+      - name: Verify UI regressions
+        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' }}
+        timeout-minutes: 6
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          BROWSER: ${{ matrix.browser }}
+          GHOSTIP_FLOW_BROWSERS: ${{ matrix.browser }}
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/ui-regressions-$BROWSER.log"
+          "$RUNNER_TEMP/ghostip-browser-venv/bin/python" tests/e2e/run_ui_regressions.py 2>&1 | tee "$log"
+          grep -qxF "UI REGRESSIONS PASSED (browsers run: $BROWSER)" "$log"
+      # tests/privacy/browser.test.mjs and hosting-headers.test.mjs drive Chromium through the node `playwright` package, which the
+      # repository does not depend on, so pages.yml (`npm test`) skips them with a loud notice. GHOSTIP_REQUIRE_BROWSER_TESTS=1 turns that
+      # skip into a failure. The package comes from the hash-verified wheel that installed the browsers above (its driver/package is
+      # playwright-core of the same version), so there is no unpinned `npm install`. Chromium only: these tests do not drive the other engines.
+      - name: Verify privacy browser tests (Chromium, loopback only)
+        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && matrix.browser == 'chromium' }}
+        timeout-minutes: 8
+        env:
+          GHOSTIP_REQUIRE_BROWSER_TESTS: '1'
+        run: |
+          set -euo pipefail
+          venv="$RUNNER_TEMP/ghostip-browser-venv"
+          shim="$RUNNER_TEMP/node-playwright"
+          mkdir -p "$shim"
+          ln -s "$("$venv/bin/python" -c 'import pathlib, playwright; print(pathlib.Path(playwright.__file__).parent / "driver" / "package")')" "$shim/playwright"
+          NODE_PATH="$shim" npm run test:privacy-browser
+  # The required status check. Keep this job id and name: branch protection matches the name.
+  browsers:
+    name: Chromium, Firefox and WebKit (local fixtures)
+    needs: [scope, journeys, flows]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every browser job to have passed (or the pull request to be Markdown-only)
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          CODE: ${{ needs.scope.outputs.code }}
+          JOURNEYS: ${{ needs.journeys.result }}
+          FLOWS: ${{ needs.flows.result }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          echo "event=$EVENT scope=$SCOPE code=$CODE journeys=$JOURNEYS flows=$FLOWS"
+          case "$EVENT" in
+            pull_request | push | workflow_dispatch) ;;
+            *)
+              echo "::error title=Browser qualification::unexpected event '$EVENT'; nothing was qualified."
+              exit 1
+              ;;
+          esac
+          if [ "$SCOPE" != "success" ]; then
+            echo "::error title=Browser qualification::the scope job ended '$SCOPE'; nothing was qualified."
+            exit 1
+          fi
+          case "$CODE" in
+            false)
+              # Only a Markdown-only pull request may skip the browser jobs, and then both must really be skipped.
+              if [ "$EVENT" = "pull_request" ] && [ "$JOURNEYS" = "skipped" ] && [ "$FLOWS" = "skipped" ]; then
+                echo "::notice title=Browser qualification skipped::Markdown-only pull request; the full Chromium, Firefox and WebKit run happens on main."
+                exit 0
+              fi
+              echo "::error title=Browser qualification::scope said Markdown-only but event='$EVENT' journeys='$JOURNEYS' flows='$FLOWS'."
+              exit 1
+              ;;
+            true)
+              if [ "$EVENT" = "pull_request" ]; then
+                # Pull request gate: the journeys job carries the Chromium flow, accessibility and privacy legs; the 3-engine
+                # flows matrix is intentionally skipped here and runs on push to main and workflow_dispatch.
+                if [ "$JOURNEYS" = "success" ] && [ "$FLOWS" = "skipped" ]; then
+                  echo "Pull request gate passed: journeys and standalone download on Chromium, Firefox and WebKit; UI flows, accessibility audit and privacy tests on Chromium. Firefox and WebKit flows run on main."
+                  exit 0
+                fi
+                echo "::error title=Browser qualification::pull request: journeys='$JOURNEYS' flows='$FLOWS' (journeys must be 'success'; flows must be 'skipped')."
+                exit 1
+              fi
+              if [ "$JOURNEYS" = "success" ] && [ "$FLOWS" = "success" ]; then
+                echo "Chromium, Firefox and WebKit: journeys, standalone download, UI flows and accessibility audit all passed."
+                exit 0
+              fi
+              echo "::error title=Browser qualification::journeys='$JOURNEYS' flows='$FLOWS' (every one must be 'success'; a failed, cancelled or skipped job is not a pass)."
+              exit 1
+              ;;
+            *)
+              echo "::error title=Browser qualification::scope output is '$CODE', expected 'true' or 'false'."
+              exit 1
+              ;;
+          esac

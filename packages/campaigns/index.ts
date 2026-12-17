@@ -4,7 +4,7 @@ import { hex, utf8 } from '@scure/base';
 import { getSupportedPair, validateAddressForPair } from '../registry/index.ts';
 import type { AssetId } from '../registry/index.ts';
 import { parseDecimalToAtomic } from '../core/index.ts';
-import { canonicalJson } from '../profile/index.ts';
+import { canonicalJson, verifyEd25519Strict } from '../profile/index.ts';
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -595,7 +595,7 @@ export function tallySignedVotes(
     }
     try {
       const { signatureHex, ...unsigned } = b;
-      const ok = ed25519.verify(hex.decode(signatureHex), voteSigningBytes(unsigned), hex.decode(b.voterPublicKeyHex));
+      const ok = verifyEd25519Strict(hex.decode(signatureHex), voteSigningBytes(unsigned), hex.decode(b.voterPublicKeyHex));
       if (!ok) {
         rejectedInvalidCount += 1;
         continue;
