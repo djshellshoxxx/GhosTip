@@ -5,7 +5,8 @@ import { base64, hex, utf8 } from '@scure/base';
 import { getAsset, getSupportedPair } from '../registry/index.ts';
 import type { AssetId } from '../registry/index.ts';
 import { parseDecimalToAtomic } from '../core/index.ts';
-import { canonicalJson, isWeakEd25519PublicKey, verifyEd25519Strict } from '../profile/index.ts';
+import { canonicalJson, isWeakEd25519PublicKey, refuseSecretText, verifyEd25519Strict } from '../profile/index.ts';
+import { requireSubtleCrypto } from '../privacy/index.ts';
 
 export type MembershipPassType = 'prepaid' | 'gift' | 'lifetime';
 
@@ -106,6 +107,9 @@ export function createMembershipTier(input: {
   durationDays: number;
   perks: string[];
 }): MembershipTier {
+  refuseSecretText(input.id, 'tier id');
+  refuseSecretText(input.name, 'tier name');
+  for (const p of input.perks ?? []) refuseSecretText(p, 'tier perk');
   const pair = getSupportedPair(input.assetId, input.networkId);
   if (!pair) throw new Error(`Unsupported membership asset/network: ${input.assetId}@${input.networkId}`);
   const minAtomic = parseDecimalToAtomic(input.minAmountDecimal, pair.decimals);
@@ -142,6 +146,7 @@ export function issueSupporterCredential(input: {
   creatorPrivateKeyHex: string;
   issuedAtMs?: number;
 }): SupporterCredential {
+  refuseSecretText(input.supporterHandle, 'supporter handle');
   if (!input.receiptTxHash || !input.receiptTxHash.trim()) {
     throw new Error('Verified receiptTxHash is required to issue a supporter credential.');
   }
@@ -185,6 +190,7 @@ export function createRevocationEntry(
   reason: string,
   creatorPrivateKeyHex: string
 ): CredentialRevocation {
+  refuseSecretText(reason, 'revocation reason');
   const priv = hex.decode(creatorPrivateKeyHex);
   try {
     const pubHex = hex.encode(ed25519.getPublicKey(priv));
@@ -374,11 +380,12 @@ export async function encryptForSupporter(
     const salt = sha256(new Uint8Array([...eph.publicKey, ...recipientPub]));
     aesKeyBytes = hkdf(sha256, shared, salt, utf8.decode(`GhosTip-Msg-v1:${context}`), 32);
 
-    const aesKey = await globalThis.crypto.subtle.importKey('raw', aesKeyBytes as BufferSource, 'AES-GCM', false, ['encrypt']);
+    const subtle = requireSubtleCrypto();
+    const aesKey = await subtle.importKey('raw', aesKeyBytes as BufferSource, 'AES-GCM', false, ['encrypt']);
     const iv = new Uint8Array(12);
     globalThis.crypto.getRandomValues(iv);
     plaintextBytes = utf8.decode(plaintext);
-    const ct = await globalThis.crypto.subtle.encrypt(
+    const ct = await subtle.encrypt(
       { name: 'AES-GCM', iv, additionalData: utf8.decode(context) as BufferSource },
       aesKey,
       plaintextBytes as BufferSource
@@ -437,8 +444,9 @@ export async function decryptBySupporter(
     const salt = sha256(new Uint8Array([...ephPub, ...myPub]));
     aesKeyBytes = hkdf(sha256, shared, salt, utf8.decode(`GhosTip-Msg-v1:${envelope.context}`), 32);
 
-    const aesKey = await globalThis.crypto.subtle.importKey('raw', aesKeyBytes as BufferSource, 'AES-GCM', false, ['decrypt']);
-    const pt = await globalThis.crypto.subtle.decrypt(
+    const subtle = requireSubtleCrypto();
+    const aesKey = await subtle.importKey('raw', aesKeyBytes as BufferSource, 'AES-GCM', false, ['decrypt']);
+    const pt = await subtle.decrypt(
       {
         name: 'AES-GCM',
         iv: iv as BufferSource,

@@ -18,6 +18,7 @@ export const xrplAdapter: ChainAdapter = {
   createPaymentRequest(params: CreateRequestParams): PaymentRequest {
     const { net, validation, recipient, amountDecimal } = requireValidPairAndTarget(params);
     const destinationTag = validation.embeddedDestinationTag;
+    const memo = params.target.memo?.trim() || undefined;
 
     const warnings = [
       ...validation.warnings,
@@ -37,6 +38,7 @@ export const xrplAdapter: ChainAdapter = {
       amountAtomic: params.amountAtomic.toString(),
       amountDecimal,
       destinationTag,
+      ...(memo ? { memo } : {}),
       // Explicit copy-verify rather than a non-standard invented URI scheme
       copyFallbackRequired: true,
       walletAction: {
@@ -44,6 +46,7 @@ export const xrplAdapter: ChainAdapter = {
         recipient,
         amountDecimal,
         destinationTag,
+        ...(memo ? { memo } : {}),
       },
       warnings,
       privacyLimits: this.describePrivacyLimits('XRP'),

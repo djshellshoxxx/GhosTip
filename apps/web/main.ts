@@ -456,6 +456,7 @@ interface AppState {
     address: string;
     destinationTag?: string;
     requireDestinationTag?: boolean;
+    memo?: string;
     signedVerified: boolean;
   };
   lastIntent: DonationIntent | null;
@@ -1013,7 +1014,7 @@ function updateCheckoutSummary(): void {
 function resolveCheckoutRecipient(
   assetId: AssetId,
   networkId: string
-): { address: string; destinationTag: string | undefined; requireDestinationTag: boolean } {
+): { address: string; destinationTag: string | undefined; requireDestinationTag: boolean; memo: string | undefined } {
   // Only fall back to studio-address if studio currently targets the exact same asset+network
   const studioMatches =
     $<HTMLSelectElement>('studio-asset').value === assetId &&
@@ -1034,7 +1035,8 @@ function resolveCheckoutRecipient(
     (usingActiveTarget
       ? state.activeCheckoutTarget.requireDestinationTag === true
       : (studioMatches && studioRequireTag(assetId)));
-  return { address, destinationTag, requireDestinationTag };
+  const memo = usingActiveTarget ? state.activeCheckoutTarget.memo : undefined;
+  return { address, destinationTag, requireDestinationTag, memo };
 }
 
 /**
@@ -1157,6 +1159,7 @@ function syncCheckoutTargetFromDropdown(): void {
       networkId: matched.networkId,
       address: matched.address,
       destinationTag: matched.destinationTag,
+      ...(matched.memo ? { memo: matched.memo } : {}),
       ...reqTag(matched.requireDestinationTag === true),
       signedVerified: isTargetSignedVerified(matched, state.activeCheckoutTarget.name, state.activeCheckoutTarget.bio),
     });
@@ -1168,6 +1171,7 @@ function syncCheckoutTargetFromDropdown(): void {
       address: '',
       destinationTag: undefined,
       requireDestinationTag: undefined,
+      memo: undefined,
       signedVerified: false,
     };
     clearCheckoutPaymentState();
@@ -1383,7 +1387,7 @@ function handleBuildPaymentRequest(): void {
   const assetId = $<HTMLSelectElement>('donate-asset').value as AssetId;
   const networkId = $<HTMLSelectElement>('donate-network').value;
   const amountDec = $<HTMLInputElement>('donate-amount').value.trim();
-  const { address, destinationTag, requireDestinationTag } = resolveCheckoutRecipient(assetId, networkId);
+  const { address, destinationTag, requireDestinationTag, memo } = resolveCheckoutRecipient(assetId, networkId);
 
   if (!address) {
     setStatus(
@@ -1400,7 +1404,7 @@ function handleBuildPaymentRequest(): void {
     const intent = createDonationIntent({
       assetId,
       networkId,
-      creatorRecipient: { address, destinationTag, ...reqTag(requireDestinationTag) },
+      creatorRecipient: { address, destinationTag, ...(memo ? { memo } : {}), ...reqTag(requireDestinationTag) },
       creatorAmountDecimal: amountDec,
       includeMaintainerSupport: maintChecked,
       maintainerExplicitConsent: maintChecked,
@@ -1422,7 +1426,7 @@ function handleBuildPaymentRequest(): void {
     updateCheckoutTagDisplay(req.destinationTag !== undefined ? String(req.destinationTag) : undefined);
     const testnetNet = getNetwork(networkId)?.testnet === true;
     const qrChoice = selectQrPayload(req);
-    const qrPlan = planQr(!qrChoice.addressOnly, testnetNet, req.destinationTag, req.networkName);
+    const qrPlan = planQr(!qrChoice.addressOnly, testnetNet, req.destinationTag, req.networkName, req.memo);
     if (qrPlan.kind === 'none') {
       showNoQr(qrBox, $('checkout-qr-caption'), qrPlan.reason);
     } else {
@@ -1593,6 +1597,7 @@ function applyImportedProfile(prof: CreatorProfile, verified: boolean): void {
       networkId: first.networkId,
       address: first.address,
       destinationTag: first.destinationTag,
+      ...(first.memo ? { memo: first.memo } : {}),
       ...reqTag(first.requireDestinationTag === true),
       signedVerified: verified,
     });

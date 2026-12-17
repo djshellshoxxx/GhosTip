@@ -30,6 +30,7 @@
   ],
   "dependsOn": [
     "core",
+    "privacy",
     "profile",
     "registry"
   ],
@@ -51,10 +52,11 @@
     }
   ],
   "errors": [
-    "createMembershipTier throws for unsupported asset/network pairs and durationDays outside 1..3650.",
-    "issueSupporterCredential throws without a verified receiptTxHash or for unsupported assets.",
+    "createMembershipTier throws for unsupported asset/network pairs, durationDays outside 1..3650, or secret material in id/name/perks.",
+    "issueSupporterCredential throws without a verified receiptTxHash, for unsupported assets, or secret material in supporterHandle.",
+    "createRevocationEntry throws for secret material in reason.",
     "buildManualRecurringReminder throws for cadenceDays outside 1..3650 or an invalid startIso.",
-    "encryptForSupporter/decryptBySupporter/encryptDigitalDownload/decryptDigitalDownload throw for invalid or low-order X25519 keys, malformed envelopes, unsupported formats/ciphers, metadata mismatches, invalid filename/MIME and failed SHA-256 integrity.",
+    "encryptForSupporter/decryptBySupporter/encryptDigitalDownload/decryptDigitalDownload throw WebCryptoUnavailableError when crypto.subtle is unavailable (non-secure origin), and Error for invalid or low-order X25519 keys, malformed envelopes, unsupported formats/ciphers, metadata mismatches, invalid filename/MIME and failed SHA-256 integrity.",
     "createObsAlertPayload throws unless the relay is an explicit localhost URL without credentials.",
     "verifySupporterCredential returns a failure result (not an exception) for bad signatures, expiry, revocation, tier mismatch or a weak (small-order/non-canonical) issuer key."
   ],

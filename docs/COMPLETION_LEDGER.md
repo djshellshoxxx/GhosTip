@@ -3,11 +3,11 @@
 - **Repository:** https://github.com/djshellshoxxx/GhosTip
 - **GitHub Pages Target:** https://djshellshoxxx.github.io/GhosTip/
 - **Authoritative Spec & ADRs:** `docs/ANTIGRAVITY_EXECUTION_PROMPT.md`, `docs/ARCHITECTURE.md`, `docs/EMBEDDING.md`, `docs/FEATURE_ROADMAP.md`, `docs/UPSTREAM_REUSE.md`, `docs/adr/0001`–`0006`
-- **Audit & QA Reports:** `docs/SECURITY_AUDIT_REPORT.md`, `docs/BUG_AUDIT_REPORT.md`, `docs/QA_REPORT.md`
-- **Tracking & Merged PRs:** [Issue #2](https://github.com/djshellshoxxx/GhosTip/issues/2) · [PR #1](https://github.com/djshellshoxxx/GhosTip/pull/1) (`7ee6a98`) · [PR #3](https://github.com/djshellshoxxx/GhosTip/pull/3) (`c120ba1`) · [PR #4](https://github.com/djshellshoxxx/GhosTip/pull/4) (`ec06ac5`)
+- **Audit & QA Reports:** `docs/SECURITY_AUDIT_REPORT.md`, `docs/BUG_AUDIT_REPORT.md`, `docs/QA_REPORT.md`, `docs/AUDIT_PREP_PACKAGE.md`, `docs/RELEASE_READINESS.md`
+- **Tracking & Merged PRs:** [Issue #2](https://github.com/djshellshoxxx/GhosTip/issues/2) · [PR #1](https://github.com/djshellshoxxx/GhosTip/pull/1) (`7ee6a98`) · [PR #3](https://github.com/djshellshoxxx/GhosTip/pull/3) (`c120ba1`) · [PR #4](https://github.com/djshellshoxxx/GhosTip/pull/4) (`ec06ac5`) · [PR #5](https://github.com/djshellshoxxx/GhosTip/pull/5) (`70db9fa`) · [PR #6](https://github.com/djshellshoxxx/GhosTip/pull/6) (`45c3da6`)
 - **Status Vocabulary:** `proposed` -> `implemented` -> `tested` -> `verified` | `blocked`
 
-> **Reading this ledger.** The tables below were written for baseline `70db9fa` (2026-12-11): the figures in them (131 tests, 290,604 B app bundle, "zero defects") describe that baseline. The 2026-12-16 qualification cycle (five workers, independent adversarial verification, 1,968 tests, app 341,096 B, 7/7 gates) is recorded in [`RELEASE_READINESS.md`](./RELEASE_READINESS.md), which supersedes this ledger where they differ. `verified` here means "checked by the listed commands", not "independently audited".
+> **Reading this ledger.** The historical tables below record the `70db9fa` (2026-12-11) baseline (131 tests, 290,604 B app bundle). The merged Wave 6 (`45c3da6`, PR #6, 1,987 tests, live 3-engine `main` matrix) and Wave 7 (2,077+ tests, AES-GCM AAD, ZK soundness/constant-time fixes, TypeScript 7 AST module checker with 0 warnings, `F-1`–`F-6` closures, Trail of Bits `AUDIT_PREP_PACKAGE.md`) qualification state is tracked in [`RELEASE_READINESS.md`](./RELEASE_READINESS.md), which supersedes this ledger where they differ. `verified` here means "checked by the listed commands", not "independently audited".
 
 ## Environment & Tooling Inventory (2026-12-11)
 

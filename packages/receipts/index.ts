@@ -136,7 +136,21 @@ export function verifyChainEvidence(intent: DonationIntent, evidence: ChainEvide
 
   const requiredFinality = net.finalityConfirmations;
   const rawHash = typeof evidence?.txHash === 'string' ? evidence.txHash.trim() : '';
-  if (!rawHash || !isPlausibleTxHash(net.family, rawHash)) {
+  const hasPlausibleHash = Boolean(rawHash && isPlausibleTxHash(net.family, rawHash));
+  const maybeTxHash = hasPlausibleHash ? canonicalTxHash(net.family, rawHash) : undefined;
+
+  if (typeof evidence?.unverifiableReason === 'string' && evidence.unverifiableReason.length > 0) {
+    return {
+      verified: false,
+      status: 'unverified',
+      ...(maybeTxHash ? { txHash: maybeTxHash } : {}),
+      confirmations: 0,
+      requiredFinalityConfirmations: requiredFinality,
+      reason: evidence.unverifiableReason,
+    };
+  }
+
+  if (!hasPlausibleHash) {
     return {
       verified: false,
       status: 'unverified',
@@ -145,7 +159,7 @@ export function verifyChainEvidence(intent: DonationIntent, evidence: ChainEvide
       reason: 'Missing or malformed transaction hash for this chain family.',
     };
   }
-  const txHash = canonicalTxHash(net.family, rawHash);
+  const txHash = maybeTxHash!;
 
   if (evidence.reorged === true) {
     return {
@@ -166,17 +180,6 @@ export function verifyChainEvidence(intent: DonationIntent, evidence: ChainEvide
       confirmations: 0,
       requiredFinalityConfirmations: requiredFinality,
       reason: 'Transaction is pending: not yet included in a validated ledger, so it is not proof of donation.',
-    };
-  }
-
-  if (typeof evidence.unverifiableReason === 'string' && evidence.unverifiableReason.length > 0) {
-    return {
-      verified: false,
-      status: 'unverified',
-      txHash,
-      confirmations: 0,
-      requiredFinalityConfirmations: requiredFinality,
-      reason: evidence.unverifiableReason,
     };
   }
 

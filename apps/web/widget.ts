@@ -191,7 +191,7 @@ function initWidget(): void {
       // A wallet URI is only encoded when the adapter says it is safe to hand to a wallet; otherwise address-only.
       const qrChoice = selectQrPayload({ uri: req.uri, copyFallbackRequired: req.copyFallbackRequired, recipient: currentAddress });
       const qrPayload = qrChoice.payload;
-      const qrPlan = planQr(!qrChoice.addressOnly, net.testnet === true, req.destinationTag, net.name);
+      const qrPlan = planQr(!qrChoice.addressOnly, net.testnet === true, req.destinationTag, net.name, req.memo);
       if (qrPlan.kind === 'none') {
         // No wallet URI on a test network, or an address-only QR that would lose the destination tag: text and Copy only.
         showNoQr(qrEl, $('w-qr-caption'), qrPlan.reason);
