@@ -8,11 +8,15 @@
  *       packages never import apps/**, tools/**, node: builtins or unresolved files, never use require(),
  *       and never build an import() or require() specifier at runtime.
  *   (b) CYCLE        the package dependency graph (type-only edges included) is acyclic.
- *   (c) DOM_GLOBAL / NODE_GLOBAL
+ *   (c) DOM_GLOBAL / NODE_GLOBAL / INDIRECT_GLOBAL / DYNAMIC_CODE
  *       portable modules reference no DOM/browser/Node globals (document, window, self, localStorage,
- *       sessionStorage, indexedDB, navigator, process, Buffer, global) and no bare `globalThis` except the forms
- *       globalThis.crypto / globalThis.isSecureContext / globalThis.structuredClone. Detected on the parsed
- *       program (esbuild `define`), so aliasing (`const w = window`), shadowing and lexer tricks are handled.
+ *       sessionStorage, indexedDB, navigator, process, Buffer, global), no bare `globalThis` except the forms
+ *       globalThis.crypto / globalThis.isSecureContext / globalThis.structuredClone, no computed/reflective
+ *       globalThis lookups (e.g. `globalThis['window']`, `globalThis['doc' + 'ument']`, `Reflect.get(globalThis, ...)`,
+ *       `Object.getOwnPropertyDescriptor(globalThis, ...)`, destructuring banned globals from `globalThis`), and no
+ *       dynamic code evaluation (`eval`, `new Function`, `globalThis['Function']`, `.constructor(...)`, string timers).
+ *       Detected via both esbuild `define` and a TypeScript Compiler API AST pass, so aliasing, shadowing, computed
+ *       keys, exempt-file indirect lookups and lexer tricks are handled.
  *   (d) MANIFEST_*   every packages/<name>/MODULE.json is present and valid; dependsOn, externalDeps and exports
  *       match the real code exactly (undocumented exports are errors).
  *   (e) LICENSE_*    declared externalDeps match package-lock.json (and dist/sbom.cdx.json when present); no copyleft
@@ -21,15 +25,17 @@
  *       every file under packages/<name>/ is scanned (ts, tsx, mts, cts, js, mjs, cjs; json is inert); symlinks,
  *       nested package.json / node_modules and unknown file types are rejected.
  *
- * Import analysis uses three independent views and fails when they disagree:
- *   1. esbuild's metafile (authoritative: it parses the program, so lexer tricks cannot hide an import),
- *   2. a comment/string/regex-aware text lexer (the only view that sees type-only imports, which esbuild erases),
- *   3. a conservative raw-text scan (flags import()/require() whose argument is not a string literal, and any
- *      boundary-relevant specifier that neither of the other views accounts for).
+ * Import analysis cross-checks four views and fails when they disagree:
+ *   1. esbuild's metafile (authoritative runtime graph: parses the program, so lexer tricks cannot hide an import),
+ *   2. TypeScript Compiler API AST (sees runtime, indirect/aliased `require`, computed `import()`, AND type-only
+ *      imports including `import type` and `import('...').T` type nodes that esbuild erases),
+ *   3. a comment/string/regex-aware text lexer,
+ *   4. a conservative raw-text scan (flags import()/require() whose argument is not a string literal, and any
+ *      boundary-relevant specifier that neither parser nor lexer accounts for).
  *
- * Residual limits (no JS AST is available: TypeScript 7 ships no JS compiler API): code that obtains the global object
- * through eval, `new Function`, or an injected parameter is not seen; computed property access on an injected object is
- * not seen; type-only edges come from the text lexer alone.
+ * Residual limits: runtime property access on an opaque caller-injected parameter (such as `env` in the four
+ * `GLOBALTHIS_EXEMPT` files) is only checked structurally; `ERRORS_GAP` checks direct throws inside each exported
+ * function's AST body (not throws inside callees).
  *
  * Findings carry {code, module, file, line, message, fix}. Errors fail the run; warnings never do.
  * Warnings: DEEP_IMPORT, RUNTIME_UNDECLARED, DETERMINISM_UNDECLARED, ERRORS_GAP, ERRORS_DUPLICATE.
@@ -37,14 +43,16 @@
  * Usage:
  *   node tools/check-modules.mjs [--root DIR] [--json] [--mermaid]
  *
- * Deterministic, no network. Needs esbuild (a devDependency already used by tools/build.mjs).
+ * Deterministic, no network. Needs esbuild and typescript (devDependencies already pinned in package.json).
  */
 import { builtinModules } from 'node:module';
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { build as esbuildBuild, transformSync } from 'esbuild';
+import { build as esbuildBuild, transform as esbuildTransform, transformSync } from 'esbuild';
+import { API as TsApi } from 'typescript/unstable/sync';
+import { NodeFlags, SyntaxKind } from 'typescript/unstable/ast';
 
 /** Modules that must not import from any other package (dependency leaves). Informational: used by docs and the mermaid view. */
 export const LEAF_MODULES = Object.freeze(['core', 'registry']);
@@ -446,7 +454,7 @@ function candidateFiles(base) {
  * Text view; checkModules cross-checks the value names against esbuild's metafile.
  * @returns {{values:Set<string>, types:Set<string>}}
  */
-export function extractExports(entryPath, { read = (p) => (existsSync(p) && statSync(p).isFile() ? readFileSync(p, 'utf8') : null) } = {}) {
+export function extractExports(entryPath, { read = (p) => (existsSync(p) && statSync(p).isFile() ? readFileSync(p, 'utf8') : null), lexedCache = null } = {}) {
   const values = new Set();
   const types = new Set();
   const seen = new Set();
@@ -464,7 +472,7 @@ export function extractExports(entryPath, { read = (p) => (existsSync(p) && stat
     seen.add(file);
     const loaded = load(file);
     if (!loaded) return;
-    const { clean, masked } = lex(loaded.text);
+    const { clean, masked } = lexedCache?.get(loaded.path) ?? lex(loaded.text);
     const tokenRe = /\bexport\b/g;
     let m;
     while ((m = tokenRe.exec(masked)) !== null) {
@@ -637,13 +645,7 @@ const BANNED_DEFINE = (() => {
   return Object.freeze(d);
 })();
 
-/**
- * Find banned free-variable references by parsing the program (esbuild `define` replaces unbound identifiers only, so
- * shadowed names are ignored and aliasing like `const w = window` is caught at the first reference).
- * @returns {{name:string, line:number}[]} or throws on a syntax error.
- */
-export function findBannedGlobals(src, file) {
-  const res = transformSync(src, { loader: loaderFor(file), define: BANNED_DEFINE, format: 'esm', target: 'esnext', sourcemap: 'external', sourcefile: file, logLevel: 'silent' });
+function extractBannedMarkers(res) {
   const decoded = decodeMappings(JSON.parse(res.map).mappings);
   const out = [];
   const outLines = res.code.split('\n');
@@ -653,6 +655,778 @@ export function findBannedGlobals(src, file) {
     while ((m = re.exec(text)) !== null) out.push({ name: m[1], line: originalLine(decoded, genLine, m.index) });
   });
   return out;
+}
+
+/**
+ * Find banned free-variable references by parsing the program (esbuild `define` replaces unbound identifiers only, so
+ * shadowed names are ignored and aliasing like `const w = window` is caught at the first reference).
+ * @returns {{name:string, line:number}[]} or throws on a syntax error.
+ */
+export function findBannedGlobals(src, file) {
+  const res = transformSync(src, { loader: loaderFor(file), define: BANNED_DEFINE, format: 'esm', target: 'esnext', sourcemap: 'external', sourcefile: file, logLevel: 'silent' });
+  return extractBannedMarkers(res);
+}
+
+async function findBannedGlobalsAsync(src, file) {
+  const res = await esbuildTransform(src, { loader: loaderFor(file), define: BANNED_DEFINE, format: 'esm', target: 'esnext', sourcemap: 'external', sourcefile: file, logLevel: 'silent' });
+  return extractBannedMarkers(res);
+}
+
+// ---------------------------------------------------------------------------
+// TypeScript Compiler API AST pass (TypeScript 7 `typescript/unstable/sync` + `typescript/unstable/ast`)
+// Lazy singleton with isolated virtual batch projects (zero side effects on import, zero stale cache).
+// ---------------------------------------------------------------------------
+
+const AST_VROOT = process.platform === 'win32' ? 'C:/__ghostip_ast__' : '/__ghostip_ast__';
+let tsApi = null;
+let tsVMap = new Map();
+let tsCurrentDir = '';
+let tsPrevCfg = null;
+let tsBatchId = 0;
+
+function getTsApi() {
+  if (!tsApi) {
+    tsApi = new TsApi({
+      cwd: AST_VROOT,
+      fs: {
+        readFile: (p) => (tsVMap.has(p) ? tsVMap.get(p) : null),
+        fileExists: (p) => tsVMap.has(p),
+        directoryExists: (p) => p === '/' || p === AST_VROOT || p === tsCurrentDir,
+        realpath: (p) => p,
+      },
+    });
+  }
+  return tsApi;
+}
+
+/** Close the lazy TypeScript AST server process (optional; SyncRpcChannel also unrefs and cleans up on process exit). */
+export function closeAstService() {
+  if (tsApi) {
+    try {
+      tsApi.close();
+    } catch {
+      // ignore if already closed
+    }
+    tsApi = null;
+    tsVMap = new Map();
+    tsCurrentDir = '';
+    tsPrevCfg = null;
+  }
+}
+
+/**
+ * Parse a batch of source files into TypeScript 7 AST SourceFile objects in one virtual noLib/noResolve snapshot.
+ * @param {{file:string, src:string}[]} entries
+ * @returns {Map<string, import('typescript/unstable/ast').SourceFile>}
+ */
+function parseAstBatch(entries) {
+  const out = new Map();
+  if (entries.length === 0) return out;
+  const dir = `${AST_VROOT}/b${++tsBatchId}`;
+  const cfgPath = `${dir}/tsconfig.json`;
+  const nextMap = new Map();
+  const vFiles = [];
+  for (let i = 0; i < entries.length; i++) {
+    const extMatch = /\.[^./\\]+$/.exec(entries[i].file);
+    const ext = extMatch ? extMatch[0].toLowerCase() : '.ts';
+    const vf = `${dir}/f${i}${ext}`;
+    vFiles.push(vf);
+    nextMap.set(vf, entries[i].src);
+  }
+  nextMap.set(
+    cfgPath,
+    JSON.stringify({
+      compilerOptions: { noLib: true, noResolve: true, types: [], allowJs: true, jsx: 'preserve', target: 'esnext', module: 'esnext' },
+      files: vFiles,
+    }),
+  );
+  tsVMap = nextMap;
+  tsCurrentDir = dir;
+  const api = getTsApi();
+  const params = { openProjects: [cfgPath] };
+  if (tsPrevCfg) params.closeProjects = [tsPrevCfg];
+  const snap = api.updateSnapshot(params);
+  tsPrevCfg = cfgPath;
+  try {
+    const proj = snap.getProject(cfgPath);
+    if (proj) {
+      for (let i = 0; i < entries.length; i++) {
+        const sf = proj.program.getSourceFile(vFiles[i]);
+        if (sf) out.set(entries[i].file, sf);
+      }
+    }
+  } finally {
+    snap.dispose();
+    api.clearSourceFileCache();
+  }
+  return out;
+}
+
+const TYPE_ONLY_KINDS = new Set([
+  SyntaxKind.InterfaceDeclaration,
+  SyntaxKind.TypeAliasDeclaration,
+  SyntaxKind.TypeLiteral,
+  SyntaxKind.TypeReference,
+  SyntaxKind.TypeQuery,
+  SyntaxKind.IndexedAccessType,
+  SyntaxKind.MappedType,
+  SyntaxKind.ConditionalType,
+  SyntaxKind.UnionType,
+  SyntaxKind.IntersectionType,
+  SyntaxKind.FunctionType,
+  SyntaxKind.ConstructorType,
+  SyntaxKind.TupleType,
+  SyntaxKind.ArrayType,
+  SyntaxKind.TypeParameter,
+  SyntaxKind.TypeOperator,
+  SyntaxKind.ParenthesizedType,
+  SyntaxKind.TypePredicate,
+  SyntaxKind.NamedTupleMember,
+  SyntaxKind.OptionalType,
+  SyntaxKind.RestType,
+  SyntaxKind.InferType,
+  SyntaxKind.TemplateLiteralType,
+  SyntaxKind.LiteralType,
+  SyntaxKind.ImportType,
+]);
+
+const DYNAMIC_CODE_NAMES = new Set(['eval', 'Function']);
+const REFLECT_GLOBAL_METHODS = new Set(['get', 'getOwnPropertyDescriptor', 'has']);
+const OBJECT_KEY_GLOBAL_METHODS = new Set(['getOwnPropertyDescriptor']);
+const OBJECT_BULK_GLOBAL_METHODS = new Set(['getOwnPropertyDescriptors', 'entries', 'values']);
+
+function hasModifier(node, kind) {
+  return Boolean(node?.modifiers?.some((m) => m.kind === kind));
+}
+
+function isAmbient(node) {
+  return hasModifier(node, SyntaxKind.DeclareKeyword);
+}
+
+function unwrapExpr(node) {
+  let cur = node;
+  while (cur) {
+    if (
+      cur.kind === SyntaxKind.ParenthesizedExpression ||
+      cur.kind === SyntaxKind.AsExpression ||
+      cur.kind === SyntaxKind.TypeAssertionExpression ||
+      cur.kind === SyntaxKind.SatisfiesExpression ||
+      cur.kind === SyntaxKind.NonNullExpression
+    ) {
+      cur = cur.expression;
+    } else {
+      break;
+    }
+  }
+  return cur;
+}
+
+function lineOfNode(sf, node) {
+  const pos = typeof node?.getStart === 'function' ? node.getStart(sf) : (node?.pos ?? 0);
+  return sf.getLineAndCharacterOfPosition(pos).line + 1;
+}
+
+function collectBindingNames(nameNode, out) {
+  if (!nameNode) return;
+  if (nameNode.kind === SyntaxKind.Identifier) {
+    out.add(nameNode.text);
+  } else if (nameNode.kind === SyntaxKind.ObjectBindingPattern || nameNode.kind === SyntaxKind.ArrayBindingPattern) {
+    for (const el of nameNode.elements ?? []) {
+      if (el.kind === SyntaxKind.BindingElement) collectBindingNames(el.name, out);
+    }
+  }
+}
+
+function collectStatementBindings(statements, shadowed) {
+  for (const stmt of statements ?? []) {
+    if (isAmbient(stmt)) continue;
+    if (stmt.kind === SyntaxKind.FunctionDeclaration || stmt.kind === SyntaxKind.ClassDeclaration || stmt.kind === SyntaxKind.EnumDeclaration) {
+      if (stmt.name?.kind === SyntaxKind.Identifier) shadowed.add(stmt.name.text);
+    } else if (stmt.kind === SyntaxKind.VariableStatement) {
+      for (const decl of stmt.declarationList?.declarations ?? []) collectBindingNames(decl.name, shadowed);
+    } else if (stmt.kind === SyntaxKind.ImportDeclaration && stmt.importClause) {
+      if (stmt.importClause.name?.kind === SyntaxKind.Identifier) shadowed.add(stmt.importClause.name.text);
+      const nb = stmt.importClause.namedBindings;
+      if (nb?.kind === SyntaxKind.NamespaceImport && nb.name?.kind === SyntaxKind.Identifier) shadowed.add(nb.name.text);
+      else if (nb?.kind === SyntaxKind.NamedImports) {
+        for (const el of nb.elements ?? []) {
+          if (el.name?.kind === SyntaxKind.Identifier) shadowed.add(el.name.text);
+        }
+      }
+    } else if (stmt.kind === SyntaxKind.ImportEqualsDeclaration && stmt.name?.kind === SyntaxKind.Identifier) {
+      shadowed.add(stmt.name.text);
+    }
+  }
+}
+
+function subtreeHasThrow(node) {
+  let found = false;
+  (function walk(n) {
+    if (found || !n) return;
+    if (TYPE_ONLY_KINDS.has(n.kind)) return;
+    if (n.kind === SyntaxKind.ThrowStatement) {
+      found = true;
+      return;
+    }
+    n.forEachChild?.(walk);
+  })(node);
+  return found;
+}
+
+/**
+ * Analyze a parsed TypeScript SourceFile AST for:
+ *  - imports (static, type-only, `import('...').T` type nodes, dynamic `import()`, direct/indirect `require()`),
+ *  - indirect/computed global access (`INDIRECT_GLOBAL`) in portable modules (incl. `GLOBALTHIS_EXEMPT` files),
+ *  - dynamic code evaluation (`DYNAMIC_CODE`) in portable modules,
+ *  - direct throws (`hasThrow`, `thrownClasses`, `exportedThrowers`) for exact `ERRORS_GAP` attribution.
+ */
+function analyzeSourceFileAst(sf, { portable }) {
+  const imports = [];
+  const indirectGlobals = [];
+  const dynamicCode = [];
+  const thrownClasses = [];
+  const exportedThrowers = new Set();
+  let hasThrow = false;
+
+  // --- A. Static + type-only imports (including `import('...').T` inside type positions) ---
+  for (const stmt of sf.statements ?? []) {
+    if (stmt.kind === SyntaxKind.ImportDeclaration && stmt.moduleSpecifier?.kind === SyntaxKind.StringLiteral) {
+      const ic = stmt.importClause;
+      let typeOnly = false;
+      if (ic) {
+        if (ic.isTypeOnly) typeOnly = true;
+        else if (!ic.name && ic.namedBindings?.kind === SyntaxKind.NamedImports) {
+          const els = ic.namedBindings.elements ?? [];
+          if (els.length > 0 && els.every((e) => e.isTypeOnly)) typeOnly = true;
+        }
+      }
+      imports.push({ specifier: stmt.moduleSpecifier.text, kind: ic ? 'import' : 'side-effect', typeOnly, line: lineOfNode(sf, stmt.moduleSpecifier) });
+    } else if (stmt.kind === SyntaxKind.ExportDeclaration && stmt.moduleSpecifier?.kind === SyntaxKind.StringLiteral) {
+      let typeOnly = Boolean(stmt.isTypeOnly);
+      if (!typeOnly && stmt.exportClause?.kind === SyntaxKind.NamedExports) {
+        const els = stmt.exportClause.elements ?? [];
+        if (els.length > 0 && els.every((e) => e.isTypeOnly)) typeOnly = true;
+      }
+      imports.push({ specifier: stmt.moduleSpecifier.text, kind: 'export-from', typeOnly, line: lineOfNode(sf, stmt.moduleSpecifier) });
+    } else if (
+      stmt.kind === SyntaxKind.ImportEqualsDeclaration &&
+      stmt.moduleReference?.kind === SyntaxKind.ExternalModuleReference &&
+      stmt.moduleReference.expression?.kind === SyntaxKind.StringLiteral
+    ) {
+      imports.push({ specifier: stmt.moduleReference.expression.text, kind: 'require', typeOnly: Boolean(stmt.isTypeOnly), line: lineOfNode(sf, stmt.moduleReference.expression) });
+    }
+  }
+
+  // Also capture `import('...').Foo` type nodes anywhere in the file (even inside type annotations)
+  (function findImportTypes(node) {
+    if (!node) return;
+    if (node.kind === SyntaxKind.ImportType) {
+      const lit = node.argument?.kind === SyntaxKind.LiteralType ? node.argument.literal : node.argument;
+      if (lit?.kind === SyntaxKind.StringLiteral) {
+        imports.push({ specifier: lit.text, kind: 'import-type', typeOnly: true, line: lineOfNode(sf, lit) });
+      }
+    }
+    node.forEachChild?.(findImportTypes);
+  })(sf);
+
+  // --- B. Top-level exported throwing functions (for accurate ERRORS_GAP attribution) ---
+  const localThrowingFns = new Set();
+  for (const stmt of sf.statements ?? []) {
+    if (isAmbient(stmt)) continue;
+    const isExp = hasModifier(stmt, SyntaxKind.ExportKeyword);
+    if (stmt.kind === SyntaxKind.FunctionDeclaration && stmt.name?.kind === SyntaxKind.Identifier && stmt.body) {
+      if (subtreeHasThrow(stmt.body)) {
+        localThrowingFns.add(stmt.name.text);
+        if (isExp) exportedThrowers.add(stmt.name.text);
+      }
+    } else if (stmt.kind === SyntaxKind.VariableStatement) {
+      for (const decl of stmt.declarationList?.declarations ?? []) {
+        if (decl.name?.kind === SyntaxKind.Identifier && decl.initializer) {
+          const init = unwrapExpr(decl.initializer);
+          if ((init?.kind === SyntaxKind.ArrowFunction || init?.kind === SyntaxKind.FunctionExpression) && init.body && subtreeHasThrow(init.body)) {
+            localThrowingFns.add(decl.name.text);
+            if (isExp) exportedThrowers.add(decl.name.text);
+          }
+        }
+      }
+    }
+  }
+  for (const stmt of sf.statements ?? []) {
+    if (stmt.kind === SyntaxKind.ExportDeclaration && !stmt.moduleSpecifier && stmt.exportClause?.kind === SyntaxKind.NamedExports) {
+      for (const el of stmt.exportClause.elements ?? []) {
+        if (el.isTypeOnly) continue;
+        const localName = (el.propertyName ?? el.name)?.text;
+        const exportedName = el.name?.text;
+        if (localName && exportedName && localThrowingFns.has(localName)) exportedThrowers.add(exportedName);
+      }
+    }
+  }
+
+  // --- C. Runtime AST walk with lexical scope, const-string folding, alias tracking ---
+  const scopes = [];
+  const pushScope = (shadowed = new Set()) => {
+    const frame = { shadowed, constStrings: new Map(), globalThisAliases: new Set(), requireAliases: new Set() };
+    scopes.push(frame);
+    return frame;
+  };
+  const popScope = () => scopes.pop();
+  const currentScope = () => scopes[scopes.length - 1];
+
+  const isShadowed = (name) => {
+    for (let i = scopes.length - 1; i >= 0; i--) {
+      if (scopes[i].shadowed.has(name)) return true;
+    }
+    return false;
+  };
+  const lookupConstString = (name) => {
+    for (let i = scopes.length - 1; i >= 0; i--) {
+      if (scopes[i].shadowed.has(name)) return scopes[i].constStrings.get(name) ?? null;
+    }
+    return null;
+  };
+  const isGlobalThisAlias = (name) => {
+    for (let i = scopes.length - 1; i >= 0; i--) {
+      if (scopes[i].shadowed.has(name)) return scopes[i].globalThisAliases.has(name);
+    }
+    return false;
+  };
+  const isRequireAlias = (name) => {
+    for (let i = scopes.length - 1; i >= 0; i--) {
+      if (scopes[i].shadowed.has(name)) return scopes[i].requireAliases.has(name);
+    }
+    return false;
+  };
+
+  function evalConstString(node) {
+    const cur = unwrapExpr(node);
+    if (!cur) return null;
+    if (cur.kind === SyntaxKind.StringLiteral || cur.kind === SyntaxKind.NoSubstitutionTemplateLiteral) return cur.text;
+    if (cur.kind === SyntaxKind.TemplateExpression) {
+      let acc = cur.head?.text ?? '';
+      for (const span of cur.templateSpans ?? []) {
+        const val = evalConstString(span.expression);
+        if (val === null) return null;
+        acc += val + (span.literal?.text ?? '');
+      }
+      return acc;
+    }
+    if (cur.kind === SyntaxKind.BinaryExpression && cur.operatorToken?.kind === SyntaxKind.PlusToken) {
+      const left = evalConstString(cur.left);
+      const right = evalConstString(cur.right);
+      return left !== null && right !== null ? left + right : null;
+    }
+    if (cur.kind === SyntaxKind.Identifier) return lookupConstString(cur.text);
+    if (
+      cur.kind === SyntaxKind.CallExpression &&
+      cur.expression?.kind === SyntaxKind.PropertyAccessExpression &&
+      cur.expression.name?.text === 'join' &&
+      cur.expression.expression?.kind === SyntaxKind.ArrayLiteralExpression
+    ) {
+      const sepStr = cur.arguments?.length ? evalConstString(cur.arguments[0]) : ',';
+      if (sepStr === null) return null;
+      const parts = [];
+      for (const el of cur.expression.expression.elements ?? []) {
+        const s = evalConstString(el);
+        if (s === null) return null;
+        parts.push(s);
+      }
+      return parts.join(sepStr);
+    }
+    return null;
+  }
+
+  function isGlobalThisRef(expr) {
+    const cur = unwrapExpr(expr);
+    if (!cur || cur.kind !== SyntaxKind.Identifier) return false;
+    if (cur.text === 'globalThis') return !isShadowed('globalThis');
+    return isGlobalThisAlias(cur.text);
+  }
+
+  function isRequireRef(expr) {
+    const cur = unwrapExpr(expr);
+    if (!cur) return false;
+    if (cur.kind === SyntaxKind.Identifier) {
+      if (cur.text === 'require') return !isShadowed('require');
+      return isRequireAlias(cur.text);
+    }
+    if (cur.kind === SyntaxKind.BinaryExpression && cur.operatorToken?.kind === SyntaxKind.CommaToken) {
+      return isRequireRef(cur.right);
+    }
+    if (cur.kind === SyntaxKind.PropertyAccessExpression && isGlobalThisRef(cur.expression) && cur.name?.text === 'require') return true;
+    if (cur.kind === SyntaxKind.ElementAccessExpression && isGlobalThisRef(cur.expression) && evalConstString(cur.argumentExpression) === 'require') return true;
+    return false;
+  }
+
+  function checkGlobalThisDestructure(pattern, line) {
+    if (!portable) return;
+    if (pattern.kind === SyntaxKind.ObjectBindingPattern) {
+      for (const el of pattern.elements ?? []) {
+        if (el.dotDotDotToken) {
+          indirectGlobals.push({ line: lineOfNode(sf, el), detail: 'rest destructuring (...rest) from globalThis' });
+          continue;
+        }
+        let propName = null;
+        if (el.propertyName) {
+          if (el.propertyName.kind === SyntaxKind.Identifier || el.propertyName.kind === SyntaxKind.StringLiteral || el.propertyName.kind === SyntaxKind.NumericLiteral) {
+            propName = el.propertyName.text;
+          } else if (el.propertyName.kind === SyntaxKind.ComputedPropertyName) {
+            propName = evalConstString(el.propertyName.expression);
+          }
+        } else if (el.name?.kind === SyntaxKind.Identifier) {
+          propName = el.name.text;
+        }
+        const elLine = lineOfNode(sf, el);
+        if (propName && DYNAMIC_CODE_NAMES.has(propName)) {
+          dynamicCode.push({ line: elLine, detail: `destructuring "${propName}" from globalThis` });
+        } else if (propName === null) {
+          indirectGlobals.push({ line: elLine, detail: 'computed property destructuring from globalThis' });
+        } else if (!GLOBALTHIS_ALLOWED.includes(propName)) {
+          indirectGlobals.push({ line: elLine, detail: `destructuring "${propName}" from globalThis` });
+        }
+      }
+    } else if (pattern.kind === SyntaxKind.ObjectLiteralExpression) {
+      for (const prop of pattern.properties ?? []) {
+        const pLine = lineOfNode(sf, prop);
+        if (prop.kind === SyntaxKind.SpreadAssignment) {
+          indirectGlobals.push({ line: pLine, detail: 'rest destructuring assignment from globalThis' });
+          continue;
+        }
+        let propName = null;
+        if (prop.kind === SyntaxKind.ShorthandPropertyAssignment) propName = prop.name?.text ?? null;
+        else if (prop.kind === SyntaxKind.PropertyAssignment) {
+          if (prop.name?.kind === SyntaxKind.Identifier || prop.name?.kind === SyntaxKind.StringLiteral || prop.name?.kind === SyntaxKind.NumericLiteral) {
+            propName = prop.name.text;
+          } else if (prop.name?.kind === SyntaxKind.ComputedPropertyName) {
+            propName = evalConstString(prop.name.expression);
+          }
+        }
+        if (propName && DYNAMIC_CODE_NAMES.has(propName)) {
+          dynamicCode.push({ line: pLine, detail: `destructuring "${propName}" from globalThis` });
+        } else if (propName === null) {
+          indirectGlobals.push({ line: pLine, detail: 'computed property destructuring from globalThis' });
+        } else if (!GLOBALTHIS_ALLOWED.includes(propName)) {
+          indirectGlobals.push({ line: pLine, detail: `destructuring "${propName}" from globalThis` });
+        }
+      }
+    } else if (line) {
+      indirectGlobals.push({ line, detail: 'destructuring from globalThis' });
+    }
+  }
+
+  function visitBindingPatternExprs(pattern) {
+    if (!pattern) return;
+    if (pattern.kind === SyntaxKind.ObjectBindingPattern || pattern.kind === SyntaxKind.ArrayBindingPattern) {
+      for (const el of pattern.elements ?? []) {
+        if (el.kind !== SyntaxKind.BindingElement) continue;
+        if (el.propertyName?.kind === SyntaxKind.ComputedPropertyName) visitRuntime(el.propertyName.expression);
+        if (el.initializer) visitRuntime(el.initializer);
+        visitBindingPatternExprs(el.name);
+      }
+    }
+  }
+
+  function visitFunctionLike(fnNode, extraName) {
+    const shadowed = new Set();
+    if (extraName) shadowed.add(extraName);
+    for (const p of fnNode.parameters ?? []) collectBindingNames(p.name, shadowed);
+    if (fnNode.body?.kind === SyntaxKind.Block) collectStatementBindings(fnNode.body.statements, shadowed);
+    pushScope(shadowed);
+    for (const p of fnNode.parameters ?? []) {
+      visitBindingPatternExprs(p.name);
+      if (p.initializer) visitRuntime(p.initializer);
+    }
+    if (fnNode.body) {
+      if (fnNode.body.kind === SyntaxKind.Block) {
+        for (const s of fnNode.body.statements ?? []) visitRuntime(s);
+      } else {
+        visitRuntime(fnNode.body);
+      }
+    }
+    popScope();
+  }
+
+  function visitRuntime(node) {
+    if (!node || TYPE_ONLY_KINDS.has(node.kind) || isAmbient(node)) return;
+
+    switch (node.kind) {
+      case SyntaxKind.ImportDeclaration:
+      case SyntaxKind.ExportDeclaration:
+      case SyntaxKind.ImportEqualsDeclaration:
+      case SyntaxKind.BreakStatement:
+      case SyntaxKind.ContinueStatement:
+        return;
+
+      case SyntaxKind.Block: {
+        const shadowed = new Set();
+        collectStatementBindings(node.statements, shadowed);
+        pushScope(shadowed);
+        for (const s of node.statements ?? []) visitRuntime(s);
+        popScope();
+        return;
+      }
+
+      case SyntaxKind.ForStatement: {
+        const shadowed = new Set();
+        if (node.initializer?.kind === SyntaxKind.VariableDeclarationList) {
+          for (const d of node.initializer.declarations ?? []) collectBindingNames(d.name, shadowed);
+        }
+        pushScope(shadowed);
+        if (node.initializer) visitRuntime(node.initializer);
+        if (node.condition) visitRuntime(node.condition);
+        if (node.incrementor) visitRuntime(node.incrementor);
+        if (node.statement) visitRuntime(node.statement);
+        popScope();
+        return;
+      }
+
+      case SyntaxKind.ForInStatement:
+      case SyntaxKind.ForOfStatement: {
+        const shadowed = new Set();
+        if (node.initializer?.kind === SyntaxKind.VariableDeclarationList) {
+          for (const d of node.initializer.declarations ?? []) collectBindingNames(d.name, shadowed);
+        }
+        pushScope(shadowed);
+        if (node.initializer) visitRuntime(node.initializer);
+        if (node.expression) visitRuntime(node.expression);
+        if (node.statement) visitRuntime(node.statement);
+        popScope();
+        return;
+      }
+
+      case SyntaxKind.CatchClause: {
+        const shadowed = new Set();
+        if (node.variableDeclaration) collectBindingNames(node.variableDeclaration.name, shadowed);
+        if (node.block) collectStatementBindings(node.block.statements, shadowed);
+        pushScope(shadowed);
+        if (node.variableDeclaration) visitBindingPatternExprs(node.variableDeclaration.name);
+        for (const s of node.block?.statements ?? []) visitRuntime(s);
+        popScope();
+        return;
+      }
+
+      case SyntaxKind.FunctionDeclaration:
+        if (node.body) visitFunctionLike(node, null);
+        return;
+
+      case SyntaxKind.FunctionExpression:
+        visitFunctionLike(node, node.name?.kind === SyntaxKind.Identifier ? node.name.text : null);
+        return;
+
+      case SyntaxKind.ArrowFunction:
+        visitFunctionLike(node, null);
+        return;
+
+      case SyntaxKind.MethodDeclaration:
+      case SyntaxKind.GetAccessor:
+      case SyntaxKind.SetAccessor:
+      case SyntaxKind.Constructor:
+        if (node.name?.kind === SyntaxKind.ComputedPropertyName) visitRuntime(node.name.expression);
+        if (node.body) visitFunctionLike(node, null);
+        return;
+
+      case SyntaxKind.PropertyDeclaration:
+        if (node.name?.kind === SyntaxKind.ComputedPropertyName) visitRuntime(node.name.expression);
+        if (node.initializer) visitRuntime(node.initializer);
+        return;
+
+      case SyntaxKind.ClassDeclaration:
+      case SyntaxKind.ClassExpression: {
+        const shadowed = new Set();
+        if (node.kind === SyntaxKind.ClassExpression && node.name?.kind === SyntaxKind.Identifier) shadowed.add(node.name.text);
+        pushScope(shadowed);
+        for (const clause of node.heritageClauses ?? []) {
+          if (clause.token === SyntaxKind.ExtendsKeyword) {
+            for (const t of clause.types ?? []) visitRuntime(t.expression);
+          }
+        }
+        for (const m of node.members ?? []) visitRuntime(m);
+        popScope();
+        return;
+      }
+
+      case SyntaxKind.EnumDeclaration:
+        for (const m of node.members ?? []) {
+          if (m.initializer) visitRuntime(m.initializer);
+        }
+        return;
+
+      case SyntaxKind.LabeledStatement:
+        visitRuntime(node.statement);
+        return;
+
+      case SyntaxKind.VariableDeclarationList: {
+        const isConst = Boolean(node.flags & NodeFlags.Const);
+        const frame = currentScope();
+        for (const decl of node.declarations ?? []) {
+          if (decl.name?.kind === SyntaxKind.ObjectBindingPattern && decl.initializer && isGlobalThisRef(decl.initializer)) {
+            checkGlobalThisDestructure(decl.name, lineOfNode(sf, decl));
+          }
+          visitBindingPatternExprs(decl.name);
+          if (decl.initializer) visitRuntime(decl.initializer);
+          if (decl.name?.kind === SyntaxKind.Identifier && decl.initializer) {
+            if (isGlobalThisRef(decl.initializer)) frame.globalThisAliases.add(decl.name.text);
+            if (isRequireRef(decl.initializer)) frame.requireAliases.add(decl.name.text);
+            if (isConst) {
+              const s = evalConstString(decl.initializer);
+              if (s !== null) frame.constStrings.set(decl.name.text, s);
+            }
+          }
+        }
+        return;
+      }
+
+      case SyntaxKind.PropertyAssignment:
+        if (node.name?.kind === SyntaxKind.ComputedPropertyName) visitRuntime(node.name.expression);
+        if (node.initializer) visitRuntime(node.initializer);
+        return;
+
+      case SyntaxKind.ShorthandPropertyAssignment:
+        visitRuntime(node.name);
+        if (node.objectAssignmentInitializer) visitRuntime(node.objectAssignmentInitializer);
+        return;
+
+      case SyntaxKind.ThrowStatement: {
+        hasThrow = true;
+        const expr = unwrapExpr(node.expression);
+        if (expr?.kind === SyntaxKind.NewExpression && expr.expression?.kind === SyntaxKind.Identifier) {
+          const cls = expr.expression.text;
+          if (cls !== 'Error') thrownClasses.push({ cls, line: lineOfNode(sf, node) });
+        }
+        if (node.expression) visitRuntime(node.expression);
+        return;
+      }
+
+      case SyntaxKind.PropertyAccessExpression: {
+        if (portable && isGlobalThisRef(node.expression) && node.name?.text && DYNAMIC_CODE_NAMES.has(node.name.text)) {
+          dynamicCode.push({ line: lineOfNode(sf, node), detail: `globalThis.${node.name.text}` });
+        }
+        visitRuntime(node.expression);
+        return;
+      }
+
+      case SyntaxKind.ElementAccessExpression: {
+        if (portable && isGlobalThisRef(node.expression)) {
+          const key = evalConstString(node.argumentExpression);
+          const line = lineOfNode(sf, node);
+          if (key !== null && DYNAMIC_CODE_NAMES.has(key)) {
+            dynamicCode.push({ line, detail: `globalThis[${JSON.stringify(key)}]` });
+          } else if (key !== null) {
+            indirectGlobals.push({ line, detail: `computed lookup globalThis[${JSON.stringify(key)}]` });
+          } else {
+            indirectGlobals.push({ line, detail: 'computed lookup globalThis[...] with a non-constant key' });
+          }
+        }
+        visitRuntime(node.expression);
+        visitRuntime(node.argumentExpression);
+        return;
+      }
+
+      case SyntaxKind.BinaryExpression: {
+        if (portable && node.operatorToken?.kind === SyntaxKind.EqualsToken && node.left?.kind === SyntaxKind.ObjectLiteralExpression && isGlobalThisRef(node.right)) {
+          checkGlobalThisDestructure(node.left, lineOfNode(sf, node));
+        }
+        visitRuntime(node.left);
+        visitRuntime(node.right);
+        return;
+      }
+
+      case SyntaxKind.CallExpression:
+      case SyntaxKind.NewExpression: {
+        const line = lineOfNode(sf, node);
+        const callee = unwrapExpr(node.expression);
+
+        if (node.kind === SyntaxKind.CallExpression && node.expression?.kind === SyntaxKind.ImportKeyword) {
+          const arg0 = node.arguments?.[0];
+          if (arg0?.kind === SyntaxKind.StringLiteral) {
+            imports.push({ specifier: arg0.text, kind: 'dynamic', typeOnly: false, line: lineOfNode(sf, arg0) });
+          } else {
+            imports.push({ specifier: '', kind: 'dynamic-nonliteral', typeOnly: false, line });
+          }
+        } else if (node.kind === SyntaxKind.CallExpression && isRequireRef(node.expression)) {
+          const arg0 = node.arguments?.[0];
+          if (arg0?.kind === SyntaxKind.StringLiteral) {
+            imports.push({ specifier: arg0.text, kind: 'require', typeOnly: false, line: lineOfNode(sf, arg0) });
+          } else {
+            imports.push({ specifier: '', kind: 'require-nonliteral', typeOnly: false, line });
+          }
+        }
+
+        if (portable) {
+          // Reflect.get / Reflect['get'] / Object.getOwnPropertyDescriptor(s) / entries / values on globalThis
+          if (node.kind === SyntaxKind.CallExpression && (callee?.kind === SyntaxKind.PropertyAccessExpression || callee?.kind === SyntaxKind.ElementAccessExpression)) {
+            const targetObj = unwrapExpr(callee.expression);
+            const meth = callee.kind === SyntaxKind.PropertyAccessExpression ? callee.name?.text : evalConstString(callee.argumentExpression);
+            const args = node.arguments ?? [];
+            if (targetObj?.kind === SyntaxKind.Identifier && targetObj.text === 'Reflect' && !isShadowed('Reflect') && meth && REFLECT_GLOBAL_METHODS.has(meth) && args.length >= 1 && isGlobalThisRef(args[0])) {
+              const key = args.length >= 2 ? evalConstString(args[1]) : null;
+              if (key !== null && DYNAMIC_CODE_NAMES.has(key)) {
+                dynamicCode.push({ line, detail: `Reflect.${meth}(globalThis, ${JSON.stringify(key)})` });
+              } else if (key !== null) {
+                indirectGlobals.push({ line, detail: `Reflect.${meth}(globalThis, ${JSON.stringify(key)})` });
+              } else {
+                indirectGlobals.push({ line, detail: `Reflect.${meth}(globalThis, ...) with a computed key` });
+              }
+            } else if (targetObj?.kind === SyntaxKind.Identifier && targetObj.text === 'Object' && !isShadowed('Object') && meth && args.length >= 1 && isGlobalThisRef(args[0])) {
+              if (OBJECT_KEY_GLOBAL_METHODS.has(meth)) {
+                const key = args.length >= 2 ? evalConstString(args[1]) : null;
+                if (key !== null && DYNAMIC_CODE_NAMES.has(key)) {
+                  dynamicCode.push({ line, detail: `Object.${meth}(globalThis, ${JSON.stringify(key)})` });
+                } else if (key !== null) {
+                  indirectGlobals.push({ line, detail: `Object.${meth}(globalThis, ${JSON.stringify(key)})` });
+                } else {
+                  indirectGlobals.push({ line, detail: `Object.${meth}(globalThis, ...) with a computed key` });
+                }
+              } else if (OBJECT_BULK_GLOBAL_METHODS.has(meth)) {
+                indirectGlobals.push({ line, detail: `Object.${meth}(globalThis)` });
+              }
+            }
+          }
+
+          // .constructor(...) / ['constructor'](...) code-from-string escape
+          if (callee?.kind === SyntaxKind.PropertyAccessExpression && callee.name?.text === 'constructor') {
+            dynamicCode.push({ line, detail: 'calling .constructor(...) dynamically' });
+          } else if (callee?.kind === SyntaxKind.ElementAccessExpression && evalConstString(callee.argumentExpression) === 'constructor') {
+            dynamicCode.push({ line, detail: "calling ['constructor'](...) dynamically" });
+          }
+
+          // setTimeout('code', ...) / setInterval('code', ...)
+          if (node.kind === SyntaxKind.CallExpression && node.arguments?.length >= 1) {
+            let timerName = null;
+            if (callee?.kind === SyntaxKind.Identifier && (callee.text === 'setTimeout' || callee.text === 'setInterval') && !isShadowed(callee.text)) {
+              timerName = callee.text;
+            } else if (callee?.kind === SyntaxKind.PropertyAccessExpression && isGlobalThisRef(callee.expression) && (callee.name?.text === 'setTimeout' || callee.name?.text === 'setInterval')) {
+              timerName = `globalThis.${callee.name.text}`;
+            }
+            if (timerName && evalConstString(node.arguments[0]) !== null) {
+              dynamicCode.push({ line, detail: `${timerName}(...) with a string code argument` });
+            }
+          }
+        }
+
+        if (node.expression) visitRuntime(node.expression);
+        for (const a of node.arguments ?? []) visitRuntime(a);
+        return;
+      }
+
+      case SyntaxKind.Identifier: {
+        if (portable && DYNAMIC_CODE_NAMES.has(node.text) && !isShadowed(node.text)) {
+          dynamicCode.push({ line: lineOfNode(sf, node), detail: `"${node.text}"` });
+        }
+        return;
+      }
+
+      default:
+        node.forEachChild?.(visitRuntime);
+    }
+  }
+
+  const rootShadowed = new Set();
+  collectStatementBindings(sf.statements, rootShadowed);
+  pushScope(rootShadowed);
+  for (const stmt of sf.statements ?? []) visitRuntime(stmt);
+  popScope();
+
+  return { imports, indirectGlobals, dynamicCode, hasThrow, thrownClasses, exportedThrowers };
 }
 
 // ---------------------------------------------------------------------------
@@ -768,7 +1542,11 @@ export async function checkModules({ root, portableModules = PORTABLE_MODULES, g
   const sbom = existsSync(sbomPath) ? readJson(sbomPath) : null;
   const runtimeDeps = rootPkg.dependencies ?? {};
 
+  const portableSet = new Set(portableModules);
   const allCode = [];
+  const allAstEntries = [];
+  const srcByPath = new Map();
+  const lexedByPath = new Map();
   for (const name of moduleNames) {
     const modDir = join(packagesDir, name);
     const walked = walkPackage(modDir);
@@ -787,21 +1565,61 @@ export async function checkModules({ root, portableModules = PORTABLE_MODULES, g
     info[name] = entry;
     for (const file of walked.code) {
       const src = readFileSync(file, 'utf8');
-      const lexed = lex(src);
-      entry.sources.push({ file, src, lexed, imports: extractImports(src, lexed), raw: rawImportScan(src) });
+      srcByPath.set(file, src);
+      const srcEntry = { file, src, lexed: null, imports: [], raw: [], ast: null };
+      entry.sources.push(srcEntry);
       allCode.push(file);
-      if (/\bthrow\b/.test(lexed.masked)) entry.hasThrow = true;
-      if (/\b(?:globalThis\s*\.\s*)?crypto\s*\.\s*(?:subtle|getRandomValues|randomUUID)\b|\bkeygen\s*\(/.test(lexed.masked)) entry.signals.add('WebCrypto');
-      if (/\bindexedDB\b/.test(lexed.masked)) entry.signals.add('IndexedDB');
-      if (/\bnew\s+URL\s*\(/.test(lexed.masked)) entry.signals.add('URL');
-      if (/\bnew\s+Text(?:En|De)coder\b/.test(lexed.masked)) entry.signals.add('TextEncoder');
-      if (/\bDate\s*\.\s*now\s*\(|\bnew\s+Date\s*\(/.test(lexed.masked)) entry.determinism.add('clock');
-      if (/\bgetRandomValues\b|\brandomUUID\b|\brandomSecretKey\b|\brandomPrivateKey\b|\brandomBytes\b|\bkeygen\s*\(/.test(lexed.masked)) entry.determinism.add('random');
+      allAstEntries.push({ file, src, modName: name, srcEntry });
     }
   }
 
-  // --- 1. Imports: esbuild view + text view + raw view, merged -------------------------------
-  const analysis = await analyseWithEsbuild(ROOT, packagesDir, allCode);
+  // Kick off async esbuild graph analysis and parallel banned-global scans immediately so Go workers run
+  // concurrently while JS lexing, raw scan and the TypeScript AST pass execute.
+  const analysisPromise = analyseWithEsbuild(ROOT, packagesDir, allCode);
+  const portableGlobalJobs = [];
+  for (const name of portableModules) {
+    const e = info[name];
+    if (!e) continue;
+    for (const srcEntry of e.sources) {
+      portableGlobalJobs.push({
+        name,
+        file: srcEntry.file,
+        promise: findBannedGlobalsAsync(srcEntry.src, srcEntry.file).then(
+          (hits) => ({ ok: true, hits }),
+          (cause) => ({ ok: false, cause }),
+        ),
+      });
+    }
+  }
+
+  for (const { file, src, modName, srcEntry } of allAstEntries) {
+    const entry = info[modName];
+    const lexed = lex(src);
+    lexedByPath.set(file, lexed);
+    srcEntry.lexed = lexed;
+    srcEntry.imports = extractImports(src, lexed);
+    srcEntry.raw = rawImportScan(src);
+    if (/\b(?:globalThis\s*\.\s*)?crypto\s*\.\s*(?:subtle|getRandomValues|randomUUID)\b|\bkeygen\s*\(/.test(lexed.masked)) entry.signals.add('WebCrypto');
+    if (/\bindexedDB\b/.test(lexed.masked)) entry.signals.add('IndexedDB');
+    if (/\bnew\s+URL\s*\(/.test(lexed.masked)) entry.signals.add('URL');
+    if (/\bnew\s+Text(?:En|De)coder\b/.test(lexed.masked)) entry.signals.add('TextEncoder');
+    if (/\bDate\s*\.\s*now\s*\(|\bnew\s+Date\s*\(/.test(lexed.masked)) entry.determinism.add('clock');
+    if (/\bgetRandomValues\b|\brandomUUID\b|\brandomSecretKey\b|\brandomPrivateKey\b|\brandomBytes\b|\bkeygen\s*\(/.test(lexed.masked)) entry.determinism.add('random');
+  }
+
+  const astFiles = parseAstBatch(allAstEntries);
+  for (const { file, modName, srcEntry } of allAstEntries) {
+    const sf = astFiles.get(file);
+    if (sf) {
+      srcEntry.ast = analyzeSourceFileAst(sf, { portable: portableSet.has(modName) });
+      if (srcEntry.ast.hasThrow) info[modName].hasThrow = true;
+    } else if (/\bthrow\b/.test(srcEntry.lexed.masked)) {
+      info[modName].hasThrow = true;
+    }
+  }
+
+  // --- 1. Imports: esbuild view + TS AST view + text view + raw view, merged -----------------
+  const analysis = await analysisPromise;
   for (const p of analysis.problems) {
     err('ANALYSIS_ERROR', '', p.file, p.line, `esbuild could not analyse the packages: ${p.text}`, 'Fix the syntax or resolution error; the import graph cannot be trusted until esbuild can parse every file.');
   }
@@ -810,7 +1628,7 @@ export async function checkModules({ root, portableModules = PORTABLE_MODULES, g
 
   for (const name of moduleNames) {
     const entry = info[name];
-    for (const { file, src, imports, raw } of entry.sources) {
+    for (const { file, src, imports, raw, ast } of entry.sources) {
       const fileRel = rel(file);
       const sites = new Map(); // specifier -> {typeOnly, line}
       const addSite = (spec, line, typeOnly) => {
@@ -822,13 +1640,17 @@ export async function checkModules({ root, portableModules = PORTABLE_MODULES, g
         }
       };
       const dynamicLines = new Set();
+      const requireSpecs = new Set();
       for (const imp of imports) {
         if (imp.kind === 'dynamic-nonliteral' || imp.kind === 'require-nonliteral') {
           dynamicLines.add(imp.line);
           err('DYNAMIC_IMPORT', name, file, imp.line, `${imp.kind === 'require-nonliteral' ? 'require()' : 'import()'} with a non-literal argument (variable, concatenation or template literal) cannot be analysed.`, 'Use a string-literal specifier; runtime-built specifiers can reach any file and are not allowed in packages.');
           continue;
         }
-        if (imp.kind === 'require') err('REQUIRE_CALL', name, file, imp.line, `CommonJS require("${imp.specifier}") in an ES-module package.`, 'Use a static ES import; packages must load in browsers without a bundler shim.');
+        if (imp.kind === 'require') {
+          requireSpecs.add(imp.specifier);
+          err('REQUIRE_CALL', name, file, imp.line, `CommonJS require("${imp.specifier}") in an ES-module package.`, 'Use a static ES import; packages must load in browsers without a bundler shim.');
+        }
         addSite(imp.specifier, imp.line, imp.typeOnly);
       }
       const lineOfSpec = (spec) => {
@@ -839,22 +1661,44 @@ export async function checkModules({ root, portableModules = PORTABLE_MODULES, g
       for (const mi of metaImports) {
         if (mi.spec.includes('*')) {
           const globLine = lineOfSpec(mi.spec.split('*')[0]);
-          if (!dynamicLines.has(globLine)) err('DYNAMIC_IMPORT', name, file, globLine, `esbuild expands "${mi.spec}" as a glob: an import() specifier is built at runtime.`, 'Use a string-literal specifier.');
+          if (!dynamicLines.has(globLine)) {
+            dynamicLines.add(globLine);
+            err('DYNAMIC_IMPORT', name, file, globLine, `esbuild expands "${mi.spec}" as a glob: an import() specifier is built at runtime.`, 'Use a string-literal specifier.');
+          }
           continue;
         }
         if (mi.kind === 'require-call' || mi.kind === 'require-resolve') {
-          if (![...imports].some((i) => i.kind === 'require' && i.specifier === mi.spec)) err('REQUIRE_CALL', name, file, lineOfSpec(mi.spec), `CommonJS require("${mi.spec}") in an ES-module package.`, 'Use a static ES import.');
+          if (!requireSpecs.has(mi.spec)) {
+            requireSpecs.add(mi.spec);
+            err('REQUIRE_CALL', name, file, lineOfSpec(mi.spec), `CommonJS require("${mi.spec}") in an ES-module package.`, 'Use a static ES import.');
+          }
         }
         if (!sites.has(mi.spec)) {
           err('IMPORT_HIDDEN', name, file, lineOfSpec(mi.spec), `esbuild sees an import of "${mi.spec}" (${KIND_FROM_META[mi.kind] ?? mi.kind}) that the text lexer missed; the file contains syntax that confuses the lexer, or the import is deliberately concealed.`, 'Rewrite the surrounding code so the import is plain (the boundary rules below were still applied to it).');
           addSite(mi.spec, lineOfSpec(mi.spec), false);
         }
       }
+      // TS AST literal/static/type-only imports: catches lexer-evaded type-only imports (`import type`, `import('...').T`)
+      // and indirect/aliased literal `require(...)` that esbuild does not see.
+      const astImports = ast?.imports ?? [];
+      for (const ai of astImports) {
+        if (ai.kind === 'dynamic-nonliteral' || ai.kind === 'require-nonliteral') continue;
+        if (ai.kind === 'require' && !requireSpecs.has(ai.specifier)) {
+          requireSpecs.add(ai.specifier);
+          err('REQUIRE_CALL', name, file, ai.line, `CommonJS require("${ai.specifier}") in an ES-module package (detected by TypeScript AST).`, 'Use a static ES import; packages must load in browsers without a bundler shim.');
+        }
+        if (!sites.has(ai.specifier)) {
+          err('IMPORT_HIDDEN', name, file, ai.line, `TypeScript AST sees an import of "${ai.specifier}" (${ai.kind}) that the text lexer missed; the file contains syntax that confuses the lexer, or the import is concealed.`, 'Rewrite the surrounding code so the import is plain (the boundary rules below were still applied to it).');
+          addSite(ai.specifier, ai.line, ai.typeOnly);
+        }
+      }
       // Raw view: anything import-shaped that neither of the other views accounts for.
       const metaSpecs = new Set(metaImports.map((m) => m.spec));
+      const suspectNonLiteralLines = new Set();
       for (const r of raw) {
         if (r.kind === 'nonliteral') {
           if (!imports.some((i) => (i.kind === 'dynamic-nonliteral' || i.kind === 'require-nonliteral') && i.line === r.line)) {
+            suspectNonLiteralLines.add(r.line);
             err('IMPORT_SUSPECT', name, file, r.line, 'Text contains import( or require( with a non-literal argument that the lexer did not classify (it may sit in a comment or string, or the lexer was evaded).', 'Use a string-literal specifier, or reword the comment/string.');
           }
           continue;
@@ -869,6 +1713,18 @@ export async function checkModules({ root, portableModules = PORTABLE_MODULES, g
         if (relevant) {
           err('IMPORT_SUSPECT', name, file, r.line, `Text contains an import-shaped reference to "${spec}" that neither esbuild nor the lexer treats as code (comment, string, or lexer evasion).`, 'Remove or reword it; boundary-relevant specifiers must not appear in import-like text unless they are real, checked imports.');
         }
+      }
+      // TS AST non-literal dynamic import() / indirect require(): catches forms neither lexer nor raw scan saw
+      // (comment-separated `import/*c*/(expr)`, `require?.(expr)`, `(0, require)(expr)`, aliased `const r = require; r(expr)`).
+      for (const ai of astImports) {
+        if (ai.kind !== 'dynamic-nonliteral' && ai.kind !== 'require-nonliteral') continue;
+        if (dynamicLines.has(ai.line)) continue;
+        if (suspectNonLiteralLines.has(ai.line)) {
+          err('IMPORT_HIDDEN', name, file, ai.line, `TypeScript AST confirms a non-literal ${ai.kind === 'require-nonliteral' ? 'require()' : 'import()'} call that the text lexer missed.`, 'Use a static string-literal ES import and simplify surrounding syntax.');
+          continue;
+        }
+        dynamicLines.add(ai.line);
+        err('DYNAMIC_IMPORT', name, file, ai.line, `${ai.kind === 'require-nonliteral' ? 'require()' : 'import()'} with a non-literal or indirect expression cannot be analysed (detected by TypeScript AST).`, 'Use a string-literal static ES import; runtime-built specifiers can reach any file and are not allowed in packages.');
       }
 
       for (const [spec, site] of sites) {
@@ -960,36 +1816,53 @@ export async function checkModules({ root, portableModules = PORTABLE_MODULES, g
     err('CYCLE', first, site?.file ?? '', site?.line ?? 0, `Package dependency cycle: ${cyc.join(' -> ')}.`, 'Break the cycle: move the shared types/functions into a lower-level package (e.g. registry/core) or invert the dependency by passing the needed value as a parameter.');
   }
 
-  // --- 3. Banned globals in portable modules (parsed program, not text) ----------------------
+  // --- 3. Banned globals, indirect globals & dynamic code in portable modules (esbuild + TS AST) ---
   const exemptUsed = new Set();
+  const globalResults = await Promise.all(portableGlobalJobs.map((j) => j.promise));
+  for (let idx = 0; idx < portableGlobalJobs.length; idx++) {
+    const { name, file } = portableGlobalJobs[idx];
+    const res = globalResults[idx];
+    if (!res.ok) {
+      err('ANALYSIS_ERROR', name, file, 0, `Could not parse the file to check for banned globals: ${String(res.cause.message).split('\n')[0]}`, 'Fix the syntax error.');
+      continue;
+    }
+    const reported = new Set();
+    for (const { name: g, line } of res.hits) {
+      const key = `${g}:${line}`;
+      if (reported.has(key)) continue;
+      reported.add(key);
+      const fileRel = rel(file);
+      if (g === 'globalThis') {
+        if (Object.prototype.hasOwnProperty.call(globalThisExempt, fileRel)) {
+          exemptUsed.add(fileRel);
+          continue;
+        }
+        err('DOM_GLOBAL', name, file, line, `Portable module "${name}" uses bare globalThis (only globalThis.${GLOBALTHIS_ALLOWED.join(' / globalThis.')} are allowed); it can reach window, document and every other host global.`, `Use globalThis.crypto directly, or accept the capability as a parameter (dependency injection).`);
+      } else if (NODE_GLOBALS.includes(g)) {
+        err('NODE_GLOBAL', name, file, line, `Portable module "${name}" references Node global "${g}".`, 'Use Web-standard APIs so the module runs in browsers and workers.');
+      } else {
+        err('DOM_GLOBAL', name, file, line, `Portable module "${name}" references browser global "${g}".`, `Keep "${name}" free of DOM/browser APIs: accept the capability as a parameter (dependency injection) or move the code into ui/apps.`);
+      }
+    }
+  }
   for (const name of portableModules) {
     const e = info[name];
     if (!e) continue;
-    for (const { file, src } of e.sources) {
-      let hits;
-      try {
-        hits = findBannedGlobals(src, file);
-      } catch (cause) {
-        err('ANALYSIS_ERROR', name, file, 0, `Could not parse the file to check for banned globals: ${String(cause.message).split('\n')[0]}`, 'Fix the syntax error.');
-        continue;
+    for (const { file, ast } of e.sources) {
+      if (!ast) continue;
+      const seenIndirect = new Set();
+      for (const hit of ast.indirectGlobals) {
+        const key = `${hit.line}:${hit.detail}`;
+        if (seenIndirect.has(key)) continue;
+        seenIndirect.add(key);
+        err('INDIRECT_GLOBAL', name, file, hit.line, `Portable module "${name}" performs indirect global access (${hit.detail}).`, `Remove computed/reflective lookups on globalThis; use globalThis.${GLOBALTHIS_ALLOWED.join(' / globalThis.')} directly or inject the capability as a parameter.`);
       }
-      const reported = new Set();
-      for (const { name: g, line } of hits) {
-        const key = `${g}:${line}`;
-        if (reported.has(key)) continue;
-        reported.add(key);
-        const fileRel = rel(file);
-        if (g === 'globalThis') {
-          if (Object.prototype.hasOwnProperty.call(globalThisExempt, fileRel)) {
-            exemptUsed.add(fileRel);
-            continue;
-          }
-          err('DOM_GLOBAL', name, file, line, `Portable module "${name}" uses bare globalThis (only globalThis.${GLOBALTHIS_ALLOWED.join(' / globalThis.')} are allowed); it can reach window, document and every other host global.`, `Use globalThis.crypto directly, or accept the capability as a parameter (dependency injection).`);
-        } else if (NODE_GLOBALS.includes(g)) {
-          err('NODE_GLOBAL', name, file, line, `Portable module "${name}" references Node global "${g}".`, 'Use Web-standard APIs so the module runs in browsers and workers.');
-        } else {
-          err('DOM_GLOBAL', name, file, line, `Portable module "${name}" references browser global "${g}".`, `Keep "${name}" free of DOM/browser APIs: accept the capability as a parameter (dependency injection) or move the code into ui/apps.`);
-        }
+      const seenDyn = new Set();
+      for (const hit of ast.dynamicCode) {
+        const key = `${hit.line}:${hit.detail}`;
+        if (seenDyn.has(key)) continue;
+        seenDyn.add(key);
+        err('DYNAMIC_CODE', name, file, hit.line, `Portable module "${name}" uses dynamic code evaluation (${hit.detail}).`, 'Remove eval / Function / dynamic constructor calls / string timers; portable modules must stay statically analysable and CSP-safe.');
       }
     }
   }
@@ -1178,7 +2051,8 @@ export async function checkModules({ root, portableModules = PORTABLE_MODULES, g
 
     // exports documented vs actual: values from esbuild (parsed) cross-checked against the text lexer; types from the lexer
     if (exportsList && typeExportsList && isStr(man.entry) && existsSync(join(e.dir, man.entry))) {
-      const lexed = extractExports(join(e.dir, man.entry));
+      const cachedRead = (p) => (srcByPath.has(p) ? srcByPath.get(p) : existsSync(p) && statSync(p).isFile() ? readFileSync(p, 'utf8') : null);
+      const lexed = extractExports(join(e.dir, man.entry), { read: cachedRead, lexedCache: lexedByPath });
       const metaExports = analysis.ok ? analysis.exports.get(`packages/${name}/${man.entry}`) : undefined;
       const actualValues = new Set(lexed.values);
       if (metaExports) {
@@ -1261,11 +2135,11 @@ export async function checkModules({ root, portableModules = PORTABLE_MODULES, g
 }
 
 /**
- * Script-assisted check of MODULE.json "errors" against the code (heuristic, warning only):
- *   - every `throw new X(...)` class name must appear in some errors[] entry;
- *   - every exported function that contains a direct `throw` must be named in some errors[] entry.
- * Function bodies are cut at the next line that starts with `}` in column 0 (the repository is prettier-formatted).
- * It cannot see throws in callees, so a clean result is not a proof of completeness.
+ * AST-backed check of MODULE.json "errors" against the code (warning only):
+ *   - every `throw new X(...)` class name (other than plain `Error`) must appear in some errors[] entry;
+ *   - every exported function (declaration, arrow/function expression, or `export { fn }`) whose AST body contains a
+ *     direct `throw` statement must be named in some errors[] entry.
+ * Still cannot see throws inside callees, so a clean result is not a proof of completeness.
  */
 function errorGaps(modInfo, errorList, exportedValues, rel) {
   const text = errorList.join('\n');
@@ -1273,13 +2147,25 @@ function errorGaps(modInfo, errorList, exportedValues, rel) {
   const seenClass = new Set();
   const functions = [];
   const exported = new Set(exportedValues);
-  for (const { file, lexed } of modInfo.sources) {
+  for (const { file, lexed, ast } of modInfo.sources) {
+    if (ast) {
+      for (const { cls, line } of ast.thrownClasses) {
+        if (cls === 'Error' || seenClass.has(cls)) continue;
+        seenClass.add(cls);
+        if (!new RegExp(`\\b${cls}\\b`).test(text)) classes.push({ cls, file: rel(file), line });
+      }
+      for (const fname of ast.exportedThrowers) {
+        if (!exported.has(fname)) continue;
+        if (!new RegExp(`\\b${fname}\\b`).test(text)) functions.push(fname);
+      }
+      continue;
+    }
     const masked = lexed.masked;
     const classRe = /\bthrow\s+new\s+([A-Za-z_$][\w$]*)/g;
     let m;
     while ((m = classRe.exec(masked)) !== null) {
       const cls = m[1];
-      if (cls === 'Error' || seenClass.has(cls)) continue; // plain Error is covered by ERRORS_UNDOCUMENTED (a throwing module must document something)
+      if (cls === 'Error' || seenClass.has(cls)) continue;
       seenClass.add(cls);
       if (!new RegExp(`\\b${cls}\\b`).test(text)) classes.push({ cls, file: rel(file), line: lineAt(masked, m.index) });
     }
@@ -1349,25 +2235,29 @@ async function main(argv) {
   const rootIdx = args.indexOf('--root');
   const root = rootIdx >= 0 ? resolve(args[rootIdx + 1]) : resolve(fileURLToPath(new URL('..', import.meta.url)));
   const t0 = performance.now();
-  const res = await checkModules({ root });
-  if (args.includes('--mermaid')) {
-    console.log(renderMermaid(res.graph));
+  try {
+    const res = await checkModules({ root });
+    if (args.includes('--mermaid')) {
+      console.log(renderMermaid(res.graph));
+      return 0;
+    }
+    if (args.includes('--json')) {
+      console.log(JSON.stringify({ errors: res.errors, warnings: res.warnings, graph: res.graph }, null, 2));
+      return res.errors.length ? 1 : 0;
+    }
+    for (const w of res.warnings) printFinding('WARN:', w);
+    if (res.errors.length) {
+      for (const e of res.errors) printFinding('FAIL:', e);
+      console.error(`\n[check-modules] FAILED: ${res.errors.length} error(s), ${res.warnings.length} warning(s) across ${res.stats.modules} modules.`);
+      return 1;
+    }
+    const edges = Object.values(res.graph.modules).reduce((a, m) => a + m.dependsOn.length, 0);
+    const ms = Math.round(performance.now() - t0);
+    console.log(`PASS: Module boundaries — ${res.stats.modules} modules / ${res.stats.files} files, ${edges} internal edges acyclic, no apps/node imports (esbuild + TS AST + lexer + raw scan agree), ${PORTABLE_MODULES.length} portable modules free of DOM/Node/indirect globals & dynamic code, MODULE.json manifests exact, licences verified (${ms} ms, ${res.warnings.length} warning(s))`);
     return 0;
+  } finally {
+    closeAstService();
   }
-  if (args.includes('--json')) {
-    console.log(JSON.stringify({ errors: res.errors, warnings: res.warnings, graph: res.graph }, null, 2));
-    return res.errors.length ? 1 : 0;
-  }
-  for (const w of res.warnings) printFinding('WARN:', w);
-  if (res.errors.length) {
-    for (const e of res.errors) printFinding('FAIL:', e);
-    console.error(`\n[check-modules] FAILED: ${res.errors.length} error(s), ${res.warnings.length} warning(s) across ${res.stats.modules} modules.`);
-    return 1;
-  }
-  const edges = Object.values(res.graph.modules).reduce((a, m) => a + m.dependsOn.length, 0);
-  const ms = Math.round(performance.now() - t0);
-  console.log(`PASS: Module boundaries — ${res.stats.modules} modules / ${res.stats.files} files, ${edges} internal edges acyclic, no apps/node imports (esbuild + lexer + raw scan agree), ${PORTABLE_MODULES.length} portable modules free of DOM/Node globals, MODULE.json manifests exact, licences verified (${ms} ms, ${res.warnings.length} warning(s))`);
-  return 0;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
