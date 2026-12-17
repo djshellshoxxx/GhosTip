@@ -131,7 +131,8 @@
           </div>
 
           <label for="studio-name">Creator Display Name</label>
-          <input id="studio-name" maxlength="80" value="Independent Creator">
+          <input id="studio-name" maxlength="80" value="Independent Creator" aria-describedby="studio-name-feedback">
+          <div id="studio-name-feedback" data-status class="muted small-text"></div>
 
           <details class="disclosure" id="studio-options">
             <summary>Customize the widget <span class="hint">(optional)</span></summary>
@@ -149,7 +150,8 @@
               </div>
 
               <label for="studio-bio">Short Description (optional)</label>
-              <textarea id="studio-bio" rows="2" maxlength="280">Building open-source, privacy-respecting technology.</textarea>
+              <textarea id="studio-bio" rows="2" maxlength="280" aria-describedby="studio-bio-feedback">Building open-source, privacy-respecting technology.</textarea>
+              <div id="studio-bio-feedback" data-status class="muted small-text"></div>
 
               <label for="studio-presets">Suggested Preset Amounts (optional)</label>
               <input id="studio-presets" autocomplete="off" maxlength="80" placeholder="e.g. 0.005, 0.01, 0.05" aria-describedby="studio-presets-help studio-presets-feedback">
@@ -362,6 +364,7 @@
             <button id="fill-sample-evidence-btn" class="button small" type="button">Load Deterministic Testnet Sample</button>
           </div>
           <p id="evidence-status" data-status class="muted small-text"></p>
+          <pre id="evidence-output" class="mono-box small-text scroll-out hidden" tabindex="0" role="group" aria-label="Evidence verification detail"></pre>
 
           <div class="separator"></div>
           <h4>Owner Maintainer Config Validator (0.0055 Policy)</h4>
@@ -408,7 +411,7 @@
           <h4>AES-256-GCM Encrypted Local Vault &amp; Backup</h4>
           <div id="vault-env-note" class="notice small-text hidden"></div>
           <label for="vault-passphrase">Vault Passphrase (min 8 chars, PBKDF2-SHA256 600k iterations)</label>
-          <input id="vault-passphrase" type="password" autocomplete="new-password" placeholder="Enter strong passphrase for local vault">
+          <input id="vault-passphrase" type="password" autocomplete="off" placeholder="Enter strong passphrase for local vault">
           <div class="row mt-8">
             <button id="save-idb-vault-btn" class="button small primary" type="button">Save to Encrypted Browser Vault</button>
             <button id="load-idb-vault-btn" class="button small" type="button">Unlock Browser Vault</button>

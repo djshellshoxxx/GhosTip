@@ -15,7 +15,8 @@
     "exportReceiptsCsv",
     "exportTaxLedgerCsv",
     "summarizeAccounting",
-    "t"
+    "t",
+    "validateVaultPayload"
   ],
   "typeExports": [
     "CoinAccountingSummary",
@@ -24,6 +25,8 @@
     "Locale",
     "ReceiptRecord",
     "ThemeSpec",
+    "ValidatedVaultPayload",
+    "VaultProfileTarget",
     "VaultRecordEnvelope",
     "VaultStorageAdapter"
   ],
@@ -42,7 +45,8 @@
   "errors": [
     "encryptDashboardState/decryptDashboardState throw for passphrases shorter than 8 characters, unsupported backup format or KDF, out-of-bounds KDF iterations and malformed salt/IV/ciphertext.",
     "EncryptedLocalVault throws VaultConflictError on compare-and-swap conflicts and rejects corrupt record envelopes.",
-    "createIndexedDbVaultStorage rejects when IndexedDB is unavailable or fails."
+    "createIndexedDbVaultStorage rejects when IndexedDB is unavailable or fails.",
+    "validateVaultPayload throws for non-object roots, custom prototypes, unsupported vault schemas, excessive nesting depth and prototype-pollution keys."
   ],
   "runtimeRequirements": [
     "ECMAScript 2022 runtime (native BigInt, Uint8Array)",
