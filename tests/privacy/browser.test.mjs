@@ -476,6 +476,67 @@ describe('browser privacy (Chromium, loopback only)', { skip: skipReason }, () =
     assert.match(msg, /ready|selected|copy/i);
   });
 
+  test('W2-6: ownOriginBase defaults #studio-origin to served origin + path (never hardcoded GitHub Pages) across loopback, subpath, .b32.i2p, and insecure plain-http', async () => {
+    const cases = [
+      {
+        url: `http://127.0.0.1:${port}/index.html`,
+        expected: `http://127.0.0.1:${port}`,
+        noteHidden: true,
+        checkGeneratedEmbed: true,
+      },
+      {
+        url: `http://127.0.0.1:${port}/GhosTip/index.html`,
+        expected: `http://127.0.0.1:${port}/GhosTip`,
+        noteHidden: true,
+        checkGeneratedEmbed: false,
+      },
+      {
+        url: `http://${B32_I2P}:${port}/GhosTip/index.html`,
+        expected: `http://${B32_I2P}:${port}/GhosTip`,
+        noteHidden: true,
+        checkGeneratedEmbed: true,
+      },
+      {
+        url: `http://insecure.test:${port}/index.html`,
+        expected: '.',
+        noteHidden: false,
+        checkGeneratedEmbed: false,
+      },
+    ];
+
+    for (const c of cases) {
+      const { context, page, external, pageErrors } = await newPage({}, { hooks: false });
+      await page.goto(c.url);
+      const val = await page.inputValue('#studio-origin');
+      assert.equal(val, c.expected, `${c.url}: #studio-origin default mismatch`);
+      assert.ok(!val.includes('djshellshoxxx.github.io'), `${c.url}: must never default to hardcoded GitHub Pages`);
+      const noteHidden = await page.evaluate(() => document.querySelector('#studio-origin-note').classList.contains('hidden'));
+      assert.equal(noteHidden, c.noteHidden, `${c.url}: #studio-origin-note hidden state`);
+      if (!c.noteHidden) {
+        const noteText = await page.textContent('#studio-origin-note');
+        assert.match(noteText, /relative link/i);
+      }
+      if (c.checkGeneratedEmbed) {
+        await page.selectOption('#studio-asset', 'BTC');
+        await page.fill('#studio-address', BTC_ADDR);
+        await page.fill('#studio-name', 'Alice Dev');
+        await page.click('#generate-widget-btn');
+        await page.waitForFunction(() => document.querySelector('#embed-code-output').value.length > 40);
+        await page.click('[data-embed-tab="iframeWidget"]');
+        const iframeSnippet = await page.inputValue('#embed-code-output');
+        assert.ok(iframeSnippet.includes(`${c.expected}/widget.html#profile=`), `${c.url}: iframe must use own origin ${c.expected}`);
+        assert.ok(!iframeSnippet.includes('djshellshoxxx.github.io'), `${c.url}: iframe leaked GitHub Pages origin`);
+        await page.click('[data-embed-tab="markdownReadme"]');
+        const mdSnippet = await page.inputValue('#embed-code-output');
+        assert.ok(mdSnippet.includes(`${c.expected}/#asset=BTC`), `${c.url}: Markdown link must use own origin ${c.expected}`);
+        assert.ok(!mdSnippet.includes('djshellshoxxx.github.io'), `${c.url}: Markdown leaked GitHub Pages origin`);
+      }
+      assert.deepEqual(external, [], c.url);
+      assert.deepEqual(pageErrors, [], c.url);
+      await context.close();
+    }
+  });
+
   // Trusted Types (CSP3 require-trusted-types-for) is honoured from <meta> in Chromium (measured). apps/web now creates the
   // `ghostip-svg` policy for the DOMParser QR sink, so the Studio stays functional with enforcement injected. This test is a
   // regression guard only: the directive is NOT shipped in the page heads because Firefox / WebKit enforcement could not be
