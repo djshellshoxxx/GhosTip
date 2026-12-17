@@ -314,7 +314,7 @@ test('W5 SIG: credentials - cross-tier/field tamper, wrong issuer, expiry, and r
   assert.equal(verifySupporterCredential(cred, kp.publicKeyHex, [revByOther], now).valid, true, 'foreign-issuer revocations must be ignored');
   const rev = createRevocationEntry(cred.credentialId, 'chargeback', kp.privateKeyHex);
   assert.equal(verifySupporterCredential(cred, kp.publicKeyHex, [rev], now).valid, false);
-  const forgedRev = { ...rev, signatureHex: rev.signatureHex.replace(/^../, '00') };
+  const forgedRev = { ...rev, signatureHex: rev.signatureHex.replace(/^../, (b) => (b === '00' ? 'ff' : '00')) };
   assert.equal(verifySupporterCredential(cred, kp.publicKeyHex, [forgedRev], now).valid, true, 'forged revocation must not revoke (nor throw)');
 });
 
