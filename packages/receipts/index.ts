@@ -76,6 +76,7 @@ export interface EncryptedReceiptBundle {
   saltB64: string;
   ivB64: string;
   ciphertextB64: string;
+  aadBound?: true;
 }
 
 function isPlausibleTxHash(family: string, txHash: string): boolean {
@@ -427,23 +428,48 @@ const KDF_ITERATIONS = 600_000;
 const MIN_KDF_ITERATIONS = 100_000;
 const MAX_KDF_ITERATIONS = 2_000_000;
 
+function buildReceiptBundleAad(fields: {
+  schema: string;
+  cipher: string;
+  kdf: string;
+  iterations: number;
+  saltB64: string;
+  ivB64: string;
+}): Uint8Array {
+  return new TextEncoder().encode(
+    JSON.stringify([
+      'ghostip.receipts-aad.v1',
+      fields.schema,
+      fields.cipher,
+      fields.kdf,
+      String(fields.iterations),
+      fields.saltB64,
+      fields.ivB64,
+    ])
+  );
+}
+
 async function deriveAesKey(passphrase: string, salt: Uint8Array, iterations: number): Promise<CryptoKey> {
   const subtle = requireSubtleCrypto();
-  const enc = new TextEncoder();
-  const baseKey = await subtle.importKey(
-    'raw',
-    enc.encode(passphrase),
-    'PBKDF2',
-    false,
-    ['deriveKey']
-  );
-  return subtle.deriveKey(
-    { name: 'PBKDF2', salt: salt as BufferSource, iterations, hash: 'SHA-256' },
-    baseKey,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt', 'decrypt']
-  );
+  const passBytes = new TextEncoder().encode(passphrase);
+  try {
+    const baseKey = await subtle.importKey(
+      'raw',
+      passBytes as BufferSource,
+      'PBKDF2',
+      false,
+      ['deriveKey']
+    );
+    return await subtle.deriveKey(
+      { name: 'PBKDF2', salt: salt as BufferSource, iterations, hash: 'SHA-256' },
+      baseKey,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    );
+  } finally {
+    passBytes.fill(0);
+  }
 }
 
 export async function encryptReceiptBundle(
@@ -458,20 +484,39 @@ export async function encryptReceiptBundle(
   const iv = new Uint8Array(12);
   globalThis.crypto.getRandomValues(salt);
   globalThis.crypto.getRandomValues(iv);
+  const saltB64 = bytesToBase64(salt);
+  const ivB64 = bytesToBase64(iv);
 
   const key = await deriveAesKey(passphrase, salt, KDF_ITERATIONS);
-  const plaintext = new TextEncoder().encode(JSON.stringify(receipts));
-  const ct = await subtle.encrypt({ name: 'AES-GCM', iv }, key, plaintext);
-
-  return {
+  const aad = buildReceiptBundleAad({
     schema: 'ghostip.encrypted-receipts.v1',
     cipher: 'AES-256-GCM',
     kdf: 'PBKDF2-SHA256',
     iterations: KDF_ITERATIONS,
-    saltB64: bytesToBase64(salt),
-    ivB64: bytesToBase64(iv),
-    ciphertextB64: bytesToBase64(new Uint8Array(ct)),
-  };
+    saltB64,
+    ivB64,
+  });
+  const plaintext = new TextEncoder().encode(JSON.stringify(receipts));
+  try {
+    const ct = await subtle.encrypt(
+      { name: 'AES-GCM', iv, additionalData: aad as BufferSource },
+      key,
+      plaintext as BufferSource
+    );
+
+    return {
+      schema: 'ghostip.encrypted-receipts.v1',
+      cipher: 'AES-256-GCM',
+      kdf: 'PBKDF2-SHA256',
+      iterations: KDF_ITERATIONS,
+      saltB64,
+      ivB64,
+      ciphertextB64: bytesToBase64(new Uint8Array(ct)),
+      aadBound: true,
+    };
+  } finally {
+    plaintext.fill(0);
+  }
 }
 
 export async function decryptReceiptBundle(
@@ -484,6 +529,9 @@ export async function decryptReceiptBundle(
   if (bundle.kdf !== 'PBKDF2-SHA256') {
     throw new Error('Unsupported KDF in encrypted receipt bundle.');
   }
+  if (bundle.aadBound !== undefined && bundle.aadBound !== true) {
+    throw new Error('Invalid AAD binding marker in encrypted receipt bundle.');
+  }
   if (!Number.isInteger(bundle.iterations) || bundle.iterations < MIN_KDF_ITERATIONS || bundle.iterations > MAX_KDF_ITERATIONS) {
     throw new Error('Refusing weak or excessive KDF iteration count in encrypted receipt bundle.');
   }
@@ -495,14 +543,24 @@ export async function decryptReceiptBundle(
   }
   const subtle = requireSubtleCrypto();
   const key = await deriveAesKey(passphrase, salt, bundle.iterations);
-  const pt = await subtle.decrypt(
-    { name: 'AES-GCM', iv: iv as BufferSource },
-    key,
-    ciphertext as BufferSource
-  );
-  const parsed = JSON.parse(new TextDecoder().decode(pt), (k, v) =>
-    k === '__proto__' || k === 'constructor' || k === 'prototype' ? undefined : v
-  );
+  const params: AesGcmParams =
+    bundle.aadBound === true
+      ? {
+          name: 'AES-GCM',
+          iv: iv as BufferSource,
+          additionalData: buildReceiptBundleAad(bundle) as BufferSource,
+        }
+      : { name: 'AES-GCM', iv: iv as BufferSource };
+  const pt = await subtle.decrypt(params, key, ciphertext as BufferSource);
+  const ptBytes = new Uint8Array(pt);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(new TextDecoder().decode(ptBytes), (k, v) =>
+      k === '__proto__' || k === 'constructor' || k === 'prototype' ? undefined : v
+    );
+  } finally {
+    ptBytes.fill(0);
+  }
   if (
     !Array.isArray(parsed) ||
     !parsed.every((r) => r && typeof r === 'object' && r.schema === 'ghostip.receipt.v1' && typeof r.txHash === 'string' && typeof r.intentId === 'string')

@@ -8,6 +8,7 @@
     "createMembershipTier",
     "createObsAlertPayload",
     "createRevocationEntry",
+    "ctEqualBytes",
     "decryptBySupporter",
     "decryptDigitalDownload",
     "encryptDigitalDownload",
