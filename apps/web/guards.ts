@@ -2,7 +2,10 @@
  * Small, DOM-free guards shared by the studio, checkout and widget. Kept in their own module so they can be
  * unit-tested in Node (tests/ui/round3-guards.test.mjs) and so the browser code has one place for each rule.
  */
-import { URI_TEXT_FORBIDDEN } from '../../packages/registry/index.ts';
+import { cleanDisplayText } from '../../packages/profile/index.ts';
+
+// ONE display-text policy (packages/profile/display-text.ts) shared by profiles, embeds and the web app.
+export { cleanDisplayText };
 
 // ---------------------------------------------------------------------------------------------
 // SVG gate (Trusted Types policy and mountSafeSvg)
@@ -49,24 +52,6 @@ export function assertSafeSvgMarkup(markup: string): void {
   if (outside.includes('<')) throw new TypeError('Refused SVG with comments, CDATA or malformed tags.');
 }
 
-// ---------------------------------------------------------------------------------------------
-// Display text (names, bios) that arrives from links, imported files and profiles
-// ---------------------------------------------------------------------------------------------
-
-const FORBIDDEN_GLOBAL = new RegExp(URI_TEXT_FORBIDDEN.source, 'g');
-
-/**
- * Text that came from outside (a link, an imported profile) and is about to be shown or placed in a form field. Line breaks
- * become spaces; BiDi overrides and isolates, zero-width and control characters are removed, so a name can never reorder the
- * text around it or fake a "TESTNET" label. Persian ZWNJ and emoji ZWJ sequences are kept. Cut on a code point boundary.
- */
-export function cleanDisplayText(value: unknown, maxCodePoints: number): string {
-  const raw = typeof value === 'string' ? value : value === undefined || value === null ? '' : String(value);
-  const bounded = raw.slice(0, maxCodePoints * 8 + 64);
-  const spaced = bounded.replace(/[\t\n\r\u000b\u000c\u0085\u2028\u2029]+/g, ' ');
-  const stripped = spaced.replace(FORBIDDEN_GLOBAL, '').replace(/ {2,}/g, ' ').trim();
-  return Array.from(stripped).slice(0, maxCodePoints).join('').trim();
-}
 
 // ---------------------------------------------------------------------------------------------
 // Suggested preset amounts

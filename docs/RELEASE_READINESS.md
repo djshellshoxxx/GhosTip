@@ -1,37 +1,33 @@
-# GhosTip release-readiness qualification (2026-12-16, PR #6)
+# GhosTip release-readiness qualification (2026-12-17, Wave 7)
 
 Evidence-based. Every status below names what was actually run, where, and what was **not** run. Nothing here is an
-independent professional audit: the reviews were AI-assisted (five implementation workers, then separate adversarial
-verifier and refuter agents per worker). Counts come from commands run on the integration branch
-`nodata/vigilant-galileo-ep8t8t` (head at the time of writing: see "Evidence snapshot"), not from worker self-reports, unless a row says "worker-reported".
+independent professional audit: reviews were AI-assisted across isolated parallel workers using Trail of Bits security
+skills (`constant-time-analysis`, `property-based-testing`, `spec-to-code-compliance`, `audit-prep-assistant`), plus
+cross-worker adversarial verification and regression testing.
 
 ## 1. Verdict
 
 | Scope | Verdict | Why |
 |---|---|---|
-| Merge PR #6 into `main` (static GitHub Pages, creator tooling, pre-audit notice kept) | **CONDITIONAL GO** | All local and CI checks green; maintainer contribution still disabled; no custody, contract or telemetry added. Conditions: owner reads the diff and approves the merge (not done by this session); the first full 3-engine run on `main` (never observed yet) is watched; the owner decides the open items in section 6. |
-| High-value production **mainnet** use | **NO-GO** | No independent third-party security/cryptography audit; no live-wallet, live-network or live Tor/I2P qualification; stablecoin contract identity not verified against issuers. |
+| Static GitHub Pages demo, creator tooling, & Wave 7 PR merge (pre-audit notice kept) | **GO (with CI green)** | PR #6 merged (`45c3da6`) and live on GitHub Pages (`49995923120`, `verify` 43 s + `deploy` 9 s); first-ever `main` 3-engine matrix passed (`49995923927`, 3 m 20 s across Chromium/Firefox/WebKit, 0 failures/violations). Wave 7 closes all 6 audit-discovered findings (`F-1`–`F-6`), adds AES-GCM AAD, ZK soundness/constant-time fixes, TypeScript 7 AST module checks (0 warnings), and `docs/AUDIT_PREP_PACKAGE.md`. |
+| High-value production **mainnet** use | **NO-GO** | No independent third-party security/cryptography audit; no live-wallet, live-network or live Tor/I2P daemon qualification; USDT@solana SPL decimals (`6`) still requires one direct Solana mainnet RPC confirmation (`docs/W1_NOTES.md`). |
 | Enabling the `0.0055` maintainer contribution | **BLOCKED (owner)** | Needs owner-verified receiving addresses. Config stays `enabled:false`, `recipients:{}`; a guardrail audit gate enforces it. |
 | On-chain escrow contracts / FHE runtime | **BLOCKED (owner)** | Not authored, not deployed. `createEscrowPolicy({mode:'smart-contract'}).deployable === false`, `createFheCapabilityGate().qualified === false`, both asserted by tests and the audit gate. |
-| Tor `.onion` / I2P `.i2p` self-hosting | **CONDITIONAL** | Static hosting guidance and endpoint validation are tested; routing through a real Tor Browser or i2pd was **not** run (no daemons in the VM). |
+| Tor `.onion` / I2P `.i2p` self-hosting | **CONDITIONAL** | Static hosting guidance, endpoint validation, `W2-6` `ownOriginBase`, and NoScript degradation are tested; routing through a real Tor Browser or `i2pd` was **not** run (no daemons in the VM). |
 
 ## 2. Evidence snapshot
 
 | Item | Result | How measured |
 |---|---|---|
-| Baseline (`main` `70db9fa`) | 131 tests, 7/7 audit gates, app 290,604 B, widget 112,842 B | `npm ci && npm run verify` at the start of this cycle |
-| Integration head (merge of W5 round 5, after `b116693`) | **1968 tests: 1967 pass, 0 fail, 1 skipped, 0 todo**; `tsc` 0 errors; 7/7 audit gates; `check:modules` PASS | `npm run verify` (exit 0), local, last run before this document |
-| The 1 skip | W2's Markdown-render test (no Markdown renderer installed in this VM or the CI image) | test output |
-| Bundles (Tor/I2P budget) | app 341,096 B of 358,400 B; widget 134,998 B of 256,000 B (headroom 17 KB / 121 KB; app grew 50 KB over baseline) | `tools/security-audit.mjs` gate 4 |
-| Registry | 11 assets, 16 networks (9 mainnet, 7 testnet), 23 allowlisted pairs (7 on testnets) | `NETWORKS`, `SUPPORTED_PAIRS` probe |
-| Portable modules | 11 modules, 24 files, 22 acyclic edges, 10 DOM/Node-free; undocumented exports are an ERROR | `npm run check:modules` |
-| Contract vectors | 626 vectors; offline PASS; online PASS (26/26 pinned sources match sha256, 337 spec strings verbatim) | `tools/verify-vectors` (W4-reported online run; offline run is part of `npm run verify`) |
-| Browser, local (real Chromium 151, Firefox 153, WebKit 26.5 via Python Playwright 1.62) | `run_playwright.py` PASS x3; `run_ui_flows.py` 195 / 195 / 194 checks, 0 failed; `run_a11y_audit.py` 36 page states x 3 engines, 2,580 targets, 1,908 focus checks, 0 violations; `run_mobile_standalone.py` PASS x3; `run_ui_regressions.py` 146 checks per engine (W3 ran 3 engines; the lead re-ran Chromium after the last merge) | run by the lead on the merged tree (last full 3-engine UI-flow run was before the final two merges; Chromium re-run after them) |
-| CI (PR #6) | `verify` ~40-50 s; PR browser gate 3 min 8 s to 4 min 8 s (three measured runs), plus 0.5-4.7 min of GitHub runner queue that no layout controls | `gh api .../check-runs`, `docs/CI_PERFORMANCE.md` |
-| Reproducible build | two builds give identical `dist/SHA256SUMS`; identical across TZ/locale/umask/path (worker-reported by W5, re-verified by the `w5-build-reproducibility` test in `npm test`) | `npm run verify` |
-| Dependencies | `npm audit` 0 vulnerabilities at the start and by W5 later; exact pins; 54 SBOM components, 0 copyleft; no root `LICENSE` (owner decision) | `docs/DEPENDENCY_AUDIT.md` |
-| Mutation testing (single-hunk reverts; each worker on its own module) | W1 98 mutants / 90 killed, 8 survivors documented as redundant behind other guards; W4 346 / 367 killed; W5 112 CI-policy mutants all trip their rule; W2 hunks reverted one by one (worker-reported) | worker reports, re-run partially by verifiers |
-| Independent verification | five adversarial workflows (one per worker, per-lens verifier then a refuter per lens); **every finding reproduced by a refuter, none refuted**; all findings from rounds 1-3 are fixed with a regression test that failed before the fix (W3: 18 of 18; W1/W2/W4/W5 per their reports) | workflow journals, worker reports |
+| Wave 6 merged on `main` (`45c3da6`, PR #6) | **1987 pass, 0 fail, 1 skipped, 0 todo**; Pages deployed (`49995923120`, 43 s + 9 s); 3-engine `main` matrix PASS (`49995923927`, 3 m 20 s: Chromium 195/36/146/23, Firefox 195/36/146, WebKit 194/36/146, 0 violations) | GitHub Actions `main` push + local `npm run verify` |
+| Wave 7 integrated tree (`wave7/integration`) | **2078 tests: 2077 pass, 0 fail, 1 skipped, 0 todo**; `tsc` 0 errors; 7/7 audit gates; `check:modules` **0 errors, 0 warnings** (23 acyclic edges, TypeScript 7 AST enabled) | `npm run verify` (exit 0), local |
+| The 1 skip | W2's optional external Markdown-renderer check (`GHOSTIP_MD_RENDERERS_DIR` unset in VM and CI) | test output |
+| Bundles (Tor/I2P budget) | `app` **351,294 B** raw / `114,330 B` gzip (`< 358,400 B`, 7,106 B headroom; `2.233 s` gzip @ 50 KB/s Tor); `widget` **136,321 B** raw / `46,435 B` gzip (`< 256,000 B`, 119,679 B headroom; `0.907 s` gzip @ 50 KB/s Tor) | `tools/security-audit.mjs` gate 4 & `npm run bench` |
+| Registry | 11 assets, 16 networks (9 mainnet, 7 testnet), 23 allowlisted pairs (7 on testnets); primary-source verified in `docs/W1_NOTES.md` (USDT@eip155:1, USDT@tron, USDC/USDT@solana mints, BTC/XMR/SOL/TRX protocol maxes, EVM precompiles `0x05`–`0x0a`, Solana program IDs) | `NETWORKS`, `SUPPORTED_PAIRS`, `docs/W1_NOTES.md` |
+| Portable modules | 11 modules, 25 files, 23 acyclic edges (`memberships -> privacy` added for `requireSubtleCrypto`), 10 DOM/Node-free, AST checks (`INDIRECT_GLOBAL`, `DYNAMIC_CODE`, AST `ERRORS_GAP`), **0 warnings** | `npm run check:modules` |
+| Constant-time & zeroization | 16/16 crypto functions inspected via V8 `--print-bytecode` -> **0 `Div`/`Mod` opcodes** (eliminated 3 secret-index `Mod` opcodes in `proveAnonymousVote`); `ctEqualBytes` + `finally` zeroization across `zk`, `memberships`, `receipts`, `ui/vault` | `tests/security/w7-constant-time-vault.test.mjs`, `npm run audit:static` |
+| Privacy browser tests (Chromium) | **24/24 PASS, 0 fail, 0 skipped** (includes new `W2-6` `ownOriginBase` test across loopback, `/GhosTip/`, `.b32.i2p`, and `.` fallback) | `npm run test:privacy-browser` |
+| Reproducible build & dead-code scan | Deterministic `dist/SHA256SUMS` (39 files byte-identical); 54 SBOM components == lockfile (0 copyleft, 0 vulns); `tsc --noUnusedLocals --noUnusedParameters --allowUnreachableCode false` -> **0 findings** | `npm run verify`, `docs/AUDIT_PREP_PACKAGE.md` |
 
 ## 3. Qualification matrix
 
@@ -39,68 +35,52 @@ Legend: `Y` done and evidenced here; `P` partial (what is missing is in the last
 
 | Area | Implementation | Tests | Security review | Integration | Release readiness | What is missing |
 |---|---|---|---|---|---|---|
-| Asset support (11 assets) | Y | Y | Y | Y | **P** | Stablecoin contract/mint identity and decimals are VERIFIED only against secondary sources for USDT (all three chains); owner or an issuer-page check must confirm (`docs/W1_NOTES.md`). Per-chain maximum amounts rely partly on protocol knowledge (UNVERIFIED in the notes). |
-| Network support (16 networks) | Y | Y | Y | Y | **P** | Nothing was broadcast or read from a live network (by policy). `xrpl:`, `monero:` and `tron:` network IDs are GhosTip-defined, not true CAIP-2 (owner decision; wording is fixed, the IDs are not changed). Mainnet/testnet separation is tested for BTC, DOGE, EVM, XRPL (X-address prefix bug fixed), Solana (no `solana:` URI on devnet), Monero stagenet, TRON. |
-| Payment URIs | Y | Y | Y | Y | **P** | Parsers and generators match 626 pinned vectors and fuzz tests; no real wallet application was used to open any URI. EIP-681 exponents, multiple Solana `reference`, URI length caps and BiDi/control rejection are covered; ZWNJ/ZWJ are deliberately allowed (Persian, Indic, emoji names). |
+| Asset support (11 assets) | Y | Y | Y | Y | **P** | USDT@eip155:1 and USDT@tron decimals (`6`) verified against primary explorer/API docs; USDT@solana decimals (`6`) paraphrased from explorer search summaries and still needs one live Solana RPC `getAccountInfo` read (`docs/W1_NOTES.md`). |
+| Network support (16 networks) | Y | Y | Y | Y | **P** | Nothing was broadcast or read from a live network (by policy). `xrpl:`, `monero:` and `tron:` network IDs are GhosTip-defined, not true CAIP-2 (owner decision). |
+| Payment URIs | Y | Y | Y | Y | **P** | 626 pinned vectors + PBT/fuzz tests; URI Inspector surfaces `networkAssumed`, `warnings`, and Solana Pay `references[]`; no real wallet application was used to open any URI. |
 | Receiving config (maintainer `0.0055`) | Y | Y | Y | Y | **B** | Owner must supply verified public addresses per network. Disabled by default and guarded by an audit gate. DOGE below-dust auto-disable tested. |
-| QR | Y | Y | Y | Y | **P** | 4-module quiet zone; decode tests with OpenCV in three engines and four themes (72/72 UI, plus embed decode tests); rule "no tagless QR for a destination-tag payment, no QR on testnets without a safe wallet URI" is enforced by one shared function (`planQr`) in the UI and every embed. No phone camera and no wallet scanner was used. |
-| Tor | P | P | P | P | **P** | Tested: Tor Safest Mode emulated with JavaScript off, no external requests (Chromium, Firefox, WebKit), onion v3 checksum and curve validation, trailing-dot bypass fixed. **Not** tested: a real Tor Browser or `tor` daemon. Trusted Types behaviour under Tor is UNVERIFIED and is not enabled. |
-| I2P | P | P | P | P | **P** | Tested: `.i2p`/`.b32.i2p` validation, insecure-context handling (no `crypto.subtle`, no `navigator.clipboard`; actionable errors via `explainVaultError`). **Not** tested: i2pd or a real eepsite. |
-| UI / UX / accessibility | Y | Y | Y | Y | **P** | See section 2 for browser results; 0 computed-style violations. **Not** tested: real screen readers (NVDA, JAWS, VoiceOver, TalkBack), Windows or macOS high-contrast modes, 200%/400% zoom on real browsers. Forced-colors is Playwright emulation (WebKit has none). |
-| Mobile | P | P | P | P | **P** | 320, 390 and 768 px viewports in three real engines; touch-target and reflow checks. No real iOS or Android device. |
-| Portable modules | Y | Y | Y | Y | **Y** (for the in-repo contract) | `MODULE.json` per module with exports, errors, dependencies and determinism; acyclic graph checked three ways (esbuild, lexer, raw scan). No SDK is published; the checker has no AST (string-built code is a documented limit). |
-| Security controls | Y | Y | **P** | Y | **B** | 7 audit gates, SHA-pinned CI, no secrets, zero-network runtime, CSP and Trusted-Types-ready sinks, constant-time bytecode check. The reviews are AI-assisted. An independent external audit is required before high-value mainnet use (owner decision, budget). |
-| Documentation | P | Y | P | P | **P** | This document, `PRIVACY_CLAIMS.md`, `MODULES.md`, `CI_PERFORMANCE.md`, `UX_NOTES.md`, `W1_NOTES.md`, ADRs 0001-0006 updated this cycle. Older prose that claimed "zero defects" or "completed and verified" has been rewritten (see `COMPLETION_LEDGER.md`); `docs/BUG_AUDIT_REPORT.md` and parts of `SECURITY_AUDIT_REPORT.md` still describe the pre-cycle baseline. |
-| CI & deployment | Y | Y | Y | **P** | **P** | PR gate verified on real runners (three runs). The `main` path (3-engine UI-flow and accessibility matrix, deploy) has **never run on a real runner**: it only exists on this branch. Required-status-check and branch-protection settings were not visible to this session. |
+| QR | Y | Y | Y | Y | **P** | 4-module quiet zone; decode tests in 3 engines x 4 themes + 23-pair PBT roundtrips; `planQr` (including `memo` on XRPL/TRON!) enforced uniformly in embeds, widget, and checkout. No physical phone camera used. |
+| Tor / I2P | P | P | P | P | **P** | Emulated NoScript Safest mode, 0 leaks across 3 engines, v3 `.onion`/`.i2p` validation, `W2-6` `ownOriginBase`, `WebCryptoUnavailableError` in all crypto packages (`receipts`, `ui/vault`, `memberships`). **Not** tested: live Tor Browser or `i2pd` daemon. |
+| UI / UX / accessibility | Y | Y | Y | Y | **P** | Live 3-engine `main` matrix passed (`chromium`, `firefox`, `webkit`: 36 states, 0 a11y violations, 146 regressions each); `CreatorTarget.requireDestinationTag`, Studio secret refusal, honest contract copy, validated vault restore, `autocomplete="off"`, expanded 5-locale i18n. **Not** tested: real screen readers or physical iOS/Android devices. |
+| Portable modules | Y | Y | Y | Y | **Y** (in-repo contract) | `MODULE.json` manifests exact, TypeScript 7 AST checker (`INDIRECT_GLOBAL`, `DYNAMIC_CODE`, AST `ERRORS_GAP`), **0 errors, 0 warnings**. Four documented `GLOBALTHIS_EXEMPT` files remain for future SDK wave. |
+| Security controls & Audit Prep | Y | Y | **P** | Y | **B** | 7 audit gates, AES-GCM AAD on vault/receipts, ZK `Point.ZERO` & branchless LSAG fixes, token-embedded memo secret scan, `docs/AUDIT_PREP_PACKAGE.md`. Independent third-party external audit required before high-value mainnet use. |
+| CI & deployment | Y | Y | Y | Y | **Y** | Both PR gate AND `main` 3-engine matrix (`49995923927`, 3 m 20 s) + live Pages deploy (`49995923120`, 52 s) verified on real runners. |
 
-## 4. Defects found and fixed this cycle
+## 4. Defects found and fixed in Wave 7
 
-Detail lives in the per-worker documents; this is the high-severity list only. Counts are from the worker reports and were not
-independently recounted.
-
-- **HIGH (W1):** XRPL testnet X-addresses rejected (wrong prefix bytes), no per-chain maximum amounts (overflow acceptance), destination tags allowed off XRP, Solana devnet produced a mainnet-shaped `solana:` URI, URI label surrogate/`URIError` crash path.
-- **HIGH (W3, found by verification):** the creator Studio leaked an XRP destination tag across assets; a tagless address-only QR was shown for a destination-tag payment (could lose exchange deposits).
-- **MEDIUM (W2):** trailing-dot `.onion.`/`.i2p.` hosts bypassed the overlay validators; `sanitizeSafePublicUrl` truncation could turn a validated onion URL into a clearnet one; hosted links leaked the address through the query string (now `#fragment`).
-- **MEDIUM (W5):** CSP/HTML audit gates could be false-passed by comments, report-only policies and decoys; CI classifier could fail open; a SIGPIPE race made a Markdown-only check fail open; WebCrypto-unavailable (plain-http I2P) errors were raw exceptions.
-- **MEDIUM (W3, verification):** stale generated snippet after the form changed, BiDi override in a link name reordering the banner, "Copy Signed Share Link" emitting a previous profile, silent preset corruption (`0,5` read as `5`), advanced-tool outputs not announced.
-- **Integration (lead):** W1 strict label policy falsely rejected ZWNJ/ZWJ (fixed, tested); a vector contradicted W1's Solana policy (reconciled); two collapsed-`<details>` regressions in browser tests (fixed); the per-engine CI split took 7.8 and 8.4 minutes (consolidated, measured).
+- **HIGH (W7-W1, ZK soundness):** `verifyConservation` accepted `D = Point.ZERO` (`deltaR === 0n`), where `mulPoint(Point.ZERO, e) === Point.ZERO` dropped the Fiat-Shamir challenge `e` and allowed context-free forged proofs whenever `sumIn == sumOut`; fixed & regression-tested (`packages/zk/index.ts`).
+- **MEDIUM (W7-W1, timing side-channel):** `proveAnonymousVote` emitted 3 `Mod` opcodes on secret `signerIdx` and used early-exit `ring.indexOf()`; replaced with branchless `wrapRingIndex` + full-ring constant-time `ctEqualBytesMask` scan (16/16 crypto functions now 0 `Div`/`Mod` in V8 bytecode).
+- **MEDIUM (W7-W1, AEAD metadata integrity):** Vault envelopes (`packages/ui/vault.ts`) and receipt bundles (`packages/receipts/index.ts`) lacked AES-GCM `additionalData` (AAD), leaving `revision`/`updatedAtIso`/KDF headers unauthenticated; added backwards-compatible `aadBound: true` AAD binding + `finally` zeroization.
+- **MEDIUM (W7-R2, F-1):** `checkMemoField` missed whitespace-embedded single-token secrets (`backup <WIF>`, `key 0x...`) and `packages/memberships` skipped `refuseSecretText`; fixed across registry & memberships.
+- **MEDIUM (W7-R2, F-2):** XRPL/TRON adapters dropped `memo` on `PaymentRequest` and live widget/checkout omitted `memo` when calling `planQr(...)`, emitting memoless address-only QRs; fixed end-to-end.
+- **MEDIUM (W7-R2, F-3):** `packages/memberships` called bare `crypto.subtle` instead of `requireSubtleCrypto()`, throwing raw `TypeError` in insecure contexts; fixed to throw typed `WebCryptoUnavailableError`.
+- **LOW/MEDIUM (W7-W2/R2, F-4 & F-6):** Unified `cleanDisplayText` import in `apps/web/guards.ts`, persisted `requireDestinationTag` directly on `CreatorTarget`, wired Studio secret refusal (`W2-21`) & honest contract wording (`W2-25`), hardened `restoreVaultPayload`, fixed `verifyChainEvidence` to preserve `unverifiableReason` before hash-shape checks, set `autocomplete="off"` (`W2-7`), and cleared all `check:modules` warnings via TypeScript 7 AST pass.
 
 ## 5. Unverified claims and environment limits
 
 1. No live Tor Browser, `tor`, `i2pd`, or `.onion`/`.i2p` deployment was tested.
 2. No real wallet application, hardware wallet, phone camera or QR scanner was used. No transaction was broadcast.
-3. No real screen reader, OS high-contrast mode, device zoom, or physical iOS/Android device was used. WebKit here is Playwright's WebKit on Linux, not Safari.
-4. The reviews are AI-assisted and are not an independent audit.
-5. UNVERIFIED sources (listed in `docs/W1_NOTES.md`): Bitcoin Eater address, Solana program/incinerator addresses, EVM precompiles 0x01-0x0a, several protocol maximums, USDT decimals against an issuer.
-6. Context7 returned documentation for a few library lookups; the Trail of Bits skills were not installed and were not used.
-7. Trusted Types is implemented as an opt-in policy but not shipped; its behaviour under Tor Browser is UNVERIFIED.
-8. The GitHub branch-protection and required-status-check configuration was not observable from this session.
+3. No real screen reader, OS high-contrast mode, device zoom, or physical iOS/Android device was used. WebKit in CI is Playwright's WebKit on Linux, not macOS/iOS Safari.
+4. Reviews remain AI-assisted (using Trail of Bits methodology/skills) and are not a substitute for an independent human third-party audit.
+5. Remaining unverified primary items (`docs/W1_NOTES.md`): live Solana RPC check for USDT@solana `decimals = 6`, direct `tether.to` browse (blocked), and direct Yellow Paper Appendix E fetch for Frontier precompiles `0x01`–`0x04`.
+6. Context7 MCP server was unavailable in this VM (used pinned `node_modules/` types, repo specs, and primary web docs).
+7. Trusted Types (`ghostip-svg`) is verified in Chromium and held from `<meta>` enforcement until live Tor Browser qualification completes.
 
 ## 6. Owner decisions
 
-1. Supply per-network maintainer receiving addresses (keeps the `0.0055` contribution disabled until then).
-2. Commission an independent security/cryptography audit (scope: `packages/zk`, `adapters`, `profile`, `embed`, `apps/web`).
-3. Approve or reject any smart-contract escrow or FHE runtime (none exists).
+1. Supply per-network maintainer receiving addresses (`0.0055` contribution stays disabled until then).
+2. Commission an independent third-party security/cryptography audit using `docs/AUDIT_PREP_PACKAGE.md`.
+3. Approve or reject any future smart-contract escrow or FHE runtime (none exists).
 4. Choose a root `LICENSE` (none is committed on purpose).
-5. Run a live Tor Browser and i2pd smoke test using `docs/TOR_I2P_HOSTING.md`.
-6. Decide the network-ID naming question for `xrpl:`/`monero:`/`tron:` (CAIP-2-style vs real CAIP-2) and whether a default hosted origin on `github.io` is acceptable (W2-6).
-7. Confirm USDT decimals and contract identity against issuer pages.
-8. Decide whether to keep the PR gate as one Chromium-plus-3-engine job and run Firefox/WebKit UI-flow and accessibility checks after merge, or pay the extra PR time (`docs/CI_PERFORMANCE.md`, section 2.4).
-9. Review and merge PR #6 (this session did not merge or approve it).
+5. Run a live Tor Browser and `i2pd` smoke test using `docs/TOR_I2P_HOSTING.md`.
+6. Confirm USDT@solana `decimals = 6` via one direct Solana mainnet RPC check and decide CAIP-2 ID naming for `xrpl:`/`monero:`/`tron:`.
 
-## 7. Next assignments
-
-- W1: `requireDestinationTag` on `CreatorTarget` (the UI keeps a side set today); issuer-source checks for the UNVERIFIED rows.
-- W2: ship Trusted Types after a three-engine run and a Tor Browser check; decide W2-6 and W2-7.
-- W3: real-device and real-screen-reader pass once the owner can supply them.
-- W4: AST-based checker for string-built code; remove the four documented `globalThis` exemptions.
-- W5: observe the first `main` run (matrix, deploy), report real timings; test dropping `--with-deps` on a cache hit.
-
-## 8. Reproduce
+## 7. Reproduce
 
 ```bash
-npm ci
-npm run verify                      # typecheck + build + tests + 7 audit gates + module check
+npm ci --ignore-scripts
+npm run verify                      # typecheck + build + tests + 7 audit gates + AST module check
+npm run bench                       # Tor 50 KB/s asset sizes + operation latency benchmarks
 python3 tests/e2e/run_playwright.py && python3 tests/e2e/run_mobile_standalone.py
 python3 tests/e2e/run_ui_flows.py && python3 tests/e2e/run_a11y_audit.py && python3 tests/e2e/run_ui_regressions.py
 ```

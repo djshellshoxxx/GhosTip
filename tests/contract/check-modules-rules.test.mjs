@@ -690,3 +690,216 @@ test('a stale externalDeps entry with a bad version is only stale (no follow-up 
   assert.deepEqual(codes(res), ['EXTERNAL_MISMATCH'], JSON.stringify(res.errors));
   assert.match(res.errors[0].message, /Stale externalDeps entry/);
 });
+
+// --- AST pass: indirect globals, dynamic code evaluation, indirect import/require, AST throw attribution ---------------
+
+const INDIRECT_GLOBAL_CASES = [
+  ["globalThis['window']", "void globalThis['window'];", /window/],
+  ["globalThis['doc' + 'ument']", "void globalThis['doc' + 'ument'];", /document/],
+  ['globalThis[`fetch`]', 'void globalThis[`fetch`];', /fetch/],
+  ['template with constant substitution', "void globalThis[`win${'dow'}`];", /window/],
+  ['const string key alias', "const k = 'navigator';\nvoid globalThis[k];", /navigator/],
+  ['dynamic non-constant key', 'const k = String(A);\nvoid globalThis[k];', /computed/i],
+  ["Reflect.get(globalThis, 'navigator')", "void Reflect.get(globalThis, 'navigator');", /navigator/],
+  ["Reflect.get(globalThis, 'doc' + 'ument')", "void Reflect.get(globalThis, 'doc' + 'ument');", /document/],
+  ["Reflect['get'](globalThis, 'window')", "void Reflect['get'](globalThis, 'window');", /window/],
+  ["Reflect.has(globalThis, 'localStorage')", "void Reflect.has(globalThis, 'localStorage');", /localStorage/],
+  ["Reflect.getOwnPropertyDescriptor(globalThis, 'window')", "void Reflect.getOwnPropertyDescriptor(globalThis, 'window');", /window/],
+  ["Object.getOwnPropertyDescriptor(globalThis, 'document')", "void Object.getOwnPropertyDescriptor(globalThis, 'document');", /document/],
+  ["Object['getOwnPropertyDescriptor'](globalThis, 'window')", "void Object['getOwnPropertyDescriptor'](globalThis, 'window');", /window/],
+  ['Object.getOwnPropertyDescriptors(globalThis)', 'void Object.getOwnPropertyDescriptors(globalThis);', /getOwnPropertyDescriptors/],
+  ['Object.entries(globalThis)', 'void Object.entries(globalThis);', /entries/],
+  ['optional chaining globalThis?.["window"]', "void globalThis?.['window'];", /window/],
+  ['array join key globalThis[["win","dow"].join("")]', "void globalThis[['win', 'dow'].join('')];", /window/],
+  ['alias then bracket access', "const g = globalThis;\nvoid g['window'];", /window/],
+  ['type-cast globalThis bracket access', "void (globalThis as unknown as Record<string, unknown>)['document'];", /document/],
+  ['destructured banned global from globalThis', 'const { document: d } = globalThis;\nvoid d;', /document/],
+  ['destructured assignment from globalThis', 'let w: unknown;\n({ window: w } = globalThis);\nvoid w;', /window/],
+  ['computed destructuring from globalThis', "const { ['win' + 'dow']: w } = globalThis;\nvoid w;", /window/],
+];
+
+for (const [label, stmt, msgRe] of INDIRECT_GLOBAL_CASES) {
+  test(`(AST) portable module rejects indirect global access: ${label}`, async () => {
+    const res = await run(core(`${stmt}\n`));
+    const hit = finding(res, 'INDIRECT_GLOBAL');
+    assert.ok(hit, `${label}: ${JSON.stringify(res.errors)}`);
+    assert.equal(hit.module, 'core');
+    assert.ok(hit.line >= 3, `expected line >= 3, got ${hit.line}`);
+    assert.match(hit.message, msgRe);
+    assert.ok(hit.fix && hit.fix.length > 10);
+  });
+}
+
+test('(AST) indirect global access is also caught inside GLOBALTHIS_EXEMPT files, while plain injectable default stays clean', async () => {
+  const exemptOpts = { portableModules: ['ext'], globalThisExempt: { 'packages/ext/index.ts': 'injectable environment default globalThis' } };
+  const cleanTree = build({
+    'packages/ext/index.ts': 'export const E = (opts: { env?: Record<string, unknown> } = {}) => opts.env ?? globalThis;\n',
+    'packages/ext/MODULE.json': manifest('ext', { exports: ['E'] }),
+  });
+  assert.deepEqual((await checkModules({ root: cleanTree, ...exemptOpts })).errors, []);
+
+  for (const stmt of [
+    "void globalThis['window'];",
+    "void globalThis['doc' + 'ument'];",
+    "void Reflect.get(globalThis, 'navigator');",
+    "void Object.getOwnPropertyDescriptor(globalThis, 'document');",
+    'const { document: d } = globalThis; void d;',
+  ]) {
+    const badTree = build({
+      'packages/ext/index.ts': `export const E = (opts: { env?: Record<string, unknown> } = {}) => { ${stmt} return opts.env ?? globalThis; };\n`,
+      'packages/ext/MODULE.json': manifest('ext', { exports: ['E'] }),
+    });
+    const res = await checkModules({ root: badTree, ...exemptOpts });
+    assert.ok(finding(res, 'INDIRECT_GLOBAL'), `${stmt}: ${JSON.stringify(res.errors)}`);
+  }
+});
+
+const DYNAMIC_CODE_CASES = [
+  ["eval('1')", "void eval('1');"],
+  ["indirect (0, eval)('1')", "void (0, eval)('1');"],
+  ["new Function('return 1')", "void new Function('return 1');"],
+  ["Function('return 1')", "void Function('return 1');"],
+  ["globalThis['eval']", "void globalThis['eval'];"],
+  ["globalThis['ev' + 'al']", "void globalThis['ev' + 'al'];"],
+  ["globalThis['Function']", "void globalThis['Function'];"],
+  ["globalThis['Func' + 'tion']", "void globalThis['Func' + 'tion'];"],
+  ["globalThis.Function('return 1')", "void globalThis.Function('return 1');"],
+  ["globalThis.eval('1')", "void globalThis.eval('1');"],
+  ["Reflect.get(globalThis, 'eval')", "void Reflect.get(globalThis, 'eval');"],
+  ["Object.getOwnPropertyDescriptor(globalThis, 'Function')", "void Object.getOwnPropertyDescriptor(globalThis, 'Function');"],
+  ['destructured eval from globalThis', 'const { eval: e } = globalThis; void e;'],
+  ['destructured Function from globalThis', 'const { Function: F } = globalThis; void F;'],
+  ['constructor escape', "void (() => {}).constructor('return this')();"],
+  ['computed constructor escape', "void (() => {})['const' + 'ructor']('return this')();"],
+  ['string setTimeout', "void setTimeout('1', 0);"],
+  ['string setInterval', "void setInterval('1', 0);"],
+];
+
+for (const [label, stmt] of DYNAMIC_CODE_CASES) {
+  test(`(AST) portable module rejects dynamic code evaluation: ${label}`, async () => {
+    const res = await run(core(`${stmt}\n`));
+    const hit = finding(res, 'DYNAMIC_CODE');
+    assert.ok(hit, `${label}: ${JSON.stringify(res.errors)}`);
+    assert.equal(hit.module, 'core');
+    assert.equal(hit.line, 3);
+    assert.ok(hit.fix && hit.fix.length > 10);
+  });
+}
+
+test('(AST) dynamic code evaluation is also caught inside GLOBALTHIS_EXEMPT files', async () => {
+  const exemptOpts = { portableModules: ['ext'], globalThisExempt: { 'packages/ext/index.ts': 'injectable environment default globalThis' } };
+  for (const stmt of ["void eval('1');", "void new Function('return 1');", "void globalThis['Function'];"]) {
+    const tree = build({
+      'packages/ext/index.ts': `export const E = (env?: object) => { ${stmt} return env ?? globalThis; };\n`,
+      'packages/ext/MODULE.json': manifest('ext', { exports: ['E'] }),
+    });
+    const res = await checkModules({ root: tree, ...exemptOpts });
+    assert.ok(finding(res, 'DYNAMIC_CODE'), `${stmt}: ${JSON.stringify(res.errors)}`);
+  }
+});
+
+test('(AST) clean portable modules allow legitimate globalThis.crypto/isSecureContext/structuredClone, shadowed names, property names, types, comments and function timers', async () => {
+  const body = [
+    'export function ok(',
+    '  globalThis: Record<string, unknown>,',
+    '  Function: (s: string) => number,',
+    '  obj: { eval: (s: string) => string; Function: number },',
+    ') {',
+    "  return [globalThis['window'], Function('1'), obj.eval('1'), obj.Function];",
+    '}',
+    'export const allowed = () => [globalThis.crypto, globalThis.isSecureContext, globalThis.structuredClone({ a: 1 })];',
+    "export const timerOk = () => setTimeout(() => {}, 0);",
+    "export const text = \"eval('1') new Function('x') globalThis['window'] Reflect.get(globalThis, 'navigator')\";",
+    "// eval('1'); new Function('return 1'); globalThis['document'];",
+    'export type FnType = Function;',
+    "export type CryptoType = typeof globalThis['crypto'];",
+    '',
+  ].join('\n');
+  const res = await run(
+    core(body, {
+      exportsExtra: ['ok', 'allowed', 'timerOk', 'text'],
+      typeExports: ['FnType', 'CryptoType'],
+    }),
+  );
+  assert.deepEqual(res.errors, [], JSON.stringify(res.errors));
+});
+
+test('(AST) catches lexer-evaded and indirect dynamic import() / require() and type-only imports', async () => {
+  const commentImport = await run(coreWith(`${EVADE}void import/*comment*/(String(A) + '/x'); export const g = A;\n`, { exportsExtra: ['g'] }));
+  assert.ok(finding(commentImport, 'DYNAMIC_IMPORT'), JSON.stringify(commentImport.errors));
+
+  const optRequire = await run(core("declare const require: ((n: string) => unknown) | undefined;\nvoid require?.(String(A));\n"));
+  assert.ok(finding(optRequire, 'DYNAMIC_IMPORT'), JSON.stringify(optRequire.errors));
+
+  const aliasRequire = await run(core("declare const require: (n: string) => unknown;\nconst r = require;\nvoid r(String(A));\n"));
+  assert.ok(finding(aliasRequire, 'DYNAMIC_IMPORT'), JSON.stringify(aliasRequire.errors));
+
+  const aliasLiteralReq = await run(core("declare const require: (n: string) => unknown;\nconst r = require;\nvoid r('../../apps/web/main.ts');\n"));
+  assert.ok(finding(aliasLiteralReq, 'REQUIRE_CALL'), JSON.stringify(aliasLiteralReq.errors));
+  assert.ok(finding(aliasLiteralReq, 'APPS_IMPORT'), JSON.stringify(aliasLiteralReq.errors));
+
+  const hiddenTypeImport = await run(
+    coreWith(`${EVADE}import type { UI } from '../../apps/web/main.ts'; export type U = typeof UI; export const g = A;\n`, {
+      exportsExtra: ['g'],
+      typeExports: ['U'],
+    }),
+  );
+  assert.ok(finding(hiddenTypeImport, 'APPS_IMPORT'), JSON.stringify(hiddenTypeImport.errors));
+  assert.ok(finding(hiddenTypeImport, 'IMPORT_HIDDEN'), JSON.stringify(hiddenTypeImport.errors));
+
+  const hiddenImportTypeNode = await run(
+    coreWith(`${EVADE}export type U = typeof import('../../apps/web/main.ts').UI; export const g = A;\n`, {
+      exportsExtra: ['g'],
+      typeExports: ['U'],
+    }),
+  );
+  assert.ok(finding(hiddenImportTypeNode, 'APPS_IMPORT'), JSON.stringify(hiddenImportTypeNode.errors));
+  assert.ok(finding(hiddenImportTypeNode, 'IMPORT_HIDDEN'), JSON.stringify(hiddenImportTypeNode.errors));
+});
+
+test('(AST) ERRORS_GAP fixes regex false negatives (multi-line param types, arrow fns, re-exports) and false positives (single-line fn + helper, property named throw)', async () => {
+  const multiLineParam = [
+    'export function multi(input: {',
+    '  id: string;',
+    '}): string {',
+    "  if (!input.id) throw new Error('missing');",
+    '  return input.id;',
+    '}',
+    'export const arrowThrow = (x: number) => {',
+    "  if (!x) throw new Error('zero');",
+    '  return x;',
+    '};',
+    'function reexportedThrow() {',
+    "  throw new Error('boom');",
+    '}',
+    'export { reexportedThrow };',
+    '',
+  ].join('\n');
+  const gapsRes = await run(core(multiLineParam, { exportsExtra: ['multi', 'arrowThrow', 'reexportedThrow'], errors: ['unrelated'] }));
+  assert.deepEqual(gapsRes.errors, [], JSON.stringify(gapsRes.errors));
+  const gap = gapsRes.warnings.find((w) => w.code === 'ERRORS_GAP');
+  assert.ok(gap, JSON.stringify(gapsRes.warnings));
+  for (const fn of ['arrowThrow', 'multi', 'reexportedThrow']) {
+    assert.match(gap.message, new RegExp(`\\b${fn}\\b`), gap.message);
+  }
+
+  // Single-line exported function with NO throw followed by an unexported throwing helper must NOT blame the exported function.
+  const noFalsePos = [
+    'export function safe() { return A; }',
+    'function internalHelper() {',
+    "  throw new Error('internal');",
+    '}',
+    'void internalHelper;',
+    '',
+  ].join('\n');
+  const cleanRes = await run(core(noFalsePos, { exportsExtra: ['safe'], errors: ['internal errors documented'] }));
+  assert.deepEqual(cleanRes.errors, [], JSON.stringify(cleanRes.errors));
+  assert.deepEqual(warnCodes(cleanRes), [], JSON.stringify(cleanRes.warnings));
+
+  // Property named `throw` is not a throw statement.
+  const propThrow = 'export function propOnly() { const o = { throw: 1 }; return o.throw; }\n';
+  const propRes = await run(core(propThrow, { exportsExtra: ['propOnly'], errors: [] }));
+  assert.deepEqual(propRes.errors, [], JSON.stringify(propRes.errors));
+  assert.deepEqual(warnCodes(propRes), [], JSON.stringify(propRes.warnings));
+});
+

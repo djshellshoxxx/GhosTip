@@ -54,7 +54,8 @@
     "executeEip1193Payment/executeSolanaWalletPayment/executeTronLinkPayment throw for missing providers, chain/cluster mismatch, non-allowlisted contracts or mints, approval/permit selectors, invalid recipients or amounts and malformed wallet responses.",
     "getAdapter throws for unknown networks or assets with no registered adapter family.",
     "encodeErc20TransferCalldata throws for invalid recipients and amounts outside 1..uint256 max.",
-    "cleanUriText throws for a non-string or a value containing forbidden characters; toSafeUriLabel never throws (it strips them)."
+    "cleanUriText throws for a non-string or a value containing forbidden characters; toSafeUriLabel never throws (it strips them).",
+    "requireValidPairAndTarget throws for non-allowlisted or unknown asset/network pairs, non-bigint or non-positive amountAtomic values, amounts above the per-chain maximum and invalid destination addresses."
   ],
   "runtimeRequirements": [
     "ECMAScript 2022 runtime (native BigInt, Uint8Array)",

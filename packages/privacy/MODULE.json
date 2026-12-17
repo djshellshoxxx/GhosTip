@@ -67,7 +67,7 @@
     "sanitizeSafePublicUrl throws for empty, oversized or over-length (>200 after normalisation, never truncated) URLs, control or BiDi characters, dangerous or unsupported schemes, embedded credentials, trailing-dot overlay hosts and invalid onion/I2P hosts.",
     "probeCapabilities, describeDegradation and explainVaultError are total (never throw) and never write to storage; requireSubtleCrypto throws exactly WebCryptoUnavailableError (plain-http origins other than localhost are not secure contexts, so crypto.subtle is missing).",
     "deriveTorV3OnionFromPubkey throws for keys that are not 32-byte valid Ed25519 subgroup points.",
-    "createSignedNostr*Event throws for invalid private keys, empty announcement content or an invalid public URL.",
+    "createSignedNostrProfileEvent and createSignedNostrAnnouncementEvent throw for non-32-byte private keys, invalid public URLs and (for announcements) empty content.",
     "validateIpfsCid returns {valid:false, error} for malformed CIDs."
   ],
   "runtimeRequirements": [

@@ -135,7 +135,12 @@ function initWidget(): void {
 
   selectEl.replaceChildren();
   const validTargets = profile.targets.filter((t) =>
-    validateDestination(t.assetId, t.networkId, { address: t.address, destinationTag: t.destinationTag }).valid
+    validateDestination(t.assetId, t.networkId, {
+      address: t.address,
+      destinationTag: t.destinationTag,
+      memo: t.memo,
+      ...(t.requireDestinationTag ? { requireDestinationTag: true } : {}),
+    }).valid
   );
   if (validTargets.length === 0) {
     addrEl.textContent = 'No valid receiving addresses in this profile.';
@@ -170,7 +175,12 @@ function initWidget(): void {
       const req = createPaymentRequest({
         assetId: target.assetId,
         networkId: target.networkId,
-        target: { address: currentAddress, destinationTag: target.destinationTag, memo: target.memo },
+        target: {
+          address: currentAddress,
+          destinationTag: target.destinationTag,
+          memo: target.memo,
+          ...(target.requireDestinationTag ? { requireDestinationTag: true } : {}),
+        },
         amountAtomic: atomic,
         label: toSafeUriLabel(shownName),
       });
@@ -181,7 +191,7 @@ function initWidget(): void {
       // A wallet URI is only encoded when the adapter says it is safe to hand to a wallet; otherwise address-only.
       const qrChoice = selectQrPayload({ uri: req.uri, copyFallbackRequired: req.copyFallbackRequired, recipient: currentAddress });
       const qrPayload = qrChoice.payload;
-      const qrPlan = planQr(!qrChoice.addressOnly, net.testnet === true, req.destinationTag, net.name);
+      const qrPlan = planQr(!qrChoice.addressOnly, net.testnet === true, req.destinationTag, net.name, req.memo);
       if (qrPlan.kind === 'none') {
         // No wallet URI on a test network, or an address-only QR that would lose the destination tag: text and Copy only.
         showNoQr(qrEl, $('w-qr-caption'), qrPlan.reason);
@@ -258,7 +268,7 @@ function initWidget(): void {
     copyBtn.disabled = false;
 
     if (pair.contractOrMint) {
-      contractEl.textContent = `Verified ${pair.namespace.toUpperCase()} contract/mint: ${pair.contractOrMint}`;
+      contractEl.textContent = `Checked against built-in registry (not issuer-verified) — ${pair.namespace.toUpperCase()} contract/mint: ${pair.contractOrMint}`;
       contractEl.classList.remove('hidden');
     } else {
       contractEl.classList.add('hidden');

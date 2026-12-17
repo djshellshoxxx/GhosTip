@@ -772,6 +772,8 @@ export function validateWatchOnlyExtendedPubKey(raw: string, testnet: boolean): 
   }
 }
 
+const MEMO_EDGE_PUNCT = /^[\p{P}\p{S}]+|[\p{P}\p{S}]+$/gu;
+
 /** Memo rule shared by every chain: strings only, bounded, no control/BiDi/invisible characters, no secrets. */
 export function checkMemoField(memo: unknown): string | undefined {
   if (memo === undefined || memo === null) return undefined;
@@ -782,7 +784,17 @@ export function checkMemoField(memo: unknown): string | undefined {
   if (URI_TEXT_FORBIDDEN.test(memo)) {
     return 'Memo contains disallowed control, BiDi, zero-width, or malformed Unicode characters.';
   }
-  const secret = detectSecretInput(memo);
+  let secret = detectSecretInput(memo);
+  if (!secret.detected) {
+    const tokens = memo.split(/\s+/);
+    if (tokens.length > 1) {
+      for (const token of tokens) {
+        if (token.length < 29) continue;
+        secret = detectSecretInput(token.replace(MEMO_EDGE_PUNCT, ''));
+        if (secret.detected) break;
+      }
+    }
+  }
   if (secret.detected) return `Memo rejected: ${secret.reason}`;
   return undefined;
 }

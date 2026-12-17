@@ -15,25 +15,42 @@ No asset, pair or network was added. The allowlist is 16 native pairs plus 7 sta
 
 | Pair | Contract / mint | Decimals | Contract status | Decimals status |
 |---|---|---|---|---|
-| USDC@eip155:1 | `0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48` | 6 | VERIFIED | VERIFIED (secondary Circle pages) |
-| USDC@eip155:8453 (Base) | `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913` | 6 | VERIFIED | VERIFIED (secondary Circle pages) |
-| USDC@solana mainnet | `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v` | 6 | VERIFIED | VERIFIED (secondary Circle pages) |
-| USDT@eip155:1 | `0xdAC17F958D2ee523a2206206994597C13D831ec7` | 6 | VERIFIED (issuer lists lowercase; registry holds the EIP-55 form, checksum re-derived) | UNVERIFIED against issuer |
-| USDT@tron mainnet | `TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t` | 6 | VERIFIED | UNVERIFIED against issuer |
-| USDT@solana mainnet | `Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB` | 6 | VERIFIED | UNVERIFIED against issuer |
+| USDC@eip155:1 | `0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48` | 6 | VERIFIED | VERIFIED (secondary Circle pages 2026-12-16; PARAPHRASED 2026-12-17) |
+| USDC@eip155:8453 (Base) | `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913` | 6 | VERIFIED | VERIFIED (secondary Circle pages 2026-12-16; PARAPHRASED 2026-12-17) |
+| USDC@solana mainnet | `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v` | 6 | VERIFIED | VERIFIED (Solana Developer Docs verbatim 2026-12-17; Circle quickstart 2026-12-16) |
+| USDT@eip155:1 | `0xdAC17F958D2ee523a2206206994597C13D831ec7` | 6 | VERIFIED (issuer lists lowercase; registry holds the EIP-55 form, checksum re-derived; Etherscan 2026-12-17) | VERIFIED on-chain via Etherscan verified contract & ABI (2026-12-17); UNVERIFIED against `tether.to` |
+| USDT@tron mainnet | `TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t` | 6 | VERIFIED | VERIFIED via TRONSCAN official API docs mainnet example (2026-12-17); live Tronscan SPA PARAPHRASED; UNVERIFIED against `tether.to` |
+| USDT@solana mainnet | `Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB` | 6 | VERIFIED (issuer 2026-12-16; Solana Developer Docs verbatim 2026-12-17) | PARAPHRASED via Solana Explorer & Solscan search summaries (2026-12-17; live SPA RPC fetch failed in browse); UNVERIFIED against `tether.to` |
 | DAI@eip155:1 | `0x6B175474E89094C44Da98b954EedeAC495271d0F` | 18 | VERIFIED | VERIFIED |
 
 Sources:
 
 - Circle USDC contract addresses (Ethereum, Base, Solana mint): https://developers.circle.com/stablecoins/usdc-contract-addresses
-  The page lists addresses; it does not state decimals. USDC = 6 decimals comes from Circle's Solana
-  quickstart https://developers.circle.com/stablecoins/quickstart-transfer-10-usdc-on-solana and the Gateway
-  decimals table (the latter seen through a search result, PARAPHRASED).
+  (also listed in https://developers.circle.com/wallets/tokens, re-checked via search snippets 2026-12-17).
+  The contract-addresses page does not state decimals. USDC = 6 decimals comes from Circle's Solana
+  quickstart https://developers.circle.com/stablecoins/quickstart-transfer-10-usdc-on-solana (2026-12-16),
+  Circle docs search summaries https://developers.circle.com/xreserve/concepts/usdc-backed-stablecoin-specification
+  and https://developers.circle.com/stablefx/howtos/grant-usdc-allowance-permit2 (PARAPHRASED 2026-12-17;
+  direct browse of `developers.circle.com` was blocked), and verbatim on Solana Developer Docs
+  https://solana.com/developers/docs/payments/how-payments-work (VERIFIED 2026-12-17:
+  `USDC: { mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", program: TOKEN_PROGRAM_ADDRESS, decimals: 6 }`).
 - Tether supported protocols (Ethereum, TRON, Solana addresses): https://tether.to/en/supported-protocols/
-  The page lists addresses only. USDT = 6 decimals is NOT stated there. 6 is widely documented by explorers and
-  token lists, but no issuer page was found, so it stays UNVERIFIED against issuer sources. Because a wrong
-  decimals value would silently mis-scale payments by 10^12, a human owner should confirm this once
-  (call `decimals()` on the Ethereum contract; read the SPL mint account / TRC-20 `decimals()` on the others).
+  The issuer page lists addresses only and omits decimals (direct browse also blocked 2026-12-17).
+  Primary chain/explorer verification performed 2026-12-17:
+  - Ethereum USDT (`0xdAC17F958D2ee523a2206206994597C13D831ec7`): VERIFIED verbatim via Etherscan verified contract
+    https://etherscan.io/token/0xdac17f958d2ee523a2206206994597c13d831ec7 ("Token Contract (WITH 6 Decimals)",
+    ABI confirms `transfer` has `"outputs": []` void return, constructor arg `_decimals = 6`).
+  - TRON USDT (`TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t`): VERIFIED via TRONSCAN official API documentation
+    https://docs.tronscan.org/en/api/transactions-and-transfers/transaction-info (2026-12-17 verbatim mainnet
+    `TetherToken` example for `TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t` specifies `"decimals": 6` and `"amount_str": "10000000000"` = 10,000 USDT);
+    live Tronscan page https://tronscan.org/token20/TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t/transfers seen only in search summary (`Decimal: 6`, PARAPHRASED).
+  - Solana USDT (`Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB`): Mint address and Token Program ownership
+    (`TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`) VERIFIED verbatim on 2026-12-17 at
+    https://solana.com/developers/docs/payments/how-payments-work. Decimals = 6 PARAPHRASED from search summaries of
+    Solana Explorer https://explorer.solana.com/address/Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB?network=mainnet
+    (`Decimals, 6`) and Solscan https://solscan.io/token/Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB (both SPAs failed
+    live RPC fetch during browse). A human owner should still confirm SPL mint `decimals` via a direct mainnet RPC call
+    (`getAccountInfo`) before release.
 - Sky/Maker chainlog `MCD_DAI`: https://chainlog.sky.money/api/mainnet/active.json (redirects to
   https://chainlog.skyeco.com/api/mainnet/active.json; the redirect target was treated as Sky's official domain).
   Sky developer docs: https://developers.skyeco.com/protocol/tokens/dai ("decimals - 18").
@@ -59,9 +76,10 @@ Vectors live in `tests/unit/w1-address-vectors.test.mjs`. Sources:
 - XRPL address codec (classic and X-address, mainnet prefix `0x05 0x44`, testnet prefix `0x04 0x93`, tag vectors):
   https://github.com/XRPLF/xrpl.js/tree/main/packages/ripple-address-codec (`src/index.ts`, `test/index.test.ts`)
 - Monero: the official donation address and the RPC-doc integrated/sub-address examples are used as real vectors.
-  Network prefix bytes (mainnet 18/19/42, stagenet 24/25/36, testnet 53/54/63) are protocol knowledge from
-  `cryptonote_config.h` in https://github.com/monero-project/monero; that file was NOT re-fetched in this review
-  (UNVERIFIED against the source, but the real mainnet vectors decode with the mainnet prefixes).
+  Network prefix bytes (mainnet `18`/`19`/`42`, stagenet `24`/`25`/`36`, testnet `53`/`54`/`63`) VERIFIED verbatim
+  on 2026-12-17 from https://github.com/monero-project/monero/blob/master/src/cryptonote_config.h
+  (`CRYPTONOTE_PUBLIC_ADDRESS_BASE58_PREFIX`, `CRYPTONOTE_PUBLIC_INTEGRATED_ADDRESS_BASE58_PREFIX`,
+  `CRYPTONOTE_PUBLIC_SUBADDRESS_BASE58_PREFIX` across `config`, `stagenet`, and `testnet` namespaces).
 - Dogecoin version bytes (mainnet P2PKH 30 / P2SH 22, testnet 113 / 196) from
   https://github.com/dogecoin/dogecoin `src/chainparams.cpp`; `MAX_MONEY = 10000000000 * COIN` from `src/amount.h`.
 
@@ -84,12 +102,12 @@ Policy decisions made explicit in tests:
 
 | Chain | Max atomic | Source |
 |---|---|---|
-| BTC | 21,000,000 * 1e8 | Bitcoin consensus supply cap (protocol knowledge; UNVERIFIED in this session) |
+| BTC | 21,000,000 * 1e8 | VERIFIED (2026-12-17): https://github.com/bitcoin/bitcoin/blob/master/src/consensus/amount.h (`COIN{100'000'000}`, `MAX_MONEY{21'000'000 * COIN}`) |
 | DOGE | 10,000,000,000 * 1e8 | Dogecoin `MAX_MONEY` in `src/amount.h` (VERIFIED, see above) |
 | ETH / BNB / ERC-20 | 2^256 - 1 | EVM uint256 (EIP-681 `uint256` parameter) |
-| SOL / SPL / XMR | 2^64 - 1 | u64 lamports / base units. SOL: protocol knowledge, https://solana.com/docs/references/terminology returned HTTP 429 (UNVERIFIED). XMR: protocol knowledge (UNVERIFIED) |
+| SOL / SPL / XMR | 2^64 - 1 | VERIFIED (2026-12-17): SOL lamports `pub lamports: u64` (`1 SOL = 1,000,000,000 lamports`) at https://solana.com/developers/docs/core/accounts/account-structure ; SPL `Account.amount: u64` & `Mint.supply: u64` at https://github.com/solana-program/token/blob/main/interface/src/state.rs and Token-2022 (`little-endian 64-bit unsigned integer`) at https://github.com/solana-labs/solana-program-library/blob/master/docs/src/token-2022.md ; XMR `MONEY_SUPPLY ((uint64_t)(-1))`, `CRYPTONOTE_DISPLAY_DECIMAL_POINT 12`, `COIN 1000000000000` at https://github.com/monero-project/monero/blob/master/src/cryptonote_config.h |
 | XRP | 1e17 drops | VERIFIED: https://xrpl.org/docs/references/protocol/data-types/currency-formats ("Maximum value 100000000000 (10^11) XRP. That's 100000000000000000 (10^17) drops") |
-| TRX / TRC-20 | TRX int64; TRC-20 uint256 | TRON protocol knowledge (UNVERIFIED) |
+| TRX / TRC-20 | TRX int64; TRC-20 uint256 | TRX `int64` VERIFIED (2026-12-17): https://github.com/tronprotocol/protocol/blob/master/English%20version%20of%20TRON%20Protocol%20document.md (`TransferContract { ... int64 amount = 3; }`, `Account { ... int64 balance = 4; }`). TRC-20 `uint256` PARAPHRASED (2026-12-17): search summaries of https://github.com/tronprotocol/tips/blob/master/tip-20.md and https://developers.tron.network/docs/trc20-contract-interaction (`transfer(address _to, uint256 _value)`, `balanceOf` returns `uint256`; direct browse blocked on both). |
 
 Decision on whitespace in decimal amount input: edges are trimmed once by the UI-facing parser; interior
 whitespace, signs, hex (`0x10`), exponents (`1e3`), non-ASCII digits (Arabic-Indic, fullwidth), `_`
@@ -111,11 +129,12 @@ Sources:
 - Monero `monero:` URI: `wallet2::make_uri` / `parse_uri_impl` in
   https://github.com/monero-project/monero `src/wallet/wallet2.cpp`. Parameters: `tx_payment_id` (deprecated),
   `tx_amount` (decimal), `recipient_name`, `tx_description`.
-- Solana Pay v1.1: https://solana.com/docs/tools/solana-pay/specification/version1-1 . PARAPHRASED only
-  (the page returned HTTP 429 / the spec site was blocked): `solana:<recipient>?amount=&spl-token=&reference=&label=&message=&memo=`,
-  several `reference` values allowed, `amount` in user units with a decimals rule. The Solana Pay URL has no
-  cluster field, so a devnet request cannot be expressed. The adapter therefore emits NO URI for devnet and
-  falls back to copy-address with a warning (previously it emitted a mainnet-shaped URI: bug U2).
+- Solana Pay Specification: VERIFIED verbatim on 2026-12-17 from
+  https://github.com/solana-foundation/pay/blob/main/typescript/packages/solana-pay/docs/src/SPEC.md :
+  `solana:<recipient>?amount=&spl-token=&reference=&label=&message=&memo=`, multiple 32-byte base58
+  `reference` keys allowed (on or off curve), `amount` in user units with leading `0` and no scientific notation,
+  and no cluster field. Because a devnet request cannot be expressed in the URL scheme, the adapter emits NO URI
+  for devnet and falls back to copy-address with a warning (previously it emitted a mainnet-shaped URI: bug U2).
 - XRPL and TRON have no standard payment URI that wallets agree on; the adapters hand off address, tag and amount
   for copy rather than inventing a scheme.
 - CAIP-2 namespace pages: https://namespaces.chainagnostic.org/ (xrpl, monero, tron).
@@ -191,13 +210,24 @@ worker report; results are reproducible with the same one-line edits).
 ### F9 destination list and sources
 
 - Allowlisted ERC-20 contracts, SPL mints and TRC-20 contracts (tokens sent to their own contract are locked): the registry's own allowlist.
-- EVM precompiles 0x01-0x09 (ecrecover, SHA-256, RIPEMD-160, identity, modexp EIP-198, alt_bn128 EIP-196/197, blake2f EIP-152), 0x0a (EIP-4844 point evaluation) and 0x0b-0x11 (EIP-2537, status Final: https://eips.ethereum.org/EIPS/eip-2537); zero address and `0x..dead`.
+- EVM precompiles (re-verified 2026-12-17):
+  - `0x01`-`0x04` (ecRecover, SHA2-256, RIPEMD-160, identity): PARAPHRASED (2026-12-17) from https://www.evm.codes/precompiled search summary (direct browse of `evm.codes` and `go-ethereum/core/vm/contracts.go` was blocked; `https://github.com/ethereum/yellowpaper/blob/master/Paper.tex` was fetched but truncated at 234 KB before Appendix E).
+  - `0x05` modexp: VERIFIED verbatim (2026-12-17), https://eips.ethereum.org/EIPS/eip-198 (Final).
+  - `0x06` alt_bn128 ECADD, `0x07` ECMUL, `0x08` Pairing check (EIP-196/197): VERIFIED verbatim (2026-12-17), https://eips.ethereum.org/EIPS/eip-1108 (Final; requires EIP-196 & EIP-197; specification table lists `0x06`, `0x07`, `0x08`).
+  - `0x09` BLAKE2 F: VERIFIED verbatim (2026-12-17), https://eips.ethereum.org/EIPS/eip-152 (Final).
+  - `0x0a` point evaluation: VERIFIED verbatim (2026-12-17), https://eips.ethereum.org/EIPS/eip-4844 (Final, `POINT_EVALUATION_PRECOMPILE_ADDRESS Bytes20(0x0A)`).
+  - `0x0b`-`0x11` BLS12-381: VERIFIED verbatim (2026-12-16), https://eips.ethereum.org/EIPS/eip-2537 (Final).
+  - Zero address (`0x00..00`) and `0x..dead`.
 - XRPL special accounts, https://xrpl.org/docs/concepts/accounts/addresses : ACCOUNT_ZERO `rrrrrrrrrrrrrrrrrrrrrhoLvTp`, ACCOUNT_ONE `rrrrrrrrrrrrrrrrrrrrBZbvji`, genesis `rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh` (derived from the public seed `masterpassphrase`), name-reservation `rrrrrrrrrrrrrrrrrNAMEtxvNvQ`, NaN `rrrrrrrrrrrrrrrrrrrn5RM1rHd`.
-- BTC/DOGE: all-zero hash160 and bech32 all-zero program; `1BitcoinEaterAddressDontSendf59kuE`.
-- Solana: system program (all-zero), Token program, Token-2022, Associated Token Account program, incinerator `1nc1nerator11111111111111111111111111111111`.
+- BTC/DOGE: all-zero hash160 and bech32 all-zero program; `1BitcoinEaterAddressDontSendf59kuE` (VERIFIED on block explorer 2026-12-17 at https://www.blockchain.com/explorer/addresses/btc/1BitcoinEaterAddressDontSendf59kuE — verbatim: `Base58 (P2PKH)`, `Burn`, `"This is a burn address."`; no formal BIP defines it, community burn address with valid Base58Check checksum).
+- Solana (ALL 5 VERIFIED verbatim 2026-12-17):
+  - System Program `11111111111111111111111111111111` and Incinerator `1nc1nerator11111111111111111111111111111111`: https://github.com/anza-xyz/solana-sdk/blob/master/sdk-ids/src/lib.rs (System Program also at https://solana.com/developers/docs/core/programs/builtin-programs).
+  - Token Program `TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`: https://www.solana-program.com/docs/token and https://solana.com/developers/docs/payments/how-payments-work.
+  - Token-2022 `TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb`: https://github.com/solana-labs/solana-program-library/blob/master/docs/src/token-2022.md and https://solana.com/developers/docs/payments/how-payments-work.
+  - Associated Token Account `ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL`: https://www.solana-program.com/docs/associated-token-account.
 - TRON: accounts whose first 19 payload bytes are zero (precompile-style range) and zero address.
 
-UNVERIFIED against a primary source in this session: the Bitcoin Eater address (community knowledge; the bitcoin.it page returned 404), the Solana program/incinerator addresses (solana.com returned HTTP 429), and the 0x01-0x0a precompile numbers (protocol knowledge, only EIP-2537 was re-fetched). The list is deliberately small; add entries only with a cited source.
+Residual non-verbatim items after 2026-12-17 primary-source pass: EVM Frontier precompiles `0x01`-`0x04` (PARAPHRASED via `evm.codes` search summary), TRC-20 `uint256` (PARAPHRASED via `tip-20.md` / TRON developer docs search summaries), USDT@solana decimals `6` (PARAPHRASED via Solana Explorer / Solscan search summaries; issuer page `tether.to/en/supported-protocols/` omits decimals for all three USDT chains), and `1BitcoinEaterAddressDontSendf59kuE` (verified on Blockchain.com explorer as a community burn address; no formal BIP exists). The list is deliberately small; add entries only with a cited source.
 
 ### Needs changing outside W1's ownership (status at integration head)
 

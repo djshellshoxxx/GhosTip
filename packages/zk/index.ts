@@ -21,11 +21,39 @@ function scalarToHex(s: bigint): string {
   return modN(s).toString(16).padStart(64, '0');
 }
 
+function normalizeScalarHex(h: string): string | null {
+  if (typeof h !== 'string' || !/^[0-9a-fA-F]{64}$/.test(h)) return null;
+  return h.toLowerCase();
+}
+
+function normalizePointHex(h: string): string | null {
+  if (typeof h !== 'string' || !/^[0-9a-fA-F]{66}$/.test(h)) return null;
+  return h.toLowerCase();
+}
+
 function hexToScalarStrict(h: string): bigint | null {
   if (typeof h !== 'string' || !/^[0-9a-f]{64}$/.test(h)) return null;
   const v = BigInt('0x' + h);
   if (v < 0n || v >= N) return null;
   return v;
+}
+
+function ctEqualBytesMask(a: Uint8Array, b: Uint8Array): number {
+  if (a.length !== b.length) return 0;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a[i]! ^ b[i]!;
+  }
+  return (diff - 1) >> 31;
+}
+
+/**
+ * Branchless modulo-m wraparound for 0 <= x < 2*m (m < 2^30) avoiding hardware Div/Mod on secret ring indices.
+ */
+function wrapRingIndex(x: number, m: number): number {
+  const diff = (x - m) | 0;
+  const mask = diff >> 31;
+  return (diff + (m & mask)) | 0;
 }
 
 function randomScalarNonZero(): bigint {
@@ -88,6 +116,7 @@ function hashToPoint(label: string) {
 const H = hashToPoint('GhosTip-Pedersen-H-v1');
 
 function mulPoint(pt: typeof G, scalar: bigint) {
+  if (pt.equals(Point.ZERO)) return Point.ZERO;
   const s = modN(scalar);
   if (s === 0n) return Point.ZERO;
   return pt.multiply(s);
@@ -191,19 +220,21 @@ export function createPedersenCommitment(valueAtomic: bigint, blindingScalar?: b
 }
 
 export function proveCommitmentOpening(secret: PedersenCommitmentSecret, context: string): OpeningProof {
-  const r = hexToScalarStrict(secret.blindingHex);
+  const blindLower = normalizeScalarHex(secret?.blindingHex);
+  const r = blindLower !== null ? hexToScalarStrict(blindLower) : null;
   if (r === null || r === 0n) throw new Error('Invalid blinding scalar.');
   if (secret.valueAtomic < 0n || secret.valueAtomic >= N) {
     throw new Error('Commitment value out of scalar field range.');
   }
-  if (secret.commitmentHex !== pointToHex(mulPoint(G, secret.valueAtomic).add(mulPoint(H, r)))) {
+  const commitLower = normalizePointHex(secret?.commitmentHex);
+  if (commitLower === null || commitLower !== pointToHex(mulPoint(G, secret.valueAtomic).add(mulPoint(H, r)))) {
     throw new Error('Commitment point does not match committed value and blinding scalar.');
   }
   const kv = randomScalarNonZero();
   const kr = randomScalarNonZero();
   const A = mulPoint(G, kv).add(mulPoint(H, kr));
   const aHex = pointToHex(A);
-  const e = hashToScalar('GhosTip-ZK-Open-v1', context, secret.commitmentHex.toLowerCase(), aHex);
+  const e = hashToScalar('GhosTip-ZK-Open-v1', context, commitLower, aHex);
   const sv = modN(kv + e * secret.valueAtomic);
   const sr = modN(kr + e * r);
   return {
@@ -220,13 +251,15 @@ export function verifyCommitmentOpening(
   context: string
 ): boolean {
   if (!proof || proof.schema !== 'ghostip.zk-opening.v1') return false;
-  const C = hexToPointStrict(commitmentHex);
+  const commitLower = normalizePointHex(commitmentHex);
+  if (commitLower === null) return false;
+  const C = hexToPointStrict(commitLower);
   const A = hexToPointStrict(proof.noncePointHex);
   const sv = hexToScalarStrict(proof.svHex);
   const sr = hexToScalarStrict(proof.srHex);
   if (!C || !A || sv === null || sr === null || C.equals(Point.ZERO) || A.equals(Point.ZERO)) return false;
 
-  const e = hashToScalar('GhosTip-ZK-Open-v1', context, commitmentHex, proof.noncePointHex);
+  const e = hashToScalar('GhosTip-ZK-Open-v1', context, commitLower, proof.noncePointHex);
   const lhs = mulPoint(G, sv).add(mulPoint(H, sr));
   const rhs = A.add(mulPoint(C, e));
   return lhs.equals(rhs);
@@ -244,23 +277,31 @@ export function proveConservation(
   let sumOutV = 0n;
   let sumInR = 0n;
   let sumOutR = 0n;
+  const inLowers: string[] = [];
+  const outLowers: string[] = [];
   for (const x of inputs) {
-    const rx = hexToScalarStrict(x.blindingHex);
+    const blindLower = normalizeScalarHex(x?.blindingHex);
+    const rx = blindLower !== null ? hexToScalarStrict(blindLower) : null;
     if (rx === null) throw new Error('Invalid input blinding scalar.');
     if (x.valueAtomic < 0n || x.valueAtomic >= N) throw new Error('Input value out of scalar range.');
-    if (x.commitmentHex !== pointToHex(mulPoint(G, x.valueAtomic).add(mulPoint(H, rx)))) {
+    const commitLower = normalizePointHex(x?.commitmentHex);
+    if (commitLower === null || commitLower !== pointToHex(mulPoint(G, x.valueAtomic).add(mulPoint(H, rx)))) {
       throw new Error('Input commitment point does not match committed value and blinding scalar.');
     }
+    inLowers.push(commitLower);
     sumInV += x.valueAtomic;
     sumInR = modN(sumInR + rx);
   }
   for (const y of outputs) {
-    const ry = hexToScalarStrict(y.blindingHex);
+    const blindLower = normalizeScalarHex(y?.blindingHex);
+    const ry = blindLower !== null ? hexToScalarStrict(blindLower) : null;
     if (ry === null) throw new Error('Invalid output blinding scalar.');
     if (y.valueAtomic < 0n || y.valueAtomic >= N) throw new Error('Output value out of scalar range.');
-    if (y.commitmentHex !== pointToHex(mulPoint(G, y.valueAtomic).add(mulPoint(H, ry)))) {
+    const commitLower = normalizePointHex(y?.commitmentHex);
+    if (commitLower === null || commitLower !== pointToHex(mulPoint(G, y.valueAtomic).add(mulPoint(H, ry)))) {
       throw new Error('Output commitment point does not match committed value and blinding scalar.');
     }
+    outLowers.push(commitLower);
     sumOutV += y.valueAtomic;
     sumOutR = modN(sumOutR + ry);
   }
@@ -271,6 +312,9 @@ export function proveConservation(
     throw new Error('Cannot prove conservation: input and output amounts are not equal.');
   }
   const deltaR = modN(sumInR - sumOutR);
+  if (deltaR === 0n) {
+    throw new Error('Cannot prove conservation: input and output blinding sums cancelled to zero; re-blind a commitment.');
+  }
   const k = randomScalarNonZero();
   const A = mulPoint(H, k);
   const aHex = pointToHex(A);
@@ -279,8 +323,8 @@ export function proveConservation(
   const e = hashToScalar(
     'GhosTip-ZK-Conserve-v1',
     context,
-    inputs.map((i) => i.commitmentHex.toLowerCase()).join(','),
-    outputs.map((o) => o.commitmentHex.toLowerCase()).join(','),
+    inLowers.join(','),
+    outLowers.join(','),
     dHex,
     aHex
   );
@@ -307,26 +351,35 @@ export function verifyConservation(
   if (!A || s === null || A.equals(Point.ZERO)) return false;
 
   let sumIn = Point.ZERO;
+  const inLowers: string[] = [];
   for (const h of inputCommitmentsHex) {
-    const pt = hexToPointStrict(h);
+    const lower = normalizePointHex(h);
+    if (lower === null) return false;
+    const pt = hexToPointStrict(lower);
     if (!pt || pt.equals(Point.ZERO)) return false;
+    inLowers.push(lower);
     sumIn = sumIn.add(pt);
   }
   let sumOut = Point.ZERO;
+  const outLowers: string[] = [];
   for (const h of outputCommitmentsHex) {
-    const pt = hexToPointStrict(h);
+    const lower = normalizePointHex(h);
+    if (lower === null) return false;
+    const pt = hexToPointStrict(lower);
     if (!pt || pt.equals(Point.ZERO)) return false;
+    outLowers.push(lower);
     sumOut = sumOut.add(pt);
   }
   if (sumIn.equals(Point.ZERO) || sumOut.equals(Point.ZERO)) return false;
 
   const D = sumIn.subtract(sumOut);
+  if (D.equals(Point.ZERO)) return false;
   const dHex = pointToHex(D);
   const e = hashToScalar(
     'GhosTip-ZK-Conserve-v1',
     context,
-    inputCommitmentsHex.join(','),
-    outputCommitmentsHex.join(','),
+    inLowers.join(','),
+    outLowers.join(','),
     dHex,
     proof.noncePointHex
   );
@@ -359,83 +412,89 @@ export function proveTierThreshold(
   if (diff < 0n || diff > maxDiff) {
     throw new Error(`Committed amount does not satisfy threshold range [0, 2^${bits}-1] above tierMin.`);
   }
-  const totalR = hexToScalarStrict(secret.blindingHex);
+  const blindLower = normalizeScalarHex(secret?.blindingHex);
+  const totalR = blindLower !== null ? hexToScalarStrict(blindLower) : null;
   if (totalR === null || totalR === 0n) {
     throw new Error('Invalid blinding scalar for tier threshold proof.');
   }
-  const commitPt = hexToPointStrict(secret.commitmentHex);
-  if (!commitPt || commitPt.equals(Point.ZERO)) {
+  const commitLower = normalizePointHex(secret?.commitmentHex);
+  const commitPt = commitLower !== null ? hexToPointStrict(commitLower) : null;
+  if (!commitPt || commitPt.equals(Point.ZERO) || commitLower === null) {
     throw new Error('Invalid commitment point.');
   }
-  if (secret.commitmentHex !== pointToHex(mulPoint(G, secret.valueAtomic).add(mulPoint(H, totalR)))) {
+  if (commitLower !== pointToHex(mulPoint(G, secret.valueAtomic).add(mulPoint(H, totalR)))) {
     throw new Error('Commitment point does not match committed value and blinding scalar.');
   }
 
   // Choose non-zero random blindings for bits 1..bits-1, then bind r_0 so sum(2^i * r_i) == totalR (mod N)
   const bitBlindings: bigint[] = new Array(bits);
-  while (true) {
-    let weightedSum = 0n;
-    for (let i = 1; i < bits; i++) {
-      const ri = randomScalarNonZero();
-      bitBlindings[i] = ri;
-      weightedSum = modN(weightedSum + (1n << BigInt(i)) * ri);
+  try {
+    while (true) {
+      let weightedSum = 0n;
+      for (let i = 1; i < bits; i++) {
+        const ri = randomScalarNonZero();
+        bitBlindings[i] = ri;
+        weightedSum = modN(weightedSum + (1n << BigInt(i)) * ri);
+      }
+      const r0 = modN(totalR - weightedSum);
+      if (r0 !== 0n) {
+        bitBlindings[0] = r0;
+        break;
+      }
     }
-    const r0 = modN(totalR - weightedSum);
-    if (r0 !== 0n) {
-      bitBlindings[0] = r0;
-      break;
+
+    const tierStr = tierMinAtomic.toString();
+    const bitProofs: BitOrProof[] = [];
+    for (let i = 0; i < bits; i++) {
+      const bit = (diff >> BigInt(i)) & 1n;
+      const ri = bitBlindings[i]!;
+      const isOne = bit === 1n;
+
+      // Constant sequence of EC operations for bit=0 and bit=1 (avoid mulPoint(G, 0n) short-circuit)
+      const hPart = mulPoint(H, ri);
+      const c0Pt = hPart;
+      const c1Pt = hPart.add(G);
+      const Ci = isOne ? c1Pt : c0Pt;
+      const ciHex = pointToHex(Ci);
+      const CiMinusG = Ci.subtract(G);
+
+      const k = randomScalarNonZero();
+      const fakeC = randomScalarNonZero();
+      const fakeS = randomScalarNonZero();
+
+      const Areal = mulPoint(H, k);
+      const fakeBase = isOne ? Ci : CiMinusG;
+      const Afake = mulPoint(H, fakeS).subtract(mulPoint(fakeBase, fakeC));
+      const a0Hex = pointToHex(isOne ? Afake : Areal);
+      const a1Hex = pointToHex(isOne ? Areal : Afake);
+      const c = hashToScalar('GhosTip-ZK-BitOR-v1', context, commitLower, tierStr, String(i), ciHex, a0Hex, a1Hex);
+      const cReal = modN(c - fakeC);
+      const sReal = modN(k + cReal * ri);
+      const c0 = isOne ? fakeC : cReal;
+      const c1 = isOne ? cReal : fakeC;
+      const s0 = isOne ? fakeS : sReal;
+      const s1 = isOne ? sReal : fakeS;
+
+      bitProofs.push({
+        bitCommitmentHex: ciHex,
+        a0Hex,
+        a1Hex,
+        c0Hex: scalarToHex(c0),
+        c1Hex: scalarToHex(c1),
+        s0Hex: scalarToHex(s0),
+        s1Hex: scalarToHex(s1),
+      });
     }
+
+    return {
+      schema: 'ghostip.zk-tier-threshold.v1',
+      bits,
+      tierMinAtomic: tierStr,
+      bitProofs,
+    };
+  } finally {
+    bitBlindings.fill(0n);
   }
-
-  const tierStr = tierMinAtomic.toString();
-  const bitProofs: BitOrProof[] = [];
-  for (let i = 0; i < bits; i++) {
-    const bit = (diff >> BigInt(i)) & 1n;
-    const ri = bitBlindings[i]!;
-    const isOne = bit === 1n;
-
-    // Constant sequence of EC operations for bit=0 and bit=1 (avoid mulPoint(G, 0n) short-circuit)
-    const hPart = mulPoint(H, ri);
-    const c0Pt = hPart;
-    const c1Pt = hPart.add(G);
-    const Ci = isOne ? c1Pt : c0Pt;
-    const ciHex = pointToHex(Ci);
-    const CiMinusG = Ci.subtract(G);
-
-    const k = randomScalarNonZero();
-    const fakeC = randomScalarNonZero();
-    const fakeS = randomScalarNonZero();
-
-    const Areal = mulPoint(H, k);
-    const fakeBase = isOne ? Ci : CiMinusG;
-    const Afake = mulPoint(H, fakeS).subtract(mulPoint(fakeBase, fakeC));
-    const a0Hex = pointToHex(isOne ? Afake : Areal);
-    const a1Hex = pointToHex(isOne ? Areal : Afake);
-    const c = hashToScalar('GhosTip-ZK-BitOR-v1', context, secret.commitmentHex, tierStr, String(i), ciHex, a0Hex, a1Hex);
-    const cReal = modN(c - fakeC);
-    const sReal = modN(k + cReal * ri);
-    const c0 = isOne ? fakeC : cReal;
-    const c1 = isOne ? cReal : fakeC;
-    const s0 = isOne ? fakeS : sReal;
-    const s1 = isOne ? sReal : fakeS;
-
-    bitProofs.push({
-      bitCommitmentHex: ciHex,
-      a0Hex,
-      a1Hex,
-      c0Hex: scalarToHex(c0),
-      c1Hex: scalarToHex(c1),
-      s0Hex: scalarToHex(s0),
-      s1Hex: scalarToHex(s1),
-    });
-  }
-
-  return {
-    schema: 'ghostip.zk-tier-threshold.v1',
-    bits,
-    tierMinAtomic: tierStr,
-    bitProofs,
-  };
 }
 
 export function verifyTierThreshold(
@@ -450,7 +509,9 @@ export function verifyTierThreshold(
   if (proof.tierMinAtomic !== tierMinAtomic.toString()) return false;
   if (!Array.isArray(proof.bitProofs) || proof.bitProofs.length !== proof.bits) return false;
 
-  const C = hexToPointStrict(commitmentHex);
+  const commitLower = normalizePointHex(commitmentHex);
+  if (commitLower === null) return false;
+  const C = hexToPointStrict(commitLower);
   if (!C || C.equals(Point.ZERO)) return false;
 
   const tierStr = tierMinAtomic.toString();
@@ -483,7 +544,7 @@ export function verifyTierThreshold(
     const cExpected = hashToScalar(
       'GhosTip-ZK-BitOR-v1',
       context,
-      commitmentHex,
+      commitLower,
       tierStr,
       String(i),
       bp.bitCommitmentHex,
@@ -526,19 +587,20 @@ export function proveBalanceThreshold(
   let totalV = 0n;
   let totalR = 0n;
   for (const c of commitments) {
-    const cKey = String(c?.commitmentHex ?? '').toLowerCase();
-    const cPt = hexToPointStrict(cKey);
-    if (!cPt || cPt.equals(Point.ZERO)) {
+    const cKey = normalizePointHex(c?.commitmentHex);
+    const cPt = cKey !== null ? hexToPointStrict(cKey) : null;
+    if (!cPt || cPt.equals(Point.ZERO) || cKey === null) {
       throw new Error('Invalid commitment point in balance threshold proof.');
     }
     if (seenCommitments.has(cKey)) {
       throw new Error('Duplicate commitment prohibited in balance threshold proof.');
     }
     seenCommitments.add(cKey);
-    const r = hexToScalarStrict(c.blindingHex);
+    const blindLower = normalizeScalarHex(c?.blindingHex);
+    const r = blindLower !== null ? hexToScalarStrict(blindLower) : null;
     if (r === null || r === 0n) throw new Error('Invalid blinding scalar in commitment.');
     if (c.valueAtomic < 0n || c.valueAtomic >= N) throw new Error('Commitment value out of scalar range.');
-    if (c.commitmentHex !== pointToHex(mulPoint(G, c.valueAtomic).add(mulPoint(H, r)))) {
+    if (cKey !== pointToHex(mulPoint(G, c.valueAtomic).add(mulPoint(H, r)))) {
       throw new Error('Commitment point does not match committed value and blinding scalar.');
     }
     totalV += c.valueAtomic;
@@ -580,11 +642,11 @@ export function verifyBalanceThreshold(
   const seenCommitments = new Set<string>();
   let Csum = Point.ZERO;
   for (const h of commitmentHexes) {
-    if (typeof h !== 'string') return false;
-    const lower = h.toLowerCase();
+    const lower = normalizePointHex(h);
+    if (lower === null) return false;
     if (seenCommitments.has(lower)) return false;
     seenCommitments.add(lower);
-    const pt = hexToPointStrict(h);
+    const pt = hexToPointStrict(lower);
     if (!pt || pt.equals(Point.ZERO)) return false;
     Csum = Csum.add(pt);
   }
@@ -682,7 +744,8 @@ export function buildMerkleRoot(leavesHex: readonly string[]): string {
  * nullifier point I = sk * H(campaignId) preventing double-votes while unlinking votes across campaigns.
  */
 function deriveMemberLeaf(secretKeyHex: string): string {
-  const sk = hexToScalarStrict(secretKeyHex.toLowerCase());
+  const skLower = normalizeScalarHex(secretKeyHex);
+  const sk = skLower !== null ? hexToScalarStrict(skLower) : null;
   if (sk === null || sk === 0n) throw new Error('Invalid member secret key.');
   return pointToHex(mulPoint(G, sk));
 }
@@ -695,14 +758,32 @@ export function proveAnonymousVote(input: {
 }): AnonymousVoteProof {
   if (!input.campaignId || !input.campaignId.trim()) throw new Error('Campaign ID is required.');
   if (!input.choice || !input.choice.trim()) throw new Error('Vote choice is required.');
-  const sk = hexToScalarStrict(input.secretKeyHex.toLowerCase());
+  const skLower = normalizeScalarHex(input.secretKeyHex);
+  const sk = skLower !== null ? hexToScalarStrict(skLower) : null;
   if (sk === null || sk === 0n) throw new Error('Invalid voter secret key.');
   const myPubHex = pointToHex(mulPoint(G, sk));
-  const ring = input.memberLeaves.map((l) => l.toLowerCase());
-  if (ring.length < 2) throw new Error('Anonymous voting ring requires at least 2 distinct members.');
+  const ring = input.memberLeaves.map((l) => {
+    const lower = normalizePointHex(l);
+    if (lower === null) throw new Error('Invalid public key point in membership ring.');
+    return lower;
+  });
+  if (ring.length < 2 || ring.length > 0x3fffffff) {
+    throw new Error('Anonymous voting ring requires at least 2 distinct members.');
+  }
   if (new Set(ring).size !== ring.length) throw new Error('Duplicate public keys are prohibited in LSAG voting ring.');
 
-  const signerIdx = ring.indexOf(myPubHex);
+  // Full-ring scan avoids early-exit indexOf timing leak on secret signerIdx
+  const myPubBytes = utf8.decode(myPubHex);
+  let signerIdx = -1;
+  try {
+    for (let i = 0; i < ring.length; i++) {
+      const entryBytes = utf8.decode(ring[i]!);
+      const match = ctEqualBytesMask(entryBytes, myPubBytes);
+      signerIdx = (i & match) | (signerIdx & ~match);
+    }
+  } finally {
+    myPubBytes.fill(0);
+  }
   if (signerIdx < 0) throw new Error('Voter public key is not a member of the authorized ring.');
 
   const m = ring.length;
@@ -723,7 +804,7 @@ export function proveAnonymousVote(input: {
 
   const Lstart = mulPoint(G, k);
   const Rstart = mulPoint(Hcamp, k);
-  c[(signerIdx + 1) % m] = hashToScalar(
+  c[wrapRingIndex(signerIdx + 1, m)] = hashToScalar(
     'GhosTip-LSAG-v1',
     input.campaignId,
     root,
@@ -734,11 +815,11 @@ export function proveAnonymousVote(input: {
   );
 
   for (let step = 1; step < m; step++) {
-    const idx = (signerIdx + step) % m;
+    const idx = wrapRingIndex(signerIdx + step, m);
     s[idx] = randomScalarNonZero();
     const Li = mulPoint(G, s[idx]!).add(mulPoint(ringPoints[idx]!, c[idx]!));
     const Ri = mulPoint(Hcamp, s[idx]!).add(mulPoint(I, c[idx]!));
-    c[(idx + 1) % m] = hashToScalar(
+    c[wrapRingIndex(idx + 1, m)] = hashToScalar(
       'GhosTip-LSAG-v1',
       input.campaignId,
       root,
@@ -775,12 +856,15 @@ export function verifyAnonymousVote(
   if (!Array.isArray(proof.ringPublicKeysHex) || proof.ringPublicKeysHex.length < 2) return false;
   if (!Array.isArray(proof.responsesHex) || proof.responsesHex.length !== proof.ringPublicKeysHex.length) return false;
 
+  const expectedRootLower = normalizeScalarHex(expectedRingRootHex);
+  if (expectedRootLower === null) return false;
+
   const ringLower = proof.ringPublicKeysHex.map((k) => (typeof k === 'string' ? k : ''));
   if (ringLower.some((k) => !/^[0-9a-f]{66}$/.test(k))) return false;
   if (new Set(ringLower).size !== ringLower.length) return false;
 
   const actualRoot = buildMerkleRoot(ringLower);
-  if (actualRoot !== expectedRingRootHex) return false;
+  if (ctEqualBytesMask(utf8.decode(actualRoot), utf8.decode(expectedRootLower)) !== -1) return false;
 
   const I = hexToPointStrict(proof.nullifierHex);
   const c0 = hexToScalarStrict(proof.c0Hex);

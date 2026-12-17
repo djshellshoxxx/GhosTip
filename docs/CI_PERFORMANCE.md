@@ -249,6 +249,16 @@ Cost: runner minutes on a pull request go from about 2.2 to about 4.2 (scope 0.1
 On `main` they are about 12 (scope 0.2, journeys 1.9, flows 1.5 + 2.4 + 2.3 plus the regressions step at about 0.8, 1.0 and 1.0, aggregate 0.2; estimate). Cache: the browser cache key includes the browser (`...-all-...` for `journeys`,
 `...-chromium-...` and so on for `flows`), so a `flows` leg restores only its own engine.
 
+**Measured first real `main` push run (2026-12-17, PR #6 merge commit `45c3da6`):**
+- `GhosTip CI and GitHub Pages` ([Run 49995923120](https://github.com/djshellshoxxx/GhosTip/actions/runs/49995923120)): `verify` **43 s** (`1987 pass, 0 fail, 1 skipped`), `deploy` **9 s** -> live at `https://djshellshoxxx.github.io/GhosTip/`.
+- `GhosTip browser qualification` ([Run 49995923927](https://github.com/djshellshoxxx/GhosTip/actions/runs/49995923927)): total wall time **3 min 20 s** (`06:54:11Z -> 06:57:31Z`):
+  - `Classify change scope`: **3 s**
+  - `Journeys and offline standalone download (Chromium, Firefox and WebKit)`: **2 min 8 s**
+  - `UI flows and accessibility audit (chromium)`: **2 min 57 s** (`195` UI flows, `36` a11y states / `6,968` text nodes / `0` violations, `146` UI regressions + `3` server, `23/23` privacy browser tests)
+  - `UI flows and accessibility audit (firefox)`: **3 min 5 s** (`195` UI flows, `36` a11y states / `6,960` text nodes / `0` violations, `146` UI regressions + `3` server)
+  - `UI flows and accessibility audit (webkit)`: **3 min 10 s** (`194` UI flows, `36` a11y states / `6,961` text nodes / `0` violations, `146` UI regressions + `3` server)
+  - `Chromium, Firefox and WebKit (local fixtures)` aggregate: **2 s** (PASS)
+
 **Found while measuring (not a CI-file defect):** on the merged tree before `8f3493e` the real run `49744834361` failed at "Verify the offline standalone
 download at 320px" because `run_mobile_standalone.py` filled `#studio-default-amount`, which W3's progressive disclosure had put into a
 collapsed `<details>`. Reproduced locally (30 s timeout), a one-line `details.open = true` made all three engines pass; the lead has fixed it on the

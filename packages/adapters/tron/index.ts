@@ -83,6 +83,7 @@ export const tronAdapter: ChainAdapter = {
   createPaymentRequest(params: CreateRequestParams): PaymentRequest {
     const { pair, net, validation, recipient, amountDecimal } = requireValidPairAndTarget(params);
     const isTrc20 = pair.namespace === 'trc20';
+    const memo = params.target.memo?.trim() || undefined;
 
     const warnings = [...validation.warnings];
     if (isTrc20) {
@@ -103,6 +104,7 @@ export const tronAdapter: ChainAdapter = {
       amountAtomic: params.amountAtomic.toString(),
       amountDecimal,
       contractOrMint: pair.contractOrMint,
+      ...(memo ? { memo } : {}),
       copyFallbackRequired: true,
       walletAction: {
         kind: 'tronlink',

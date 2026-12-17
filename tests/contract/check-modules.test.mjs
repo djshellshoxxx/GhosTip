@@ -832,15 +832,18 @@ test('(D1) package.json "test" glob covers tests/contract, and a workflow runs t
 // Real repository contract
 // ---------------------------------------------------------------------------
 
-test('real repository: module graph is clean (no errors) on every run, and the best of three runs is fast', async () => {
-  // Correctness is asserted on all three runs; only the timing uses the minimum, so a loaded CI machine cannot make
-  // the test flaky while a genuinely slow checker (seconds, not hundreds of milliseconds) still fails it.
+test('real repository: module graph is clean (0 errors, 0 warnings) on every run, and the best of three runs is fast', async () => {
+  // Correctness (0 errors, 0 warnings) is asserted on all three runs; only timing uses the minimum of three runs
+  // against a 4000 ms ceiling (relaxed from the earlier load-sensitive 2 s single-run budget that flaked at 2.2 s
+  // under load average 15-60; see docs/QA_REPORT.md §7). Parallel esbuild transforms, cached extractExports and
+  // the reused lazy TypeScript 7 AST server keep warm runs ~340-400 ms (~10x headroom) while catching regressions.
   const timings = [];
   for (let i = 0; i < 3; i++) {
     const t0 = performance.now();
     const res = await checkModules({ root: REPO_ROOT });
     timings.push(performance.now() - t0);
     assert.deepEqual(res.errors, [], res.errors.map((e) => `${e.code} ${e.module}: ${e.message}`).join('\n'));
+    assert.deepEqual(res.warnings, [], res.warnings.map((w) => `${w.code} ${w.module}: ${w.message}`).join('\n'));
   }
   const best = Math.min(...timings);
   assert.ok(best < 4000, `best of three checks took ${best.toFixed(0)} ms (${timings.map((t) => t.toFixed(0)).join(', ')})`);
@@ -908,6 +911,20 @@ test('(SEAM-8) docs/MODULES.md lists exactly the ERRORS_GAP warnings the checker
   }
   assert.deepEqual(documented, actual, 'update the gap table in docs/MODULES.md section 6.2 (or fix the manifest errors[])');
   assert.deepEqual(res.warnings.filter((x) => x.code === 'ERRORS_DUPLICATE'), [], 'a shipped manifest has near-duplicate errors[] bullets');
+});
+
+test('docs/MODULES.md and ADR-0006 explicitly document every GLOBALTHIS_EXEMPT file and the TypeScript AST pass', async () => {
+  const { GLOBALTHIS_EXEMPT } = await import('../../tools/check-modules.mjs');
+  const md = readFileSync(join(REPO_ROOT, 'docs/MODULES.md'), 'utf8');
+  const adr = readFileSync(join(REPO_ROOT, 'docs/adr/0006-portable-modules-and-sdk-suitability.md'), 'utf8');
+  for (const file of Object.keys(GLOBALTHIS_EXEMPT)) {
+    assert.ok(md.includes(`\`${file}\``), `docs/MODULES.md must explicitly document GLOBALTHIS_EXEMPT file ${file}`);
+    assert.ok(adr.includes(`\`${file}\``), `ADR-0006 must explicitly document GLOBALTHIS_EXEMPT file ${file}`);
+  }
+  assert.doesNotMatch(md, /There is no AST here|The checker has no AST/, 'docs/MODULES.md must not retain stale no-AST claims');
+  assert.doesNotMatch(adr, /\(no AST, string-built code\)/, 'ADR-0006 must not retain stale no-AST claims');
+  assert.match(md, /INDIRECT_GLOBAL/);
+  assert.match(md, /DYNAMIC_CODE/);
 });
 
 test('real repository: every package directory has a manifest and the foundation modules are leaves/near-leaves', async () => {
