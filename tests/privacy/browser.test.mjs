@@ -5,8 +5,9 @@
 // Engine: GHOSTIP_PRIVACY_BROWSER=chromium (default) | firefox | webkit (Wave 8: CI runs all three, one per matrix leg).
 // Chromium maps the test host names (insecure.test, *.b32.i2p) to loopback with --host-resolver-rules; Firefox and WebKit have no
 // such switch, so they are launched with an HTTP proxy that IS the loopback test server (it serves absolute-form requests itself, so
-// no request can leave the machine and the Host header the app sees is the same). A test that depends on one engine's behaviour is
-// skipped on the others with the reason in its skip message (see ENGINE_SKIPS below); everything else must pass on all three.
+// no request can leave the machine and the Host header the app sees is the same). Every test runs on all three engines; the two
+// engine differences (Firefox emits no file:// request events; WebKit cannot navigate to file:// while offline) are handled inline
+// in the offline test with the reason documented there. No test is skipped per engine.
 //
 // What is real here: the engine's real secure-context logic (http://insecure.test is NOT a secure context, exactly
 // like a plain-http I2P eepsite), real CSP enforcement, real sandboxed iframes, real IndexedDB.
@@ -36,17 +37,6 @@ try {
   skipReason = `node playwright not resolvable (${e.code ?? e.message})`;
 }
 skipReason = announceBrowserSkip(`browser privacy tests (${ENGINE_LABEL})`, skipReason, test, assert.fail);
-
-/**
- * Per-test engine skips. Each entry names the engines the test cannot run on and WHY (the reason is printed in the TAP skip
- * line, so a skipped engine is always visible in the CI log). Keep this list short: a skip is a coverage hole, not a fix.
- */
-const ENGINE_SKIPS = new Map();
-/** node:test options for a test: `{ skip: '<engine>: <reason>' }` on an engine listed in ENGINE_SKIPS, otherwise `{}`. */
-const on = (title) => {
-  const entry = ENGINE_SKIPS.get(title);
-  return entry && entry.engines.includes(ENGINE) ? { skip: `${ENGINE_LABEL}: ${entry.reason}` } : {};
-};
 
 const BTC_ADDR = 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4';
 const XRP_ADDR = 'rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe';
@@ -363,10 +353,15 @@ describe(`browser privacy (${ENGINE_LABEL}, loopback only)`, { skip: skipReason 
   });
 
   test('offline operation: index.html opened from file:// with the network disabled still generates embeds + QR; only file: requests', async () => {
-    const { context, page, external, pageErrors } = await newPage({ offline: true });
+    // WebKit (Playwright 1.62 in CI) fails the file:// navigation itself in an offline context ("WebKit encountered an internal
+    // error", run 50022556561), so on WebKit the page is loaded with the route guard armed (any http/ws request lands in `external`
+    // and is aborted) and the context goes offline before the first interaction. Chromium and Firefox are offline from the start.
+    const offlineAfterLoad = ENGINE === 'webkit';
+    const { context, page, external, pageErrors } = await newPage({ offline: !offlineAfterLoad });
     const reqs = [];
     context.on('request', (r) => reqs.push(r.url()));
     await page.goto(`file://${ROOT}index.html`);
+    if (offlineAfterLoad) await context.setOffline(true);
     await page.selectOption('#studio-asset', 'BTC');
     await page.fill('#studio-address', BTC_ADDR);
     await page.click('#generate-widget-btn');
