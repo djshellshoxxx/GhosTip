@@ -326,12 +326,32 @@ export function buildManualRecurringReminder(input: {
   };
 }
 
+const ZERO_32 = new Uint8Array(32);
+
+/**
+ * Pure-ES2022 constant-time byte-slice equality (browser + Node portable, zero node:crypto dependency).
+ * Always traverses every byte when lengths match so timing does not leak prefix similarity.
+ */
+export function ctEqualBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (!(a instanceof Uint8Array) || !(b instanceof Uint8Array)) return false;
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a[i]! ^ b[i]!;
+  }
+  return diff === 0;
+}
+
 export function generateMessagingKeypair(): MessagingKeypair {
   const { secretKey, publicKey } = x25519.keygen();
-  return {
-    privateKeyHex: hex.encode(secretKey),
-    publicKeyHex: hex.encode(publicKey),
-  };
+  try {
+    return {
+      privateKeyHex: hex.encode(secretKey),
+      publicKeyHex: hex.encode(publicKey),
+    };
+  } finally {
+    secretKey.fill(0);
+  }
 }
 
 export async function encryptForSupporter(
@@ -342,10 +362,13 @@ export async function encryptForSupporter(
   const recipientPub = hex.decode(recipientPublicKeyHex);
   if (recipientPub.length !== 32) throw new Error('Invalid X25519 recipient public key length.');
   const eph = x25519.keygen();
-  const shared = x25519.getSharedSecret(eph.secretKey, recipientPub);
-  let aesKeyBytes = new Uint8Array(0);
+  let shared: Uint8Array = new Uint8Array(0);
+  let aesKeyBytes: Uint8Array = new Uint8Array(0);
+  let plaintextBytes: Uint8Array = new Uint8Array(0);
   try {
-    if (shared.every((b) => b === 0)) {
+    shared = x25519.getSharedSecret(eph.secretKey, recipientPub);
+    // Constant-time RFC 7748 all-zero shared-secret check (avoids short-circuiting like every((b) => b === 0))
+    if (ctEqualBytes(shared, ZERO_32)) {
       throw new Error('Rejected low-order X25519 recipient public key (all-zero shared secret).');
     }
     const salt = sha256(new Uint8Array([...eph.publicKey, ...recipientPub]));
@@ -354,10 +377,11 @@ export async function encryptForSupporter(
     const aesKey = await globalThis.crypto.subtle.importKey('raw', aesKeyBytes as BufferSource, 'AES-GCM', false, ['encrypt']);
     const iv = new Uint8Array(12);
     globalThis.crypto.getRandomValues(iv);
+    plaintextBytes = utf8.decode(plaintext);
     const ct = await globalThis.crypto.subtle.encrypt(
       { name: 'AES-GCM', iv, additionalData: utf8.decode(context) as BufferSource },
       aesKey,
-      utf8.decode(plaintext) as BufferSource
+      plaintextBytes as BufferSource
     );
 
     return {
@@ -370,6 +394,7 @@ export async function encryptForSupporter(
       ciphertextB64: base64.encode(new Uint8Array(ct)),
     };
   } finally {
+    plaintextBytes.fill(0);
     aesKeyBytes.fill(0);
     shared.fill(0);
     eph.secretKey.fill(0);
@@ -387,8 +412,9 @@ export async function decryptBySupporter(
     throw new Error('Unsupported encrypted supporter message cipher.');
   }
   const priv = hex.decode(recipientPrivateKeyHex);
-  let shared = new Uint8Array(0);
-  let aesKeyBytes = new Uint8Array(0);
+  let shared: Uint8Array = new Uint8Array(0);
+  let aesKeyBytes: Uint8Array = new Uint8Array(0);
+  let ptBytes: Uint8Array = new Uint8Array(0);
   try {
     const ephPub = hex.decode(envelope.ephemeralPublicKeyHex);
     const iv = base64.decode(envelope.ivB64);
@@ -397,11 +423,15 @@ export async function decryptBySupporter(
       throw new Error('Malformed X25519 key, IV, or ciphertext length.');
     }
     const myPub = x25519.getPublicKey(priv);
-    if (envelope.recipientPublicKeyHex.toLowerCase() !== hex.encode(myPub)) {
+    const expectedRecipientPub =
+      typeof envelope.recipientPublicKeyHex === 'string' && /^[0-9a-fA-F]{64}$/.test(envelope.recipientPublicKeyHex)
+        ? hex.decode(envelope.recipientPublicKeyHex.toLowerCase())
+        : null;
+    if (!expectedRecipientPub || !ctEqualBytes(expectedRecipientPub, myPub)) {
       throw new Error('Encrypted supporter envelope recipient key mismatch.');
     }
     shared = x25519.getSharedSecret(priv, ephPub);
-    if (shared.every((b) => b === 0)) {
+    if (ctEqualBytes(shared, ZERO_32)) {
       throw new Error('Rejected low-order X25519 ephemeral key (all-zero shared secret).');
     }
     const salt = sha256(new Uint8Array([...ephPub, ...myPub]));
@@ -417,8 +447,10 @@ export async function decryptBySupporter(
       aesKey,
       ct as BufferSource
     );
-    return utf8.encode(new Uint8Array(pt));
+    ptBytes = new Uint8Array(pt);
+    return utf8.encode(ptBytes);
   } finally {
+    ptBytes.fill(0);
     aesKeyBytes.fill(0);
     shared.fill(0);
     priv.fill(0);
@@ -443,26 +475,31 @@ export async function encryptDigitalDownload(input: {
     throw new Error('Invalid MIME type for encrypted digital download.');
   }
   const rawBytes = base64.decode(input.contentBase64);
-  const sha256Hex = hex.encode(sha256(rawBytes));
-  const payload = JSON.stringify({
-    filename: safeName,
-    mimeType: mime,
-    sha256Hex,
-    contentBase64: base64.encode(rawBytes),
-  });
-  const envelope = await encryptForSupporter(
-    payload,
-    input.recipientPublicKeyHex,
-    input.context ?? 'ghostip-digital-download-v1'
-  );
-  return {
-    schema: 'ghostip.encrypted-download.v1',
-    filename: safeName,
-    mimeType: mime,
-    sha256Hex,
-    byteLength: rawBytes.length,
-    envelope,
-  };
+  try {
+    const byteLength = rawBytes.length;
+    const sha256Hex = hex.encode(sha256(rawBytes));
+    const payload = JSON.stringify({
+      filename: safeName,
+      mimeType: mime,
+      sha256Hex,
+      contentBase64: base64.encode(rawBytes),
+    });
+    const envelope = await encryptForSupporter(
+      payload,
+      input.recipientPublicKeyHex,
+      input.context ?? 'ghostip-digital-download-v1'
+    );
+    return {
+      schema: 'ghostip.encrypted-download.v1',
+      filename: safeName,
+      mimeType: mime,
+      sha256Hex,
+      byteLength,
+      envelope,
+    };
+  } finally {
+    rawBytes.fill(0);
+  }
 }
 
 export async function decryptDigitalDownload(
@@ -482,26 +519,40 @@ export async function decryptDigitalDownload(
     sha256Hex: string;
     contentBase64: string;
   };
+  const parsedShaBytes =
+    parsed && typeof parsed.sha256Hex === 'string' && /^[0-9a-f]{64}$/.test(parsed.sha256Hex)
+      ? hex.decode(parsed.sha256Hex)
+      : null;
+  const expectedShaBytes =
+    typeof download.sha256Hex === 'string' && /^[0-9a-f]{64}$/.test(download.sha256Hex)
+      ? hex.decode(download.sha256Hex)
+      : null;
   if (
     !parsed ||
     typeof parsed !== 'object' ||
     parsed.filename !== download.filename ||
     parsed.mimeType !== download.mimeType ||
-    parsed.sha256Hex !== download.sha256Hex
+    !parsedShaBytes ||
+    !expectedShaBytes ||
+    !ctEqualBytes(parsedShaBytes, expectedShaBytes)
   ) {
     throw new Error('Encrypted digital download metadata mismatch.');
   }
   const decodedBytes = base64.decode(parsed.contentBase64);
-  const actualHash = hex.encode(sha256(decodedBytes));
-  if (actualHash !== download.sha256Hex || decodedBytes.length !== download.byteLength) {
-    throw new Error('Encrypted digital download failed SHA-256 integrity verification.');
+  try {
+    const actualHashBytes = sha256(decodedBytes);
+    if (!ctEqualBytes(actualHashBytes, expectedShaBytes) || decodedBytes.length !== download.byteLength) {
+      throw new Error('Encrypted digital download failed SHA-256 integrity verification.');
+    }
+    return {
+      filename: parsed.filename,
+      mimeType: parsed.mimeType,
+      sha256Hex: hex.encode(actualHashBytes),
+      contentBase64: parsed.contentBase64,
+    };
+  } finally {
+    decodedBytes.fill(0);
   }
-  return {
-    filename: parsed.filename,
-    mimeType: parsed.mimeType,
-    sha256Hex: actualHash,
-    contentBase64: parsed.contentBase64,
-  };
 }
 
 export function createObsAlertPayload(input: {

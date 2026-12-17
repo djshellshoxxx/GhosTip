@@ -9,13 +9,21 @@ export interface EncryptedDashboardBlob {
   saltB64: string;
   ivB64: string;
   ciphertextB64: string;
+  aadBound?: true;
 }
 
 export interface VaultRecordEnvelope {
   schema: 'ghostip.vault-record.v1';
   revision: number;
   updatedAtIso: string;
+  aadBound?: true;
   blob: EncryptedDashboardBlob;
+}
+
+interface VaultEnvelopeAadContext {
+  schema: 'ghostip.vault-record.v1';
+  revision: number;
+  updatedAtIso: string;
 }
 
 export interface VaultStorageAdapter {
@@ -47,25 +55,70 @@ const DASHBOARD_KDF_ITERATIONS = 600_000;
 const MIN_KDF_ITERATIONS = 100_000;
 const MAX_KDF_ITERATIONS = 2_000_000;
 
-async function deriveDashboardKey(passphrase: string, salt: Uint8Array, iterations: number): Promise<CryptoKey> {
-  const subtle = requireSubtleCrypto();
-  const baseKey = await subtle.importKey(
-    'raw',
-    new TextEncoder().encode(passphrase),
-    'PBKDF2',
-    false,
-    ['deriveKey']
-  );
-  return subtle.deriveKey(
-    { name: 'PBKDF2', salt: salt as BufferSource, iterations, hash: 'SHA-256' },
-    baseKey,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt', 'decrypt']
-  );
+function buildDashboardAad(
+  fields: {
+    schema: string;
+    cipher: string;
+    kdf: string;
+    iterations: number;
+    saltB64: string;
+    ivB64: string;
+  },
+  envelope?: VaultEnvelopeAadContext
+): Uint8Array {
+  const parts = envelope
+    ? [
+        'ghostip.vault-aad.v1',
+        envelope.schema,
+        String(envelope.revision),
+        envelope.updatedAtIso,
+        fields.schema,
+        fields.cipher,
+        fields.kdf,
+        String(fields.iterations),
+        fields.saltB64,
+        fields.ivB64,
+      ]
+    : [
+        'ghostip.dashboard-aad.v1',
+        fields.schema,
+        fields.cipher,
+        fields.kdf,
+        String(fields.iterations),
+        fields.saltB64,
+        fields.ivB64,
+      ];
+  return new TextEncoder().encode(JSON.stringify(parts));
 }
 
-export async function encryptDashboardState<T>(state: T, passphrase: string): Promise<EncryptedDashboardBlob> {
+async function deriveDashboardKey(passphrase: string, salt: Uint8Array, iterations: number): Promise<CryptoKey> {
+  const subtle = requireSubtleCrypto();
+  const passBytes = new TextEncoder().encode(passphrase);
+  try {
+    const baseKey = await subtle.importKey(
+      'raw',
+      passBytes as BufferSource,
+      'PBKDF2',
+      false,
+      ['deriveKey']
+    );
+    return await subtle.deriveKey(
+      { name: 'PBKDF2', salt: salt as BufferSource, iterations, hash: 'SHA-256' },
+      baseKey,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    );
+  } finally {
+    passBytes.fill(0);
+  }
+}
+
+async function encryptDashboardBlob<T>(
+  state: T,
+  passphrase: string,
+  envelope?: VaultEnvelopeAadContext
+): Promise<EncryptedDashboardBlob> {
   if (typeof passphrase !== 'string' || passphrase.length < 8) {
     throw new Error('Passphrase must be at least 8 characters.');
   }
@@ -74,29 +127,58 @@ export async function encryptDashboardState<T>(state: T, passphrase: string): Pr
   const iv = new Uint8Array(12);
   globalThis.crypto.getRandomValues(salt);
   globalThis.crypto.getRandomValues(iv);
+  const saltB64 = base64.encode(salt);
+  const ivB64 = base64.encode(iv);
   const key = await deriveDashboardKey(passphrase, salt, DASHBOARD_KDF_ITERATIONS);
+  const aad = buildDashboardAad(
+    {
+      schema: 'ghostip.encrypted-dashboard.v1',
+      cipher: 'AES-256-GCM',
+      kdf: 'PBKDF2-SHA256',
+      iterations: DASHBOARD_KDF_ITERATIONS,
+      saltB64,
+      ivB64,
+    },
+    envelope
+  );
   const pt = new TextEncoder().encode(JSON.stringify(state));
-  const ct = await subtle.encrypt({ name: 'AES-GCM', iv }, key, pt);
-  return {
-    schema: 'ghostip.encrypted-dashboard.v1',
-    cipher: 'AES-256-GCM',
-    kdf: 'PBKDF2-SHA256',
-    iterations: DASHBOARD_KDF_ITERATIONS,
-    saltB64: base64.encode(salt),
-    ivB64: base64.encode(iv),
-    ciphertextB64: base64.encode(new Uint8Array(ct)),
-  };
+  try {
+    const ct = await subtle.encrypt(
+      { name: 'AES-GCM', iv, additionalData: aad as BufferSource },
+      key,
+      pt as BufferSource
+    );
+    return {
+      schema: 'ghostip.encrypted-dashboard.v1',
+      cipher: 'AES-256-GCM',
+      kdf: 'PBKDF2-SHA256',
+      iterations: DASHBOARD_KDF_ITERATIONS,
+      saltB64,
+      ivB64,
+      ciphertextB64: base64.encode(new Uint8Array(ct)),
+      aadBound: true,
+    };
+  } finally {
+    pt.fill(0);
+  }
 }
 
-export async function decryptDashboardState<T = unknown>(
+async function decryptDashboardBlob<T = unknown>(
   blob: EncryptedDashboardBlob,
-  passphrase: string
+  passphrase: string,
+  envelope?: VaultEnvelopeAadContext
 ): Promise<T> {
   if (!blob || typeof blob !== 'object' || blob.schema !== 'ghostip.encrypted-dashboard.v1' || blob.cipher !== 'AES-256-GCM') {
     throw new Error('Unsupported encrypted dashboard backup format.');
   }
   if (blob.kdf !== 'PBKDF2-SHA256') {
     throw new Error('Unsupported KDF in encrypted dashboard backup.');
+  }
+  if (blob.aadBound !== undefined && blob.aadBound !== true) {
+    throw new Error('Invalid AAD binding marker in encrypted dashboard backup.');
+  }
+  if (envelope && blob.aadBound !== true) {
+    throw new Error('Missing AAD binding marker on encrypted vault blob.');
   }
   if (!Number.isInteger(blob.iterations) || blob.iterations < MIN_KDF_ITERATIONS || blob.iterations > MAX_KDF_ITERATIONS) {
     throw new Error('Refusing out-of-bounds KDF iteration count (expected 100,000 to 2,000,000).');
@@ -109,14 +191,34 @@ export async function decryptDashboardState<T = unknown>(
   }
   const subtle = requireSubtleCrypto();
   const key = await deriveDashboardKey(passphrase, salt, blob.iterations);
-  const pt = await subtle.decrypt(
-    { name: 'AES-GCM', iv: iv as BufferSource },
-    key,
-    ct as BufferSource
-  );
-  return JSON.parse(new TextDecoder().decode(pt), (k, v) =>
-    k === '__proto__' || k === 'constructor' || k === 'prototype' ? undefined : v
-  ) as T;
+  const params: AesGcmParams =
+    blob.aadBound === true
+      ? {
+          name: 'AES-GCM',
+          iv: iv as BufferSource,
+          additionalData: buildDashboardAad(blob, envelope) as BufferSource,
+        }
+      : { name: 'AES-GCM', iv: iv as BufferSource };
+  const ptBuf = await subtle.decrypt(params, key, ct as BufferSource);
+  const ptBytes = new Uint8Array(ptBuf);
+  try {
+    return JSON.parse(new TextDecoder().decode(ptBytes), (k, v) =>
+      k === '__proto__' || k === 'constructor' || k === 'prototype' ? undefined : v
+    ) as T;
+  } finally {
+    ptBytes.fill(0);
+  }
+}
+
+export async function encryptDashboardState<T>(state: T, passphrase: string): Promise<EncryptedDashboardBlob> {
+  return encryptDashboardBlob(state, passphrase);
+}
+
+export async function decryptDashboardState<T = unknown>(
+  blob: EncryptedDashboardBlob,
+  passphrase: string
+): Promise<T> {
+  return decryptDashboardBlob<T>(blob, passphrase);
 }
 
 export function createMemoryVaultStorage(sharedMap: Map<string, string> = new Map()): VaultStorageAdapter {
@@ -239,6 +341,8 @@ function parseVaultEnvelope(raw: string | null): VaultRecordEnvelope | null {
     parsed.schema !== 'ghostip.vault-record.v1' ||
     !Number.isInteger(parsed.revision) ||
     parsed.revision < 1 ||
+    typeof parsed.updatedAtIso !== 'string' ||
+    (parsed.aadBound !== undefined && parsed.aadBound !== true) ||
     !parsed.blob
   ) {
     throw new Error('Corrupt encrypted vault record envelope.');
@@ -274,13 +378,18 @@ export class EncryptedLocalVault<T = unknown> {
       throw new VaultConflictError(expectedRevision, currentRevision);
     }
 
-    const blob = await encryptDashboardState(payload, passphrase);
     const nextRevision = currentRevision + 1;
     const updatedAtIso = new Date().toISOString();
+    const blob = await encryptDashboardBlob(payload, passphrase, {
+      schema: 'ghostip.vault-record.v1',
+      revision: nextRevision,
+      updatedAtIso,
+    });
     const nextEnv: VaultRecordEnvelope = {
       schema: 'ghostip.vault-record.v1',
       revision: nextRevision,
       updatedAtIso,
+      aadBound: true,
       blob,
     };
     const nextRaw = JSON.stringify(nextEnv);
@@ -307,7 +416,13 @@ export class EncryptedLocalVault<T = unknown> {
     const raw = await this.storage.getItem(this.storageKey);
     const env = parseVaultEnvelope(raw);
     if (!env) return null;
-    const data = await decryptDashboardState<T>(env.blob, passphrase);
+    const data = env.aadBound === true
+      ? await decryptDashboardBlob<T>(env.blob, passphrase, {
+          schema: env.schema,
+          revision: env.revision,
+          updatedAtIso: env.updatedAtIso,
+        })
+      : await decryptDashboardState<T>(env.blob, passphrase);
     return {
       data,
       revision: env.revision,
