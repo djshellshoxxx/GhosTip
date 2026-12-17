@@ -26,6 +26,11 @@ for any other harness:
   invented or defaulted by the UI.
 - A destination tag only for the XRP Ledger. Typing a tag, then switching to another coin, clears the tag and the
   "tag is required" box (R1). A link carrying `tag=` for a non-XRP coin still loads, and says the tag was ignored (R3).
+  When checked, `requireDestinationTag` is persisted directly on `CreatorTarget` across signed profiles, extra targets,
+  exported JSON, hosted links (`requireTag=1`), checkout and the embeddable widget (legacy vaults carrying the older
+  `requireTagKeys` array are migrated on restore).
+- Token contract/mint notices in both checkout and widget state `Checked against built-in registry (not issuer-verified)`
+  rather than "Verified" (W2-25), matching `packages/embed`.
 - Wrong-network and wallet failures are explained in words ("Your wallet is on a different network", "You cancelled the
   request in your wallet; nothing was sent"), never a raw provider code (`explainWalletError`).
 
@@ -86,12 +91,18 @@ feeds them (coin, network, address, tag, name, description, amount, accent, pres
 multi-coin list withdraws them and says so ("You changed the form, so the code ... were cleared"). A failed Generate also
 clears the QR preview, not just the code box. Signing a profile does not withdraw them (the unsigned code is still correct).
 
-## Text that arrives from outside
+## Text that arrives from outside and secret refusal
 
-Names and descriptions from payment links, `#profile=` fragments and imported files pass through `cleanDisplayText`
-(`apps/web/guards.ts`) once, at the choke points (`loadCheckoutTarget`, `applyImportedProfile`, `showLinkLoaded`, the widget):
-line breaks become spaces; BiDi overrides and isolates, zero-width and control characters are removed, so a name cannot
-reorder the banner or fake "TESTNET". Persian ZWNJ and emoji ZWJ sequences are kept.
+- Names and descriptions from payment links (`?name=` and `#name=`), `#profile=` fragments and imported files pass through
+  the single unified `cleanDisplayText` from `packages/profile` (re-exported by `apps/web/guards.ts`, C27) once, at the
+  choke points (`hydrateFromUrl`, `loadCheckoutTarget`, `applyImportedProfile`, `showLinkLoaded`, the widget): line breaks
+  become spaces; BiDi overrides and isolates, zero-width and control characters are removed, so a name cannot reorder the
+  banner or fake "TESTNET". Persian ZWNJ and emoji ZWJ sequences are kept.
+- Public Studio text fields (`#studio-name`, `#studio-bio`) run through `refuseSecretText` live and on every export, badge,
+  signing, share-link and checkout action (C26 / W2-21). If secret material (seed phrase, WIF, xprv, nsec, hex key, XRPL
+  seed, keystore, PEM) is detected, the field gets `aria-invalid="true"`, focus moves to it, stale generated outputs are
+  cleared, and the error is announced assertively via `#studio-name-feedback` / `#studio-bio-feedback` and the action status
+  slot without ever echoing the secret.
 
 ## Links
 
@@ -111,16 +122,29 @@ inside the link, even when the clipboard is blocked.
 
 ## Vault and storage errors
 
-`explainStorageError` maps browser storage failures (SecurityError, InvalidStateError, QuotaExceededError ... as thrown by
-Firefox private windows and Tor Browser Safest) to the plain sentences in `explainVaultError`. Unlock says "Your vault was not
-read or changed", never "wrong passphrase", when storage is the problem.
+- `#vault-passphrase` sets `autocomplete="off"` (W2-7) so browser password managers are not invited to copy the local vault
+  passphrase outside the app.
+- `restoreVaultPayload` validates decrypted snapshots via `validateVaultPayload` (`packages/ui`, SECURITY_AUDIT_REPORT §6.3):
+  non-object roots, unsupported schemas and prototype-pollution keys fail closed; `receipts`, `replayClaims` and
+  `profileTargets` are schema- and address-checked (migrating legacy `requireTagKeys` onto `CreatorTarget.requireDestinationTag`)
+  and any skipped corrupt entries surface a non-fatal notice while loading valid entries cleanly.
+- `explainStorageError` maps browser storage failures (SecurityError, InvalidStateError, QuotaExceededError ... as thrown by
+  Firefox private windows and Tor Browser Safest) to the plain sentences in `explainVaultError`. Unlock says "Your vault was not
+  read or changed", never "wrong passphrase", when storage is the problem. File-based encrypted backup import/export only
+  requires WebCrypto, so unavailable IndexedDB never masks decryption or validation errors.
 
 ## Optional fields and demo tools
 
-- Suggested amount, destination tag and presets each have their own message slot (`aria-describedby`) and `aria-invalid`.
+- Suggested amount, destination tag, presets, creator name and bio each have their own message slot (`aria-describedby`)
+  and `aria-invalid`.
 - Presets are separated by ", " (comma and space), semicolons or spaces. A comma squeezed between digits ("0,5", "1,5") is an
   error, because guessing a decimal comma could change an amount tenfold; invalid tokens and more than six entries are errors
   too. Generation is refused until fixed.
+- The URI Inspector (`#uri-verify-btn`) reports Solana Pay `references[]` count and keys alongside `networkAssumed` and
+  parser warnings.
+- The Receipt Verifier (`#verify-evidence-btn`) accepts direct `ChainEvidence` plus raw EVM receipt+tx, UTXO explorer and
+  XRPL transaction JSON, surfacing any `unverifiableReason` (UTXO float precision, unbound EVM tx/receipt hashes, XRPL
+  partial payment with unavailable `delivered_amount`, etc.) in both `#evidence-status` and `#evidence-output`.
 - Each advanced tool writes a short summary into a `data-status` slot (`...-output-result`) in addition to the long result in
   the focusable box, so a screen reader hears "Membership tool finished. verified: yes" without focus moving. Result boxes
   are `role="group"` with a label; the receipts table wrapper is a focusable, named region.
@@ -163,6 +187,7 @@ shows a note naming that host and what it learns (a visitor's IP address).
 | Command | What it proves |
 | --- | --- |
 | `node --test tests/ui/*.test.mjs` | Theme contrast (text 4.5:1, controls 3:1, placeholders) per theme, static HTML rules (unique ids, labels, headings, no inline style or handlers, every `$('id')` exists, maintainer unchecked). Part of `npm run verify`. |
+| `node --test tests/unit/w7-web-wiring.test.mjs` | Unified `cleanDisplayText`, `CreatorTarget.requireDestinationTag` persistence & widget checks, Studio secret refusal UX, honest contract/mint copy, URI Inspector `references[]` & Receipt Verifier `unverifiableReason`, `validateVaultPayload` & UI restore notices, `#vault-passphrase` `autocomplete="off"`, 5-locale i18n wiring. Part of `npm run verify`. |
 | `python3 tests/e2e/run_a11y_audit.py` | Computed-style audit in a real browser: 4 themes x 320/768/1280 x default, expanded + error, widget. Contrast, target size 24 px, focus visibility, accessible names, reflow. `GHOSTIP_AUDIT_BROWSERS`, `GHOSTIP_AUDIT_JSON`. |
 | `python3 tests/e2e/run_ui_flows.py` | Creator and donor journeys, errors, copy fallbacks, REAL non-secure origin (`http://<non-loopback-ip>`), QR geometry, Trusted Types, forced colours, reduced motion, R1 to R6, W5-11, W5-12. `GHOSTIP_FLOW_BROWSERS`, `GHOSTIP_DIST`, `GHOSTIP_EXPECT_W1=0` to skip the package assertions. |
 | `python3 tests/e2e/run_ui_regressions.py` | One labelled group per review finding (PF-1 to PF-9, F2 to F6, SEC-2, SEC-3, SEC-5), written to fail before its fix. |
@@ -176,8 +201,7 @@ The Python scripts need Playwright for Python and `npm run build` first. They sk
 - No real screen reader (NVDA, JAWS, VoiceOver, TalkBack) was run; live-region behaviour is checked by DOM content only.
 - Windows forced colours is checked by emulation (Chromium, Firefox). WebKit has no forced-colors mode.
 - Wallets are mocked (EIP-1193). No real wallet, Tor Browser or I2P router was used.
-- `packages/ui` translates only a handful of strings; most new copy is English only.
-- The "require destination tag" flag is kept beside the profile (and in the vault), not inside the signed profile, until
-  `CreatorTarget` carries `requireDestinationTag`.
+- `packages/ui` translates the main headings plus primary Studio and Checkout step headings and action buttons across `en`,
+  `es`, `fr`, `de` and `ja`; detailed validation errors and help prose remain English.
 - The standalone page, card and poster snippets from `packages/embed` carry their own QR: for XRP with a destination tag it is an
   address-only QR (captioned, but the tag is not inside it). The no-QR-with-tag rule is enforced in the live UI only.
