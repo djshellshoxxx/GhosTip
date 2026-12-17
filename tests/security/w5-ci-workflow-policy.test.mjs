@@ -20,7 +20,6 @@ const linesOf = (t) => t.split('\n');
 /** The branch-protection context. The aggregate job below MUST keep exactly this name (renaming it silently un-requires the check). */
 const REQUIRED_CHECK = 'Chromium, Firefox and WebKit (local fixtures)';
 const STEP_GUARD = "${{ !cancelled() && steps.setup_browsers.conclusion == 'success' }}";
-const PRIVACY_GUARD = "${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && matrix.browser == 'chromium' }}";
 const PR_GUARD = "${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && github.event_name == 'pull_request' }}";
 const JOURNEYS_IF = "needs.scope.outputs.code == 'true'";
 const FLOWS_IF = "needs.scope.outputs.code == 'true' && github.event_name != 'pull_request'";
@@ -251,8 +250,8 @@ const RULES = {
         if (/tests\/e2e\/run_playwright\.py/.test(step)) expected = undefined;
         else if (/tests\/e2e\/run_mobile_standalone\.py/.test(step)) expected = STEP_GUARD;
         else if (/tests\/e2e\/run_(?:ui_flows|a11y_audit|ui_regressions)\.py|npm run test:privacy-browser/.test(step)) {
-          const privacy = /npm run test:privacy-browser/.test(step);
-          expected = name === 'journeys' ? PR_GUARD : privacy ? PRIVACY_GUARD : STEP_GUARD;
+          // Wave 8: the privacy step runs on every matrix leg (one engine each), so it carries the plain step guard there
+          expected = name === 'journeys' ? PR_GUARD : STEP_GUARD;
         }
         if (condOf(step) !== expected) v.push(`${name}: step "${label}" must have condition ${expected === undefined ? 'none (plain success())' : expected}, got ${condOf(step)}`);
         if (/tests\/e2e\/run_|npm run test:privacy-browser/.test(step) && !/^ {8}timeout-minutes:\s*\d+\s*$/m.test(step)) v.push(`${name}: step "${label}" needs its own timeout-minutes`);
@@ -376,8 +375,8 @@ const RULES = {
 
   'privacy-browser-tests-run': (t) => {
     const v = [];
-    // pull request gate (journeys, all events with a pull_request) and the chromium leg of the main-only matrix
-    for (const [jobName, guard] of [['journeys', PR_GUARD], ['flows', PRIVACY_GUARD]]) {
+    // pull request gate (journeys, Chromium) and EVERY leg of the main-only matrix (Wave 8: Chromium, Firefox and WebKit)
+    for (const [jobName, guard] of [['journeys', PR_GUARD], ['flows', STEP_GUARD]]) {
       const job = jobNamed(t, jobName);
       if (!job) { v.push(`${jobName} job missing`); continue; }
       const steps = stepsOf(job.body).filter((x) => /npm run test:privacy-browser/.test(x));
@@ -389,11 +388,64 @@ const RULES = {
       if (!/NODE_PATH="\$shim" npm run test:privacy-browser/.test(step) || !/playwright\.__file__/.test(step) || !/"driver" \/ "package"/.test(step)) v.push(`${jobName}: the node \`playwright\` package must come from the hash-verified wheel's driver/package through NODE_PATH`);
       if (/\bnpm (?:install|i|add)\b|\bnpx\b|\bpnpm\b|\byarn\b/.test(step)) v.push(`${jobName}: the privacy browser step must not download an unpinned package`);
     }
+    // Wave 8: the matrix leg selects its engine and proves it ran (the suite title carries the engine; a skipped suite has "# SKIP")
+    const flows = jobNamed(t, 'flows');
+    const fstep = flows ? stepsOf(flows.body).find((x) => /npm run test:privacy-browser/.test(x)) : undefined;
+    if (fstep) {
+      if (!/^ {10}GHOSTIP_PRIVACY_BROWSER:\s*\$\{\{ matrix\.browser \}\}\s*$/m.test(fstep)) v.push('flows: the privacy step must select the matrix engine through GHOSTIP_PRIVACY_BROWSER: ${{ matrix.browser }}');
+      if (!/^ {10}set -euo pipefail\s*$/m.test(fstep)) v.push('flows: the privacy step must run with set -euo pipefail (tee would hide a failing run)');
+      if (!/NODE_PATH="\$shim" node --test tests\/privacy\/browser\.test\.mjs 2>&1 \| tee "\$log"/.test(fstep) || !/NODE_PATH="\$shim" npm run test:privacy-browser 2>&1 \| tee "\$log"/.test(fstep)) v.push('flows: both privacy branches (npm script on Chromium, browser.test.mjs on Firefox/WebKit) must be captured with tee');
+      if (!/if \[ "\$GHOSTIP_PRIVACY_BROWSER" = chromium \]; then/.test(fstep)) v.push('flows: only the Chromium leg may run the Chromium-only hosting-headers suite through the npm script');
+      if (!fstep.includes('grep -qxE "ok [0-9]+ - browser privacy \\\\($label, loopback only\\\\)" "$log"')) v.push('flows: the privacy step must require the exact non-skipped suite line for its engine');
+      for (const [eng, label] of [['chromium', 'Chromium'], ['firefox', 'Firefox'], ['webkit', 'WebKit']]) if (!new RegExp(`^ {12}${eng}\\) label=${label} ;;$`, 'm').test(fstep)) v.push(`flows: engine ${eng} must map to the suite label ${label}`);
+      if (!/\*\) echo "::error[^"]*"; exit 1 ;;/.test(fstep)) v.push('flows: an unknown engine must fail the privacy step');
+    }
+    // browser.test.mjs must honour GHOSTIP_PRIVACY_BROWSER and title its suite with the engine, or the line check above is vacuous
+    const bt = readFileSync(join(ROOT, 'tests', 'privacy', 'browser.test.mjs'), 'utf8');
+    if (!/process\.env\.GHOSTIP_PRIVACY_BROWSER/.test(bt)) v.push('tests/privacy/browser.test.mjs must read GHOSTIP_PRIVACY_BROWSER');
+    if (!bt.includes('describe(`browser privacy (${ENGINE_LABEL}, loopback only)`')) v.push('tests/privacy/browser.test.mjs suite title must carry the engine label');
+    if (!/chromium: 'Chromium', firefox: 'Firefox', webkit: 'WebKit'/.test(bt)) v.push('tests/privacy/browser.test.mjs engine labels must match the workflow mapping');
     // the script it runs must still require a browser and cover both browser-level privacy suites
     const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
     const script = pkg.scripts?.['test:privacy-browser'] ?? '';
     if (!/GHOSTIP_REQUIRE_BROWSER_TESTS=1/.test(script)) v.push('package.json test:privacy-browser must set GHOSTIP_REQUIRE_BROWSER_TESTS=1');
     for (const f of ['tests/privacy/browser.test.mjs', 'tests/privacy/hosting-headers.test.mjs']) if (!script.includes(f)) v.push(`package.json test:privacy-browser must run ${f}`);
+    return v;
+  },
+
+  // Wave 8: on a browser-cache hit the install step is apt (measured: 181 packages, 222 MB on the three-engine job), so the .deb
+  // archives are cached too. apt still verifies every cached .deb against the signed index (no option that weakens that is allowed),
+  // the key changes with the runner image and the pinned Playwright, and `--with-deps` stays (the debs must still be installed).
+  'apt-archive-cache': (t) => {
+    const v = [];
+    for (const [name, engineKey] of [['journeys', '-all-'], ['flows', '-${{ matrix.browser }}-']]) {
+      const job = jobNamed(t, name);
+      if (!job) { v.push(`${name} job missing`); continue; }
+      const steps = stepsOf(job.body);
+      const conf = steps.findIndex((s) => /\/etc\/apt\/apt\.conf\.d\/99ghostip-ci/.test(s));
+      const cache = steps.findIndex((s) => /uses:\s*actions\/cache@/.test(s) && /~\/\.cache\/ghostip-apt\/archives/.test(s));
+      const install = steps.findIndex((s) => /-m playwright install --with-deps/.test(s));
+      if (conf === -1) { v.push(`${name}: no step writes /etc/apt/apt.conf.d/99ghostip-ci`); continue; }
+      if (cache === -1) { v.push(`${name}: no actions/cache step for ~/.cache/ghostip-apt/archives`); continue; }
+      if (install === -1) { v.push(`${name}: playwright install --with-deps missing`); continue; }
+      if (!(conf < cache && cache < install)) v.push(`${name}: order must be apt config, apt cache restore, then the install (got ${conf}, ${cache}, ${install})`);
+      const c = steps[conf];
+      if (!/^ {8}id:\s*apt_setup\s*$/m.test(c)) v.push(`${name}: the apt config step must have id: apt_setup (the cache key reads its image output)`);
+      if (!/Dir::Cache::Archives \\"\$archives\/\\";/.test(c) || !/archives="\$HOME\/\.cache\/ghostip-apt\/archives"/.test(c)) v.push(`${name}: apt must download into $HOME/.cache/ghostip-apt/archives`);
+      if (!/'APT::Keep-Downloaded-Packages "true";'/.test(c)) v.push(`${name}: apt must keep the downloaded packages`);
+      if (!/ImageOS/.test(c) || !/ImageVersion/.test(c) || !/>> "\$GITHUB_OUTPUT"/.test(c)) v.push(`${name}: the runner image (ImageOS, ImageVersion) must be exported for the cache key`);
+      if (/AllowUnauthenticated|allow-unauthenticated|AllowInsecureRepositories|AllowDowngradeToInsecureRepositories|Check-Valid-Until|Check-Date|trusted=yes|--force-confold|Verify-Peer/i.test(c)) v.push(`${name}: the apt config must not weaken signature, hash or TLS checks`);
+      const k = steps[cache];
+      const key = /^ {10}key:\s*(.+?)\s*$/m.exec(k)?.[1] ?? '';
+      for (const part of ['${{ runner.os }}', '${{ runner.arch }}', '${{ steps.apt_setup.outputs.image }}', "${{ hashFiles('tests/e2e/requirements-ci.txt') }}", engineKey]) if (!key.includes(part)) v.push(`${name}: apt cache key must contain ${part}; got ${key}`);
+      if (!key.startsWith('apt-')) v.push(`${name}: apt cache key must start with apt- (never shared with the browser cache)`);
+      if (/restore-keys:/.test(k)) v.push(`${name}: the apt cache must not use restore-keys (a partial match would carry debs across runner images and be re-saved)`);
+      const i = steps[install];
+      if (!/sudo chown -R "\$\(id -u\):\$\(id -g\)" "\$HOME\/\.cache\/ghostip-apt"/.test(i)) v.push(`${name}: the install step must hand the root-owned archives back to the runner user (otherwise the cache cannot be saved)`);
+      if (!/rm -rf "\$HOME\/\.cache\/ghostip-apt\/archives\/partial" "\$HOME\/\.cache\/ghostip-apt\/archives\/lock"/.test(i)) v.push(`${name}: partial downloads and the lock must not be cached`);
+      if (!/mkdir -p "\$HOME\/\.cache\/ghostip-apt\/archives\/partial"/.test(i)) v.push(`${name}: apt needs archives/partial to exist before it runs`);
+      if (i.indexOf('sudo chown -R') < i.indexOf('-m playwright install --with-deps')) v.push(`${name}: hand the archives back only after the install`);
+    }
     return v;
   },
 
@@ -565,8 +617,18 @@ const MUTANTS = [
   // ---- privacy browser tests: PR gate (journeys) and chromium matrix leg
   ['privacy-browser-tests-run', BROWSER, 'PR gate privacy step removed', (s) => replaceNth(s, 'NODE_PATH="$shim" npm run test:privacy-browser', 'true', 0)],
   ['privacy-browser-tests-run', BROWSER, 'matrix privacy step removed', (s) => replaceNth(s, 'NODE_PATH="$shim" npm run test:privacy-browser', 'true', 1)],
-  ['privacy-browser-tests-run', BROWSER, 'matrix privacy step runs on every leg', (s) => s.replace(" && matrix.browser == 'chromium' }}", ' }}')],
-  ['privacy-browser-tests-run', BROWSER, 'matrix privacy step may run after a failed install', (s) => s.replace("if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && matrix.browser == 'chromium' }}", "if: ${{ matrix.browser == 'chromium' }}")],
+  // Wave 8: the matrix privacy step runs on every engine; going back to Chromium-only or weakening the engine proof must trip
+  ['privacy-browser-tests-run', BROWSER, 'matrix privacy step limited to Chromium again', (s) => s.replace("      - name: Verify privacy browser tests (loopback only)\n        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' }}", "      - name: Verify privacy browser tests (loopback only)\n        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && matrix.browser == 'chromium' }}")],
+  ['privacy-browser-tests-run', BROWSER, 'matrix privacy step may run after a failed install', (s) => s.replace("      - name: Verify privacy browser tests (loopback only)\n        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' }}", "      - name: Verify privacy browser tests (loopback only)\n        if: ${{ always() }}")],
+  ['privacy-browser-tests-run', BROWSER, 'matrix privacy step no longer selects the matrix engine', (s) => s.replace('          GHOSTIP_PRIVACY_BROWSER: ${{ matrix.browser }}\n', '')],
+  ['privacy-browser-tests-run', BROWSER, 'matrix privacy step pins one engine for every leg', (s) => s.replace('          GHOSTIP_PRIVACY_BROWSER: ${{ matrix.browser }}\n', '          GHOSTIP_PRIVACY_BROWSER: chromium\n')],
+  ['privacy-browser-tests-run', BROWSER, 'matrix privacy suite-line check dropped', (s) => s.replace('          grep -qxE "ok [0-9]+ - browser privacy \\\\($label, loopback only\\\\)" "$log"\n', '')],
+  ['privacy-browser-tests-run', BROWSER, 'matrix privacy suite-line check would accept a skipped suite', (s) => s.replace('grep -qxE "ok [0-9]+ - browser privacy \\\\($label, loopback only\\\\)" "$log"', 'grep -qE "browser privacy" "$log"')],
+  ['privacy-browser-tests-run', BROWSER, 'matrix privacy step maps Firefox to the wrong suite label', (s) => s.replace('            firefox) label=Firefox ;;', '            firefox) label=Chromium ;;')],
+  ['privacy-browser-tests-run', BROWSER, 'matrix privacy step accepts an unknown engine', (s) => s.replace("unknown engine '$GHOSTIP_PRIVACY_BROWSER'\"; exit 1 ;;", "unknown engine '$GHOSTIP_PRIVACY_BROWSER'\"; exit 0 ;;")],
+  ['privacy-browser-tests-run', BROWSER, 'matrix privacy step pipefail dropped (tee hides a failing run)', (s) => s.replace('          set -euo pipefail\n          venv="$RUNNER_TEMP/ghostip-browser-venv"\n          shim="$RUNNER_TEMP/node-playwright"\n          mkdir -p "$shim"\n          ln -s "$("$venv/bin/python" -c \'import pathlib, playwright; print(pathlib.Path(playwright.__file__).parent / "driver" / "package")\')" "$shim/playwright"\n          log=', '          venv="$RUNNER_TEMP/ghostip-browser-venv"\n          shim="$RUNNER_TEMP/node-playwright"\n          mkdir -p "$shim"\n          ln -s "$("$venv/bin/python" -c \'import pathlib, playwright; print(pathlib.Path(playwright.__file__).parent / "driver" / "package")\')" "$shim/playwright"\n          log=')],
+  ['privacy-browser-tests-run', BROWSER, 'Firefox/WebKit privacy run no longer captured', (s) => s.replace('NODE_PATH="$shim" node --test tests/privacy/browser.test.mjs 2>&1 | tee "$log"', 'NODE_PATH="$shim" node --test tests/privacy/browser.test.mjs')],
+  ['privacy-browser-tests-run', BROWSER, 'every leg runs the Chromium-only npm script', (s) => s.replace('if [ "$GHOSTIP_PRIVACY_BROWSER" = chromium ]; then', 'if true; then')],
   ['privacy-browser-tests-run', BROWSER, 'PR gate privacy step runs on every event', (s) => replaceNth(s, "if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && github.event_name == 'pull_request' }}\n        timeout-minutes: 8\n        env:\n          GHOSTIP_REQUIRE_BROWSER_TESTS", "if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' }}\n        timeout-minutes: 8\n        env:\n          GHOSTIP_REQUIRE_BROWSER_TESTS", 0)],
   ['privacy-browser-tests-run', BROWSER, 'PR gate: a missing browser would skip instead of fail', (s) => replaceNth(s, "          GHOSTIP_REQUIRE_BROWSER_TESTS: '1'\n", '', 0)],
   ['privacy-browser-tests-run', BROWSER, 'matrix: a missing browser would skip instead of fail', (s) => replaceNth(s, "          GHOSTIP_REQUIRE_BROWSER_TESTS: '1'\n", '', 1)],
@@ -586,6 +648,27 @@ const MUTANTS = [
   ['scope-classifier-fails-safe', BROWSER, 'classifier uses a pipe into grep -q again (SIGPIPE race)', (s) => s.replace(/! grep -qvE ('[^']+') <<< "\$names"/, `! printf '%s\\n' "$names" | grep -qvE $1`)],
   ['scope-classifier-fails-safe', BROWSER, 'classifier also skips TypeScript', (s) => s.replace("'^(docs/.+\\.md|", "'^(docs/.+\\.md|.+\\.ts|")],
   ['scope-classifier-fails-safe', BROWSER, 'classifier skips every docs/ file', (s) => s.replace('docs/.+\\.md', 'docs/.+')],
+  // ---- Wave 8: apt archive cache (journeys = first occurrence, flows = second)
+  ['apt-archive-cache', BROWSER, 'journeys loses the apt config step', (s) => replaceNth(s, '| sudo tee /etc/apt/apt.conf.d/99ghostip-ci', '| sudo tee /dev/null', 0)],
+  ['apt-archive-cache', BROWSER, 'flows loses the apt config step', (s) => replaceNth(s, '| sudo tee /etc/apt/apt.conf.d/99ghostip-ci', '| sudo tee /dev/null', 1)],
+  ['apt-archive-cache', BROWSER, 'journeys apt cache restored after the install', (s) => {
+    const cache = /      - name: Restore the apt package cache\n(?: {8}.*\n)+?/.exec(s)[0];
+    return s.replace(cache, '').replace('          du -sh "$HOME/.cache/ghostip-apt/archives"\n', `          du -sh "$HOME/.cache/ghostip-apt/archives"\n${cache}`);
+  }],
+  ['apt-archive-cache', BROWSER, 'apt config step loses its id', (s) => replaceNth(s, '        id: apt_setup\n', '', 0)],
+  ['apt-archive-cache', BROWSER, 'apt downloads into the default (uncached) directory', (s) => replaceNth(s, '            "Dir::Cache::Archives \\"$archives/\\";" \\\n', '', 1)],
+  ['apt-archive-cache', BROWSER, 'apt config allows unauthenticated packages', (s) => replaceNth(s, "            'Acquire::Languages \"none\";' \\\n", "            'Acquire::Languages \"none\";' \\\n            'APT::Get::AllowUnauthenticated \"true\";' \\\n", 0)],
+  ['apt-archive-cache', BROWSER, 'apt config disables Release-file expiry checks', (s) => replaceNth(s, "            'Acquire::Languages \"none\";' \\\n", "            'Acquire::Languages \"none\";' \\\n            'Acquire::Check-Valid-Until \"false\";' \\\n", 1)],
+  ['apt-archive-cache', BROWSER, 'runner image no longer exported', (s) => replaceNth(s, '          echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"\n', '', 0)],
+  ['apt-archive-cache', BROWSER, 'apt cache key ignores the runner image', (s) => replaceNth(s, '${{ steps.apt_setup.outputs.image }}-', '', 0)],
+  ['apt-archive-cache', BROWSER, 'apt cache key ignores the pinned Playwright', (s) => replaceNth(s, "-all-${{ hashFiles('tests/e2e/requirements-ci.txt') }}", '-all-v1', 1)],
+  ['apt-archive-cache', BROWSER, 'flows apt cache shared across engines', (s) => s.replace("${{ steps.apt_setup.outputs.image }}-${{ matrix.browser }}-", '${{ steps.apt_setup.outputs.image }}-any-')],
+  ['apt-archive-cache', BROWSER, 'apt cache shares the browser cache key namespace', (s) => replaceNth(s, 'key: apt-${{ runner.os }}', 'key: playwright-${{ runner.os }}', 0)],
+  ['apt-archive-cache', BROWSER, 'apt cache gains restore-keys', (s) => replaceNth(s, "          key: apt-${{ runner.os }}", "          restore-keys: apt-\n          key: apt-${{ runner.os }}", 1)],
+  ['apt-archive-cache', BROWSER, 'archives never handed back to the runner user', (s) => replaceNth(s, '          sudo chown -R "$(id -u):$(id -g)" "$HOME/.cache/ghostip-apt"\n', '', 0)],
+  ['apt-archive-cache', BROWSER, 'partial downloads cached', (s) => replaceNth(s, '          rm -rf "$HOME/.cache/ghostip-apt/archives/partial" "$HOME/.cache/ghostip-apt/archives/lock"\n', '', 1)],
+  ['apt-archive-cache', BROWSER, 'archives/partial not created before apt runs', (s) => replaceNth(s, '          mkdir -p "$HOME/.cache/ghostip-apt/archives/partial"\n', '', 0)],
+  ['apt-archive-cache', BROWSER, 'archives handed back before the install', (s) => replaceNth(s, '          mkdir -p "$HOME/.cache/ghostip-apt/archives/partial"\n', '          mkdir -p "$HOME/.cache/ghostip-apt/archives/partial"\n          sudo chown -R "$(id -u):$(id -g)" "$HOME/.cache/ghostip-apt"\n', 1).replace(/(-m playwright install --with-deps "\$BROWSER"\n) {10}sudo chown -R "\$\(id -u\):\$\(id -g\)" "\$HOME\/\.cache\/ghostip-apt"\n/, '$1')],
 ];
 
 for (const [rule, file, label, mutate] of MUTANTS) {

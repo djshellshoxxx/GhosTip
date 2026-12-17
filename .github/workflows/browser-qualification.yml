@@ -13,10 +13,10 @@ name: GhosTip browser qualification
 #             run_ui_flows.py, run_a11y_audit.py, run_ui_regressions.py and the privacy browser tests, so the pull request gate is ONE runner: in two
 #             measured runs the separate per-engine jobs waited 2 to 5 minutes for runners and the gate took 7.8 and 8.4 minutes
 #             instead of about 2;
-#   flows     matrix chromium | firefox | webkit: run_ui_flows.py + run_a11y_audit.py + run_ui_regressions.py for ONE engine, installing only that engine
-#             (the chromium leg also runs the privacy browser tests). Runs on push to main and workflow_dispatch only, so Firefox
-#             and WebKit UI-flow, UI-regression and accessibility findings are caught after merge, not on the pull request (the journeys
-#             job still runs all three engines on every pull request);
+#   flows     matrix chromium | firefox | webkit: run_ui_flows.py + run_a11y_audit.py + run_ui_regressions.py for ONE engine, installing only that engine,
+#             and (Wave 8) tests/privacy/browser.test.mjs on that engine (the chromium leg also runs hosting-headers.test.mjs). Runs on push to main
+#             and workflow_dispatch only, so Firefox and WebKit UI-flow, UI-regression, accessibility and privacy-browser findings are caught after
+#             merge, not on the pull request (the journeys job still runs all three engines on every pull request);
 #   browsers  the aggregate. Its name, "Chromium, Firefox and WebKit (local fixtures)", is the required status check and must
 #             never change. It always runs (`if: always()`) and decides from the event: on a pull_request it needs
 #             journeys=success and flows=skipped; on push and workflow_dispatch both must be success; a Markdown-only pull request
@@ -122,12 +122,38 @@ jobs:
             ~/.cache/ms-playwright
             ~/.cache/pip
           key: playwright-${{ runner.os }}-${{ runner.arch }}-all-${{ hashFiles('tests/e2e/requirements-ci.txt') }}
+      # Wave 8 (docs/CI_PERFORMANCE.md section 6): on a browser-cache hit the install step is almost all apt (measured on PR run
+      # 50006392989: 181 new and 51 upgraded packages, 222 MB fetched in 28 s, of a 60 s step). The .deb archives go to a cacheable
+      # directory; apt still checks every cached .deb against the hashes of the signed index before installing it. The key follows
+      # the runner image, so a new image starts a fresh cache.
+      - name: Point apt at a cacheable archive directory
+        id: apt_setup
+        run: |
+          set -euo pipefail
+          archives="$HOME/.cache/ghostip-apt/archives"
+          printf '%s\n' \
+            "Dir::Cache::Archives \"$archives/\";" \
+            'APT::Keep-Downloaded-Packages "true";' \
+            'Binary::apt::APT::Keep-Downloaded-Packages "true";' \
+            'Acquire::Languages "none";' \
+            'DPkg::Options:: "--force-unsafe-io";' \
+            | sudo tee /etc/apt/apt.conf.d/99ghostip-ci
+          echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+      - name: Restore the apt package cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/ghostip-apt/archives
+          key: apt-${{ runner.os }}-${{ runner.arch }}-${{ steps.apt_setup.outputs.image }}-all-${{ hashFiles('tests/e2e/requirements-ci.txt') }}
       - name: Install locked Playwright dependencies and supported browsers
         id: setup_browsers
         run: |
+          mkdir -p "$HOME/.cache/ghostip-apt/archives/partial"
           python3.12 -m venv "$RUNNER_TEMP/ghostip-browser-venv"
           "$RUNNER_TEMP/ghostip-browser-venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r tests/e2e/requirements-ci.txt
           "$RUNNER_TEMP/ghostip-browser-venv/bin/python" -m playwright install --with-deps chromium firefox webkit
+          sudo chown -R "$(id -u):$(id -g)" "$HOME/.cache/ghostip-apt"
+          rm -rf "$HOME/.cache/ghostip-apt/archives/partial" "$HOME/.cache/ghostip-apt/archives/lock"
+          du -sh "$HOME/.cache/ghostip-apt/archives"
       - name: Verify local mock-wallet browser journeys
         timeout-minutes: 8
         env:
@@ -218,14 +244,37 @@ jobs:
             ~/.cache/ms-playwright
             ~/.cache/pip
           key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ matrix.browser }}-${{ hashFiles('tests/e2e/requirements-ci.txt') }}
+      # Same apt archive cache as in journeys (section 6 of docs/CI_PERFORMANCE.md), one cache per engine.
+      - name: Point apt at a cacheable archive directory
+        id: apt_setup
+        run: |
+          set -euo pipefail
+          archives="$HOME/.cache/ghostip-apt/archives"
+          printf '%s\n' \
+            "Dir::Cache::Archives \"$archives/\";" \
+            'APT::Keep-Downloaded-Packages "true";' \
+            'Binary::apt::APT::Keep-Downloaded-Packages "true";' \
+            'Acquire::Languages "none";' \
+            'DPkg::Options:: "--force-unsafe-io";' \
+            | sudo tee /etc/apt/apt.conf.d/99ghostip-ci
+          echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+      - name: Restore the apt package cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/ghostip-apt/archives
+          key: apt-${{ runner.os }}-${{ runner.arch }}-${{ steps.apt_setup.outputs.image }}-${{ matrix.browser }}-${{ hashFiles('tests/e2e/requirements-ci.txt') }}
       - name: Install locked Playwright dependencies and one browser
         id: setup_browsers
         env:
           BROWSER: ${{ matrix.browser }}
         run: |
+          mkdir -p "$HOME/.cache/ghostip-apt/archives/partial"
           python3.12 -m venv "$RUNNER_TEMP/ghostip-browser-venv"
           "$RUNNER_TEMP/ghostip-browser-venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r tests/e2e/requirements-ci.txt
           "$RUNNER_TEMP/ghostip-browser-venv/bin/python" -m playwright install --with-deps "$BROWSER"
+          sudo chown -R "$(id -u):$(id -g)" "$HOME/.cache/ghostip-apt"
+          rm -rf "$HOME/.cache/ghostip-apt/archives/partial" "$HOME/.cache/ghostip-apt/archives/lock"
+          du -sh "$HOME/.cache/ghostip-apt/archives"
       # run_ui_flows.py, run_a11y_audit.py and run_ui_regressions.py print "SKIP [engine]" when an engine cannot launch (the first two
       # still exit 0); the exact "PASSED (browsers run: <engine>)" line proves the engine really ran.
       - name: Verify UI flows
@@ -264,22 +313,37 @@ jobs:
           log="$RUNNER_TEMP/ui-regressions-$BROWSER.log"
           "$RUNNER_TEMP/ghostip-browser-venv/bin/python" tests/e2e/run_ui_regressions.py 2>&1 | tee "$log"
           grep -qxF "UI REGRESSIONS PASSED (browsers run: $BROWSER)" "$log"
-      # tests/privacy/browser.test.mjs and hosting-headers.test.mjs drive Chromium through the node `playwright` package, which the
+      # tests/privacy/browser.test.mjs and hosting-headers.test.mjs drive a browser through the node `playwright` package, which the
       # repository does not depend on, so pages.yml (`npm test`) skips them with a loud notice. GHOSTIP_REQUIRE_BROWSER_TESTS=1 turns that
       # skip into a failure. The package comes from the hash-verified wheel that installed the browsers above (its driver/package is
-      # playwright-core of the same version), so there is no unpinned `npm install`. Chromium only: these tests do not drive the other engines.
-      - name: Verify privacy browser tests (Chromium, loopback only)
-        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' && matrix.browser == 'chromium' }}
+      # playwright-core of the same version), so there is no unpinned `npm install`. Wave 8: every leg runs browser.test.mjs on its own
+      # engine (GHOSTIP_PRIVACY_BROWSER); the Chromium leg runs the npm script, which adds the Chromium-only hosting-headers suite. The
+      # exact non-skipped suite line ("ok N - browser privacy (<Engine>, loopback only)") proves the selected engine really ran.
+      - name: Verify privacy browser tests (loopback only)
+        if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' }}
         timeout-minutes: 8
         env:
           GHOSTIP_REQUIRE_BROWSER_TESTS: '1'
+          GHOSTIP_PRIVACY_BROWSER: ${{ matrix.browser }}
         run: |
           set -euo pipefail
           venv="$RUNNER_TEMP/ghostip-browser-venv"
           shim="$RUNNER_TEMP/node-playwright"
           mkdir -p "$shim"
           ln -s "$("$venv/bin/python" -c 'import pathlib, playwright; print(pathlib.Path(playwright.__file__).parent / "driver" / "package")')" "$shim/playwright"
-          NODE_PATH="$shim" npm run test:privacy-browser
+          log="$RUNNER_TEMP/privacy-browser-$GHOSTIP_PRIVACY_BROWSER.log"
+          case "$GHOSTIP_PRIVACY_BROWSER" in
+            chromium) label=Chromium ;;
+            firefox) label=Firefox ;;
+            webkit) label=WebKit ;;
+            *) echo "::error title=Privacy browser tests::unknown engine '$GHOSTIP_PRIVACY_BROWSER'"; exit 1 ;;
+          esac
+          if [ "$GHOSTIP_PRIVACY_BROWSER" = chromium ]; then
+            NODE_PATH="$shim" npm run test:privacy-browser 2>&1 | tee "$log"
+          else
+            NODE_PATH="$shim" node --test tests/privacy/browser.test.mjs 2>&1 | tee "$log"
+          fi
+          grep -qxE "ok [0-9]+ - browser privacy \\($label, loopback only\\)" "$log"
   # The required status check. Keep this job id and name: branch protection matches the name.
   browsers:
     name: Chromium, Firefox and WebKit (local fixtures)

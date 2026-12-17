@@ -1,10 +1,16 @@
-// W2: measured browser-level privacy checks (Chromium via node `playwright`; LOUDLY skipped (stderr banner + TAP reason,
-// or a failing test with GHOSTIP_REQUIRE_BROWSER_TESTS=1) if playwright / a Chromium build is not installed). Never talks to the real internet: a loopback HTTP server
+// W2: measured browser-level privacy checks (node `playwright`; LOUDLY skipped (stderr banner + TAP reason,
+// or a failing test with GHOSTIP_REQUIRE_BROWSER_TESTS=1) if playwright / the selected browser build is not installed). Never talks to the real internet: a loopback HTTP server
 // records every request the browser makes, and every non-loopback request is aborted AND counted as a failure.
 //
-// What is real here: Chromium's real secure-context logic (http://insecure.test is NOT a secure context, exactly
+// Engine: GHOSTIP_PRIVACY_BROWSER=chromium (default) | firefox | webkit (Wave 8: CI runs all three, one per matrix leg).
+// Chromium maps the test host names (insecure.test, *.b32.i2p) to loopback with --host-resolver-rules; Firefox and WebKit have no
+// such switch, so they are launched with an HTTP proxy that IS the loopback test server (it serves absolute-form requests itself, so
+// no request can leave the machine and the Host header the app sees is the same). A test that depends on one engine's behaviour is
+// skipped on the others with the reason in its skip message (see ENGINE_SKIPS below); everything else must pass on all three.
+//
+// What is real here: the engine's real secure-context logic (http://insecure.test is NOT a secure context, exactly
 // like a plain-http I2P eepsite), real CSP enforcement, real sandboxed iframes, real IndexedDB.
-// What is NOT covered (ENVIRONMENTAL LIMIT): Firefox / WebKit / Tor Browser / I2P browser engines, a real Tor or
+// What is NOT covered (ENVIRONMENTAL LIMIT): Tor Browser / I2P browser builds (Playwright's Firefox is not Tor Browser), a real Tor or
 // I2P network, wallet extensions. See docs/PRIVACY_CLAIMS.md.
 import test, { describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,16 +22,31 @@ import { generateAllEmbeds } from '../../.build/esm/packages/embed/index.js';
 import { ROOT, announceBrowserSkip } from './_helpers.mjs';
 
 const require = createRequire(import.meta.url);
-let chromium;
+const ENGINES = ['chromium', 'firefox', 'webkit'];
+const ENGINE = process.env.GHOSTIP_PRIVACY_BROWSER || 'chromium';
+if (!ENGINES.includes(ENGINE)) throw new Error(`GHOSTIP_PRIVACY_BROWSER must be one of ${ENGINES.join(', ')}; got ${JSON.stringify(ENGINE)}`);
+const ENGINE_LABEL = { chromium: 'Chromium', firefox: 'Firefox', webkit: 'WebKit' }[ENGINE];
+let engine;
 let skipReason;
 try {
-  ({ chromium } = require('playwright'));
-  const exe = chromium.executablePath();
-  if (!exe || !existsSync(exe)) skipReason = `Chromium executable not found (${exe})`;
+  engine = require('playwright')[ENGINE];
+  const exe = engine.executablePath();
+  if (!exe || !existsSync(exe)) skipReason = `${ENGINE_LABEL} executable not found (${exe})`;
 } catch (e) {
   skipReason = `node playwright not resolvable (${e.code ?? e.message})`;
 }
-skipReason = announceBrowserSkip('browser privacy tests', skipReason, test, assert.fail);
+skipReason = announceBrowserSkip(`browser privacy tests (${ENGINE_LABEL})`, skipReason, test, assert.fail);
+
+/**
+ * Per-test engine skips. Each entry names the engines the test cannot run on and WHY (the reason is printed in the TAP skip
+ * line, so a skipped engine is always visible in the CI log). Keep this list short: a skip is a coverage hole, not a fix.
+ */
+const ENGINE_SKIPS = new Map();
+/** node:test options for a test: `{ skip: '<engine>: <reason>' }` on an engine listed in ENGINE_SKIPS, otherwise `{}`. */
+const on = (title) => {
+  const entry = ENGINE_SKIPS.get(title);
+  return entry && entry.engines.includes(ENGINE) ? { skip: `${ENGINE_LABEL}: ${entry.reason}` } : {};
+};
 
 const BTC_ADDR = 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4';
 const XRP_ADDR = 'rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe';
@@ -149,12 +170,16 @@ async function studioFlow(page) {
 
 const TOP_LEVEL_ALLOWED = new Set(['/', '/index.html', '/widget.html', '/assets/site.css', '/assets/ghostip-app.js', '/assets/ghostip-widget.js']);
 
-describe('browser privacy (Chromium, loopback only)', { skip: skipReason }, () => {
+describe(`browser privacy (${ENGINE_LABEL}, loopback only)`, { skip: skipReason }, () => {
   before(async () => {
     await startServer();
-    browser = await chromium.launch({
-      args: [`--host-resolver-rules=MAP insecure.test 127.0.0.1, MAP ${B32_I2P} 127.0.0.1`],
-    });
+    browser =
+      ENGINE === 'chromium'
+        ? await engine.launch({ args: [`--host-resolver-rules=MAP insecure.test 127.0.0.1, MAP ${B32_I2P} 127.0.0.1`] })
+        : // No host-resolver switch outside Chromium: the loopback test server is also the HTTP proxy, so insecure.test and the
+          // .b32.i2p name reach it (absolute-form request line, real Host header) and nothing can resolve or leave the machine.
+          // Loopback bypasses it, so 127.0.0.1/localhost requests (and route.fetch(), which honours the proxy) go direct as before.
+          await engine.launch({ proxy: { server: `http://127.0.0.1:${port}`, bypass: '127.0.0.1,localhost' } });
   });
   after(async () => {
     await browser?.close();
@@ -351,7 +376,10 @@ describe('browser privacy (Chromium, loopback only)', { skip: skipReason }, () =
     assert.ok(svgs >= 1);
     assert.deepEqual(external, []);
     assert.deepEqual(pageErrors, []);
-    assert.ok(reqs.length >= 3 && reqs.every((u) => u.startsWith('file://')), `non-file request seen: ${reqs}`);
+    assert.ok(reqs.every((u) => u.startsWith('file://')), `non-file request seen: ${reqs}`);
+    // Firefox (Juggler) does not emit request events for file:// loads at all, so the count proves the observer is live only on
+    // Chromium and WebKit. On Firefox the offline context, the route guard (`external`) and the rendered QR still have to hold.
+    if (ENGINE !== 'firefox') assert.ok(reqs.length >= 3, `request observer saw too few file: loads (${reqs.length}); the check above would be vacuous`);
   });
 
   test('widget.html with #profile fragment: first-party only, fragment never sent to server, no Referer, 0 CSP violations', async () => {
