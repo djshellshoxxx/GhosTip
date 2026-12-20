@@ -59,6 +59,8 @@ export const xrplAdapter: ChainAdapter = {
       providerName: 'External XRPL Wallet (Copy-and-Verify / Xaman)',
       supportsDirectSend: false,
       supportsUriDeepLink: false,
+      bridgeMode: 'none',
+      handoffMode: 'copy-verify',
       notes: [
         'Copy the validated Classic r-address (with exact Destination Tag) or X-Address directly into your XRPL wallet.',
         'XRPL ledger finality is achieved once a transaction is included in a validated ledger.',

@@ -24,8 +24,13 @@ export async function executeTronLinkPayment(
   provider: TronLinkProvider,
   action: TronWalletAction
 ): Promise<{ txHash: string; from?: string }> {
-  if (!provider || typeof provider.sendTransfer !== 'function') {
-    throw new Error('No TronLink wallet provider detected.');
+  if (!provider) {
+    throw new Error('No TRON wallet provider detected. Nothing was sent.');
+  }
+  if (typeof provider.sendTransfer !== 'function') {
+    throw new Error(
+      'Unsupported TRON wallet provider: standard TronLink/tronWeb extensions do not implement GhosTip offline sendTransfer() (mock/custom bridge only). Nothing was sent; use Copy-and-Verify in your TRON wallet.'
+    );
   }
   if (!action || action.kind !== 'tronlink') {
     throw new Error('Invalid TRON wallet payment action.');
@@ -66,8 +71,8 @@ export async function executeTronLinkPayment(
     network: action.network,
   });
   const txHash = typeof res === 'string' ? res : res?.txid ?? res?.txHash;
-  if (typeof txHash !== 'string' || !/^[0-9a-fA-F]{64}$/.test(txHash)) {
-    throw new Error('TRON wallet returned an invalid 64-hex transaction ID.');
+  if (typeof txHash !== 'string' || !/^[0-9a-fA-F]{64}$/.test(txHash) || /^0{64}$/.test(txHash)) {
+    throw new Error('TRON wallet returned an invalid 64-hex transaction ID. Payment was NOT confirmed; check your wallet before retrying.');
   }
   const from = provider.defaultAddress?.base58;
   return { txHash: txHash.toLowerCase(), from };
@@ -134,20 +139,22 @@ export const tronAdapter: ChainAdapter = {
       'Always verify the T-address and TRC-20 contract address (TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t for mainnet USDT) inside your wallet.',
       'Wait for solidity block finality (19+ confirmations) before treating donations as final.',
     ];
-    if (hasTron && !canDirectSend) {
+    if (!canDirectSend) {
       notes.unshift(
-        'Injected TRON extension does not implement GhosTip direct sendTransfer(); use Copy-and-Verify in your external TRON wallet instead.'
+        'Standard TronLink/tronWeb extensions do not implement offline sendTransfer() (mock/custom bridge only); use Copy-and-Verify in your external TRON wallet instead.'
       );
     }
     return {
       available: hasTron,
       providerName: canDirectSend
-        ? 'Injected TronLink Wallet'
+        ? 'Injected TronLink Custom/Mock Bridge (Test Bridge Only)'
         : hasTron
           ? 'Injected TRON Wallet (Copy-and-Verify Fallback)'
           : 'External TRON Wallet (Copy-and-Verify)',
       supportsDirectSend: canDirectSend,
       supportsUriDeepLink: false,
+      bridgeMode: canDirectSend ? 'mock-or-custom-bridge' : 'none',
+      handoffMode: 'copy-verify',
       notes,
     };
   },

@@ -9,11 +9,24 @@ import {
 import type { AssetId, ReceivingTarget, ValidationResult } from '../registry/index.ts';
 import { formatAtomicToDecimal } from '../core/index.ts';
 
+export type WalletBridgeMode = 'standard-eip1193' | 'mock-or-custom-bridge' | 'none';
+export type WalletHandoffMode = 'eip1193' | 'uri-qr' | 'copy-verify';
+
+export interface CopyAndVerifySummary {
+  mode: WalletHandoffMode;
+  bridgeMode: WalletBridgeMode;
+  copyRequired: boolean;
+  summaryLine: string;
+  handoffNotice: string;
+}
+
 export interface WalletCapabilities {
   available: boolean;
   providerName: string;
   supportsDirectSend: boolean;
   supportsUriDeepLink: boolean;
+  bridgeMode?: WalletBridgeMode;
+  handoffMode?: WalletHandoffMode;
   chainId?: string;
   notes: string[];
 }
@@ -100,8 +113,53 @@ export interface ChainAdapter {
   readonly family: string;
   validateDestination(assetId: AssetId, networkId: string, target: ReceivingTarget): ValidationResult;
   createPaymentRequest(params: CreateRequestParams): PaymentRequest;
-  connectExternalWallet(globalObj?: Record<string, unknown>): WalletCapabilities;
+  connectExternalWallet(globalObj?: Record<string, unknown>, networkId?: string): WalletCapabilities;
   describePrivacyLimits(assetId: AssetId): string[];
+}
+
+export function describeCopyAndVerify(req: PaymentRequest, caps?: WalletCapabilities): CopyAndVerifySummary {
+  const parts = [
+    `Network: ${req.networkName} (${req.networkId})`,
+    `Recipient: ${req.recipient}`,
+  ];
+  if (req.contractOrMint) parts.push(`Contract/Mint: ${req.contractOrMint}`);
+  if (req.destinationTag !== undefined) parts.push(`Destination Tag: ${req.destinationTag}`);
+  if (req.memo) parts.push(`Memo: ${req.memo}`);
+  parts.push(`Amount: ${req.amountDecimal} ${req.assetId} (${req.amountAtomic} atomic units)`);
+
+  const copyRequired = Boolean(req.copyFallbackRequired || !req.uri);
+  const bridgeMode: WalletBridgeMode = caps?.bridgeMode ?? 'none';
+  const mode: WalletHandoffMode =
+    req.walletAction.kind === 'eip1193' && caps?.supportsDirectSend
+      ? 'eip1193'
+      : req.uri && !req.copyFallbackRequired
+        ? 'uri-qr'
+        : 'copy-verify';
+
+  const noDirect = 'extensions do NOT support offline direct send here). Nothing has been sent.';
+  let handoffNotice: string;
+  if (mode === 'eip1193') {
+    handoffNotice = 'Handoff: EIP-1193 wallet, EIP-681 URI, QR, or Copy-and-Verify. Confirm network, contract, recipient, and amount in your wallet.';
+  } else if (req.walletAction.kind === 'solana-wallet-standard') {
+    const lead = mode === 'uri-qr' ? 'Solana Pay URI/QR or Copy-and-Verify.' : 'Copy-and-Verify (no Solana Pay URI/QR on this request).';
+    const bridge = caps?.supportsDirectSend ? 'Custom/mock Solana bridge active' : 'Direct send is mock/custom-bridge-only';
+    handoffNotice = `Handoff: ${lead} ${bridge} (standard Phantom/Solflare ${noDirect}`;
+  } else if (req.walletAction.kind === 'tronlink') {
+    const bridge = caps?.supportsDirectSend ? 'Custom/mock TRON bridge active' : 'Direct send is mock/custom-bridge-only';
+    handoffNotice = `Handoff: Copy-and-Verify (no TRON browser URI/QR). ${bridge} (standard TronLink/tronWeb ${noDirect}`;
+  } else if (mode === 'uri-qr') {
+    handoffNotice = 'Handoff: Payment URI/QR or Copy-and-Verify. Open in your wallet or copy all fields. Nothing has been sent.';
+  } else {
+    handoffNotice = `Handoff: Copy-and-Verify only (no wallet URI on ${req.networkName}). Copy all fields into your wallet. Nothing has been sent.`;
+  }
+
+  return {
+    mode,
+    bridgeMode,
+    copyRequired,
+    summaryLine: parts.join(' | '),
+    handoffNotice,
+  };
 }
 
 // The forbidden-character rule and cleanUriText live in the registry so core, adapters and profile apply one rule.

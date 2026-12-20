@@ -59,6 +59,8 @@ export const xmrAdapter: ChainAdapter = {
       providerName: 'External Monero Wallet (monero: URI / QR)',
       supportsDirectSend: false,
       supportsUriDeepLink: true,
+      bridgeMode: 'none',
+      handoffMode: 'uri-qr',
       notes: [
         'Use Feather, Cake Wallet, Monero GUI/CLI, or another user-controlled Monero wallet.',
         'For verifiable donations without exposing your spend key, ask the donor for a Monero tx proof or scan locally with your own view-only wallet.',

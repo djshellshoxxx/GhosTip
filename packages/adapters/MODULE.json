@@ -8,6 +8,7 @@
     "cleanUriText",
     "createMaintainerPaymentRequest",
     "createPaymentRequest",
+    "describeCopyAndVerify",
     "detectWalletCapabilities",
     "encodeErc20TransferCalldata",
     "encodeQueryParams",
@@ -29,6 +30,7 @@
   ],
   "typeExports": [
     "ChainAdapter",
+    "CopyAndVerifySummary",
     "CopyVerifyAction",
     "CreateRequestParams",
     "Eip1193Provider",
@@ -41,7 +43,9 @@
     "TronWalletAction",
     "UriWalletAction",
     "WalletAction",
-    "WalletCapabilities"
+    "WalletBridgeMode",
+    "WalletCapabilities",
+    "WalletHandoffMode"
   ],
   "dependsOn": [
     "core",
@@ -51,7 +55,7 @@
   "errors": [
     "createPaymentRequest throws for non-allowlisted asset/network pairs, non-bigint or non-positive amounts, amounts above the per-chain maximum, invalid destination addresses, UTXO amounts below the dust threshold, EVM networks without a numeric chainId and label/message/memo text that contains control, BiDi, invisible or malformed Unicode characters or is not a string. A Solana request whose URI would exceed 2048 characters returns no uri (copyFallbackRequired:true plus a warning) instead of throwing.",
     "parsePaymentUri never throws: it returns {valid:false, error} for empty or over-long (4096 characters) input, interior whitespace (leading/trailing is trimmed), control/BiDi characters, unsupported schemes, authority slashes, duplicate/empty/unsupported query parameters (Solana Pay may repeat reference up to 8 times; each must be a 32-byte base58 value), BIP-70 r= and req-* parameters, EIP-681 functions other than transfer (including an empty function name), data= calldata, non-numeric EIP-681 gas parameters, unsupported chain ids, non-allowlisted ERC-20 contracts or SPL mints, malformed amounts, and EIP-681 value/uint256 numbers that are zero, negative, not whole atomic units after exact BigInt scientific-notation scaling (e.g. 2.014e18 is accepted, 1.5 and 1e-3 are not), above uint256 or with an exponent of more than two digits. An EIP-681 URI without @chain_id parses with networkAssumed:true and a warning.",
-    "executeEip1193Payment/executeSolanaWalletPayment/executeTronLinkPayment throw for missing providers, chain/cluster mismatch, non-allowlisted contracts or mints, approval/permit selectors, invalid recipients or amounts and malformed wallet responses.",
+    "executeEip1193Payment/executeSolanaWalletPayment/executeTronLinkPayment throw for missing or unsupported providers (including standard Solana/TRON extensions lacking offline custom-bridge transfer methods, before connect/request), chain/cluster mismatch, non-allowlisted contracts or mints, approval/permit selectors, invalid recipients or amounts and malformed or all-zero/all-1 placeholder wallet responses.",
     "getAdapter throws for unknown networks or assets with no registered adapter family.",
     "encodeErc20TransferCalldata throws for invalid recipients and amounts outside 1..uint256 max.",
     "cleanUriText throws for a non-string or a value containing forbidden characters; toSafeUriLabel never throws (it strips them).",

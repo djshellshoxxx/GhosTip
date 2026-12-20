@@ -534,5 +534,5 @@ export function detectWalletCapabilities(
   networkId: string,
   globalObj?: Record<string, unknown>
 ): WalletCapabilities {
-  return getAdapter(assetId, networkId).connectExternalWallet(globalObj);
+  return getAdapter(assetId, networkId).connectExternalWallet(globalObj, networkId);
 }

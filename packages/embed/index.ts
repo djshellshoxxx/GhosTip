@@ -385,6 +385,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
 
   const qrChoice = selectQrPayload({ uri: paymentReq.uri, copyFallbackRequired: paymentReq.copyFallbackRequired, recipient: normalizedAddress });
   const memoText = typeof input.target.memo === 'string' ? input.target.memo.trim() : '';
+  const renderedMemo = typeof paymentReq.memo === 'string' ? paymentReq.memo.trim() : '';
   const qrPlan = planQr(
     !qrChoice.addressOnly,
     net.testnet === true,
@@ -443,6 +444,12 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
   const tagRow = destinationTag !== undefined
     ? `<p style="margin:6px 0;font-size:12px;color:${tagColor}"><strong>Required Destination Tag:</strong> <code>${escapeHtml(String(destinationTag))}</code></p>`
     : '';
+  const memoRow = renderedMemo
+    ? `<p style="margin:6px 0;font-size:12px;color:${tagColor}"><strong>Memo:</strong> <code>${escapeHtmlText(renderedMemo)}</code></p>`
+    : '';
+  const suggestedAmountRow = paymentReq.copyFallbackRequired
+    ? `<p style="margin:6px 0;font-size:12px"><strong>Suggested Amount:</strong> <code>${escapeHtml(amountDecimal)} ${safeAsset}</code></p>`
+    : '';
   const qrBlock = input.includeQr !== false
     ? (qrSvg ? `<div style="margin:12px 0">${qrSvg}</div>` : '') +
       (qrCaption ? `<p style="margin:0 0 8px;font-size:12px;color:${muted}">${qrCaption}</p>` : '') +
@@ -460,6 +467,8 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
     `<p style="margin:4px 0;font-size:13px"><strong>Network:</strong> ${safeNetName}</p>` +
     contractRow +
     tagRow +
+    memoRow +
+    suggestedAmountRow +
     qrBlock +
     `<p style="margin:8px 0 4px;font-size:12px;color:${muted}">Public receiving address (verify every character in your wallet):</p>` +
     `<code style="display:block;padding:10px;border-radius:8px;background:${isLight ? '#eef4f5' : '#081418'};border:1px solid ${border};user-select:all;font-size:12px;overflow-wrap:anywhere">${safeAddr}</code>` +
@@ -486,6 +495,12 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
   }
   if (destinationTag !== undefined) {
     markdownLines.push(`- **Required Destination Tag:** \`${destinationTag}\``);
+  }
+  if (renderedMemo) {
+    markdownLines.push(`- **Memo:** ${escapeMarkdown(renderedMemo)}`);
+  }
+  if (paymentReq.copyFallbackRequired) {
+    markdownLines.push(`- **Suggested Amount:** \`${amountDecimal} ${asset.id}\``);
   }
   markdownLines.push('- *Verify network, contract, and address in your wallet before sending.*');
   const markdownReadme = markdownLines.join('\n');
@@ -644,6 +659,12 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
       const tagLine = tTag !== undefined
         ? `<p class="muted" style="margin:4px 0"><strong>Required Destination Tag:</strong> <code>${escapeHtml(tTag)}</code></p>`
         : '';
+      const memoLine = tReq.memo
+        ? `<p class="muted" style="margin:4px 0"><strong>Memo:</strong> <code>${escapeHtmlText(tReq.memo)}</code></p>`
+        : '';
+      const amtLine = tReq.copyFallbackRequired
+        ? `<p class="muted" style="margin:4px 0"><strong>Suggested Amount:</strong> <code>${escapeHtml(tDefaultDec)} ${escapeHtml(t.assetId)}</code></p>`
+        : '';
       const uriLine = tReq.uri && !tReq.copyFallbackRequired
         ? `<p style="margin:6px 0 0"><a href="${escapeHtml(tReq.uri)}" ${LINK_PRIVACY_ATTRS} style="color:${fg};font-size:12px;font-weight:700;text-decoration:underline">Open in ${escapeHtml(t.assetId)} Wallet</a></p>`
         : '';
@@ -652,6 +673,8 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
         `<p style="margin:0 0 4px;font-size:13px"><strong>${escapeHtml(t.assetId)}</strong> &middot; ${escapeHtml(tNet.name)}</p>` +
         contractLine +
         tagLine +
+        memoLine +
+        amtLine +
         `<code style="display:block;padding:8px;border-radius:8px;background:${isLight ? '#eef4f5' : '#081418'};border:1px solid ${border};user-select:all;word-break:break-all;font-size:12px">${escapeHtml(tv.normalizedAddress)}</code>` +
         uriLine +
         `</div>`
@@ -692,6 +715,8 @@ h1{font-size:22px;margin:0 0 6px}
   <p class="muted"><strong>Asset:</strong> ${safeAsset} &middot; <strong>Network:</strong> ${safeNetName}</p>
   ${safeContract ? `<p class="muted"><strong>${escapeHtml(pair.namespace.toUpperCase())} contract/mint (${REGISTRY_CHECK_NOTE}):</strong> <code>${safeContract}</code></p>` : ''}
   ${destinationTag !== undefined ? `<p class="warn"><strong>Required Destination Tag:</strong> <code>${escapeHtml(String(destinationTag))}</code></p>` : ''}
+  ${renderedMemo ? `<p class="warn"><strong>Memo:</strong> <code>${escapeHtmlText(renderedMemo)}</code></p>` : ''}
+  ${paymentReq.copyFallbackRequired ? `<p class="muted"><strong>Suggested Amount:</strong> <code>${escapeHtml(amountDecimal)} ${safeAsset}</code></p>` : ''}
   ${qrSvg ? `<div style="margin:14px 0">${qrSvg}</div>` : ''}
   ${qrCaption ? `<p class="muted">${qrCaption}</p>` : ''}
   ${qrNotice ? `<p class="warn">${qrNotice}</p>` : ''}
@@ -733,6 +758,8 @@ code{display:block;padding:12px;background:#f3f5f5;border:1px solid #bbb;border-
   <p><strong>${safeAsset}</strong> on <strong>${safeNetName}</strong></p>
   ${safeContract ? `<p style="font-size:12px">Contract/mint (${REGISTRY_CHECK_NOTE}): <code>${safeContract}</code></p>` : ''}
   ${destinationTag !== undefined ? `<p style="font-size:13px"><strong>Required Destination Tag:</strong> ${escapeHtml(String(destinationTag))}</p>` : ''}
+  ${renderedMemo ? `<p style="font-size:13px"><strong>Memo:</strong> <code>${escapeHtmlText(renderedMemo)}</code></p>` : ''}
+  ${paymentReq.copyFallbackRequired ? `<p style="font-size:13px"><strong>Suggested Amount:</strong> <code>${escapeHtml(amountDecimal)} ${safeAsset}</code></p>` : ''}
   ${qrSvg ? `<div class="qr">${qrSvg}</div>` : ''}
   ${qrCaption ? `<p style="font-size:12px;color:#333">${qrCaption}</p>` : ''}
   ${qrNotice ? `<p style="font-size:13px;color:#222">${qrNotice}</p>` : ''}

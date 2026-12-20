@@ -329,6 +329,9 @@ export function watchStatusRegions(root: ParentNode = document): void {
 export function explainWalletError(err: unknown, networkName: string, fallback: string): string {
   const e = err as { code?: number | string; message?: string } | null;
   const msg = e && typeof e.message === 'string' ? e.message : '';
+  if (/unsupported (solana|tron|evm) wallet provider/i.test(msg)) {
+    return msg;
+  }
   const code = e?.code;
   if (code === 4001 || code === 'ACTION_REJECTED' || /user (rejected|denied|cancel)|rejected the request|cancell?ed/i.test(msg)) {
     return 'You cancelled the request in your wallet. Nothing was sent. Press the button again when you are ready.';
