@@ -324,13 +324,17 @@
             <button id="build-request-btn" class="button primary wide" type="button">Prepare Verified Payment Request</button>
           </div>
           <p id="checkout-status" data-status class="muted small-text"></p>
+          <div id="checkout-handoff-note" class="notice small-text hidden"></div>
           <div class="stack">
             <a id="open-wallet-uri-link" class="button wide hidden" href="#" rel="noopener noreferrer">Open in External Wallet (URI)</a>
             <button id="eip1193-send-btn" class="button wide hidden" type="button">Authorize via Injected EVM Wallet (EIP-1193)</button>
-            <button id="solana-send-btn" class="button wide hidden" type="button">Authorize via Injected Solana Wallet</button>
-            <button id="tronlink-send-btn" class="button wide hidden" type="button">Authorize via Injected TronLink Wallet</button>
+            <button id="solana-send-btn" class="button wide hidden" type="button">Authorize via Custom/Mock Solana Bridge (Test Bridge Only)</button>
+            <button id="tronlink-send-btn" class="button wide hidden" type="button">Authorize via Custom/Mock TRON Bridge (Test Bridge Only)</button>
             <button id="copy-checkout-addr-btn" class="button wide" type="button">Copy Verified Public Address</button>
             <button id="copy-checkout-tag-btn" class="button wide hidden" type="button">Copy Destination Tag</button>
+            <button id="copy-checkout-amount-btn" class="button wide hidden" type="button">Copy Exact Amount</button>
+            <button id="copy-checkout-contract-btn" class="button wide hidden" type="button">Copy Token Contract / Mint</button>
+            <button id="copy-checkout-memo-btn" class="button wide hidden" type="button">Copy Payment Memo</button>
           </div>
           <div id="checkout-uri-box" class="mono-box hidden mt-10"></div>
           <div id="checkout-warnings" class="muted small-text hidden"></div>

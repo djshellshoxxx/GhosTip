@@ -148,8 +148,8 @@ export async function executeEip1193Payment(
     ],
   })) as string;
 
-  if (typeof txHash !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(txHash)) {
-    throw new Error('Wallet returned an invalid transaction hash.');
+  if (typeof txHash !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(txHash) || /^0x0{64}$/i.test(txHash)) {
+    throw new Error('Wallet returned an invalid transaction hash. Payment was NOT confirmed; check your wallet before retrying.');
   }
   return { txHash, from };
 }
@@ -233,6 +233,8 @@ export const evmAdapter: ChainAdapter = {
       providerName: hasEth ? 'Injected EIP-1193 Browser Wallet' : 'External EVM Wallet (EIP-681 URI / Copy)',
       supportsDirectSend: hasEth,
       supportsUriDeepLink: true,
+      bridgeMode: hasEth ? 'standard-eip1193' : 'none',
+      handoffMode: hasEth ? 'eip1193' : 'uri-qr',
       notes: [
         'Wallet extensions communicate directly with their configured RPC providers; browser Tor/I2P proxies may not cover extension RPC traffic.',
         'GhosTip only constructs direct native or ERC-20 transfer() calls and never requests unlimited token allowances.',

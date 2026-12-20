@@ -48,6 +48,16 @@ the checkout and the widget):
 
 The standalone and card snippets produced by `packages/embed` still carry their own QR; that package decides what they hold.
 
+## Copy-and-Verify UX and mock/custom wallet bridge disclosure
+
+Standard browser extensions for Solana (e.g., Phantom, Solflare) and TRON (e.g., TronLink / `tronWeb`) do **not** implement GhosTip's custom offline `signAndSendTransfer()` / `sendTransfer()` bridge methods. To avoid implying a broken or silent direct-send button:
+
+- `detectWalletCapabilities(assetId, networkId)` forwards `networkId` so Solana Devnet reports `supportsUriDeepLink: false` and `handoffMode: 'copy-verify'` (Solana Pay URIs have no cluster parameter and would pay on mainnet).
+- `describeCopyAndVerify(req, caps)` produces a lossless Copy-and-Verify summary line (`Network`, `Recipient`, optional `Contract/Mint`, optional `Destination Tag`, optional `Memo`, `Amount` + atomic units) and a `handoffNotice` rendered in `#checkout-handoff-note`.
+- Whenever `handoff.mode !== 'eip1193'` (Copy-and-Verify or URI/QR fallback), `#checkout-handoff-note` explicitly states `"Nothing has been sent"` and discloses that Solana/TRON direct browser send bridges are mock/custom-bridge-only.
+- Injected standard extensions never show `#solana-send-btn` or `#tronlink-send-btn`, and `executeSolanaWalletPayment` / `executeTronLinkPayment` / `executeWalletAction` fail closed *before* calling `connect()` or `request()`. When a custom/mock test bridge *is* injected, the button is labelled `Custom/Mock ... Bridge (Test Bridge Only)` and its return status explicitly states `unconfirmed bridge return — NOT confirmed on-chain; verify independent chain evidence before treating as completed`.
+- Dedicated one-click copy buttons (`#copy-checkout-addr-btn`, `#copy-checkout-tag-btn`, `#copy-checkout-amount-btn`, `#copy-checkout-contract-btn`, `#copy-checkout-memo-btn`) let donors copy each required field independently, and generated embeds render `Memo` and `Suggested Amount` when `copyFallbackRequired` is `true`.
+
 ## QR codes
 
 - Always dark modules on a white frame, in all four themes (an inverted QR fails on many scanners).

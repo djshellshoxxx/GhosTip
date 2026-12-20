@@ -226,7 +226,13 @@ function initWidget(): void {
         { label: 'Network', value: net.name, badge: networkBadge(net.testnet === true) },
       ];
       if (req.destinationTag !== undefined) rows.push({ label: 'Destination tag', value: String(req.destinationTag) });
-      if (!req.uri) rows.push({ label: 'Wallet link', value: 'None for this network. Copy the address and enter the amount in your wallet.' });
+      if (req.memo) rows.push({ label: 'Memo', value: req.memo });
+      if (!req.uri) {
+        rows.push({
+          label: 'Wallet link',
+          value: `None for this network (Copy-and-Verify). Copy the address (plus tag/memo/contract if shown) and enter ${req.amountDecimal} ${target.assetId} in your wallet.`,
+        });
+      }
       rows.push({ label: 'Network fee', value: 'Not included. Your wallet shows it before you confirm.' });
       renderReviewList(reviewList, rows, `Sent as exactly ${req.amountAtomic} base units. Check the address below in your wallet too.`);
       reviewEl.classList.remove('hidden');

@@ -251,7 +251,7 @@ export const SUPPORTED_PAIRS: readonly AssetNetworkPair[] = Object.freeze([
     decimals: 6,
     contractOrMint: 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB',
     issuerFreezeRisk: true,
-    sourceEvidence: 'Tether official Solana SPL USDT mint (6 decimals)',
+    sourceEvidence: 'Tether official Solana SPL USDT mint (6 decimals; confirmed via Solana mainnet-beta RPC getAccountInfo slot 483704887/483705126 on 2026-12-20)',
   },
   {
     key: 'DAI@eip155:1',

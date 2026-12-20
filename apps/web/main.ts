@@ -23,6 +23,7 @@ import {
 import {
   createMaintainerPaymentRequest,
   createPaymentRequest,
+  describeCopyAndVerify,
   detectWalletCapabilities,
   executeEip1193Payment,
   executeSolanaWalletPayment,
@@ -829,7 +830,7 @@ function handleGenerateWidget(): void {
     });
     state.lastEmbeds = embeds;
     renderActiveEmbedTab();
-    const qrPlan = planQr(!embeds.qrAddressOnly && embeds.walletUri !== undefined, getNetwork(networkId)?.testnet === true, embeds.destinationTag, embeds.networkName);
+    const qrPlan = embeds.qrPlan;
     if (qrPlan.kind === 'none') {
       showNoQr(qrWrap, $('embed-qr-caption'), qrPlan.reason);
     } else {
@@ -1056,8 +1057,12 @@ function updateCheckoutReview(): void {
   const rows: ReviewRow[] = [];
   let atomicNote = '';
 
-  const recipient: { address: string; destinationTag: string | undefined } = locked
-    ? { address: locked.recipient, destinationTag: locked.destinationTag !== undefined ? String(locked.destinationTag) : undefined }
+  const recipient: { address: string; destinationTag: string | undefined; memo: string | undefined } = locked
+    ? {
+        address: locked.recipient,
+        destinationTag: locked.destinationTag !== undefined ? String(locked.destinationTag) : undefined,
+        memo: locked.memo,
+      }
     : resolveCheckoutRecipient(assetId, networkId);
 
   let amountText: string;
@@ -1083,7 +1088,16 @@ function updateCheckoutReview(): void {
     code: Boolean(recipient.address),
   });
   if (recipient.destinationTag) rows.push({ label: 'Destination tag', value: recipient.destinationTag });
+  if (recipient.memo) rows.push({ label: 'Memo', value: recipient.memo });
   if (pair.contractOrMint) rows.push({ label: 'Token contract', value: pair.contractOrMint, code: true });
+  if (locked) {
+    rows.push({
+      label: 'Handoff',
+      value: !locked.uri || locked.copyFallbackRequired
+        ? 'Copy-and-Verify (no wallet URI for this network)'
+        : 'Wallet link (URI) / QR / Copy-and-Verify',
+    });
+  }
   const maintCheckbox = $<HTMLInputElement>('maintainer-checkbox');
   const maintIncluded = locked && lockedIntent
     ? lockedIntent.maintainerSupport.authorized
@@ -1117,6 +1131,9 @@ function clearCheckoutPaymentState(): void {
   const uriBox = $('checkout-uri-box');
   uriBox.textContent = '';
   hide(uriBox);
+  const handoffNote = $('checkout-handoff-note');
+  handoffNote.textContent = '';
+  hide(handoffNote);
   for (const id of ['checkout-warnings', 'maintainer-payment-panel'] as const) {
     $(id).replaceChildren();
     hide($(id));
@@ -1126,7 +1143,16 @@ function clearCheckoutPaymentState(): void {
   setStatus($('checkout-status'), 'muted', '');
   const uriLink = $<HTMLAnchorElement>('open-wallet-uri-link');
   uriLink.href = '#';
-  for (const el of [uriLink, $('copy-checkout-tag-btn'), $('eip1193-send-btn'), $('solana-send-btn'), $('tronlink-send-btn')]) hide(el);
+  for (const el of [
+    uriLink,
+    $('copy-checkout-tag-btn'),
+    $('copy-checkout-amount-btn'),
+    $('copy-checkout-contract-btn'),
+    $('copy-checkout-memo-btn'),
+    $('eip1193-send-btn'),
+    $('solana-send-btn'),
+    $('tronlink-send-btn'),
+  ]) hide(el);
   updateCheckoutReview();
 }
 
@@ -1227,6 +1253,13 @@ function loadCheckoutTarget(opts: AppState['activeCheckoutTarget']): void {
   updateCheckoutSummary();
 }
 
+const UNCONFIRMED_BRIDGE_NOTE =
+  'unconfirmed bridge return — NOT confirmed on-chain; verify independent chain evidence before treating as completed';
+const SOL_UNSUPPORTED_MSG =
+  'Unsupported Solana wallet provider: standard extensions do not implement GhosTip offline signAndSendTransfer() (mock/custom bridge only). Nothing was sent.';
+const TRON_UNSUPPORTED_MSG =
+  'Unsupported TRON wallet provider: standard extensions do not implement GhosTip offline sendTransfer() (mock/custom bridge only). Nothing was sent.';
+
 async function executeWalletAction(action: PaymentRequest['walletAction']): Promise<{ txHash: string; tag: string }> {
   if (action.kind === 'eip1193') {
     const provider = (window as unknown as { ethereum?: Eip1193Provider }).ethereum;
@@ -1241,8 +1274,8 @@ async function executeWalletAction(action: PaymentRequest['walletAction']): Prom
         ? g.solana
         : typeof g.phantom?.solana?.signAndSendTransfer === 'function'
           ? g.phantom.solana
-          : (g.solana ?? g.phantom?.solana);
-    if (!provider) throw new Error('No Solana wallet provider injected.');
+          : undefined;
+    if (!provider) throw new Error(SOL_UNSUPPORTED_MSG);
     const res = await executeSolanaWalletPayment(provider, action as SolanaWalletAction);
     return { txHash: res.signature, tag: 'Solana' };
   }
@@ -1253,8 +1286,8 @@ async function executeWalletAction(action: PaymentRequest['walletAction']): Prom
         ? g.tronLink
         : typeof g.tronWeb?.sendTransfer === 'function'
           ? g.tronWeb
-          : (g.tronLink ?? g.tronWeb);
-    if (!provider) throw new Error('No TronLink wallet provider injected.');
+          : undefined;
+    if (!provider) throw new Error(TRON_UNSUPPORTED_MSG);
     const res = await executeTronLinkPayment(provider, action as TronWalletAction);
     return { txHash: res.txHash, tag: 'TronLink' };
   }
@@ -1335,8 +1368,8 @@ function renderMaintainerPaymentPanel(
 
   const maintBtnMeta: Record<string, [string, string, string]> = {
     eip1193: ['eip1193-maint-send-btn', 'Authorize Maintainer Support via Injected EVM Wallet (EIP-1193)', 'Maintainer wallet authorization cancelled or failed. Nothing was sent.'],
-    'solana-wallet-standard': ['solana-maint-send-btn', 'Authorize Maintainer Support via Injected Solana Wallet', 'Maintainer Solana authorization cancelled or failed. Nothing was sent.'],
-    tronlink: ['tronlink-maint-send-btn', 'Authorize Maintainer Support via Injected TronLink Wallet', 'Maintainer TronLink authorization cancelled or failed. Nothing was sent.'],
+    'solana-wallet-standard': ['solana-maint-send-btn', 'Authorize Maintainer Support via Custom/Mock Solana Bridge (Test Bridge Only)', 'Maintainer Solana authorization cancelled or failed. Nothing was sent.'],
+    tronlink: ['tronlink-maint-send-btn', 'Authorize Maintainer Support via Custom/Mock TRON Bridge (Test Bridge Only)', 'Maintainer TronLink authorization cancelled or failed. Nothing was sent.'],
   };
   const meta = supportsDirectSend ? maintBtnMeta[maintReq.walletAction.kind] : undefined;
   if (meta) {
@@ -1360,7 +1393,11 @@ function renderMaintainerPaymentPanel(
       try {
         const res = await executeWalletAction(maintReq.walletAction);
         sendBtn.dataset.broadcast = '1';
-        setStatus(maintStatus, 'ok', `Maintainer support signed & broadcast tx ${res.txHash}. Creator donation remains separate.`);
+        const statusMsg =
+          maintReq.walletAction.kind === 'eip1193'
+            ? `Maintainer support signed & broadcast tx ${res.txHash}. Creator donation remains separate.`
+            : `Maintainer ${res.tag} bridge returned ${res.txHash} (${UNCONFIRMED_BRIDGE_NOTE}). Creator donation remains separate.`;
+        setStatus(maintStatus, 'ok', statusMsg);
       } catch (err) {
         setStatus(maintStatus, 'err', explainWalletError(err, maintReq.networkName, meta[2]));
       } finally {
@@ -1444,6 +1481,18 @@ function handleBuildPaymentRequest(): void {
     for (const w of uniqueWarnings) warningsBox.appendChild(mk('p', '', `• ${w}`));
     hide(warningsBox, uniqueWarnings.length === 0);
 
+    const caps = detectWalletCapabilities(assetId, networkId);
+    const handoff = describeCopyAndVerify(req, caps);
+    const handoffNote = $('checkout-handoff-note');
+    handoffNote.textContent = handoff.handoffNotice;
+    hide(handoffNote, false);
+
+    const amtBtn = $<HTMLButtonElement>('copy-checkout-amount-btn');
+    amtBtn.textContent = `Copy Exact Amount (${req.amountDecimal} ${assetId})`;
+    hide(amtBtn, false);
+    hide($('copy-checkout-contract-btn'), !req.contractOrMint);
+    hide($('copy-checkout-memo-btn'), !req.memo);
+
     if (req.uri && !req.copyFallbackRequired) {
       uriLink.href = req.uri;
       uriLink.textContent = `Open in ${assetId} Wallet (${req.amountDecimal} ${assetId})`;
@@ -1453,11 +1502,10 @@ function handleBuildPaymentRequest(): void {
       hide(uriLink);
       uriBox.textContent =
         (!req.uri ? `${NO_URI_NOTE(req.networkName, qrPlan.kind !== 'none')}\n` : '') +
-        `Copy-and-Verify: ${req.recipient}${req.destinationTag !== undefined ? ` | Destination Tag: ${req.destinationTag}` : ''} | Amount: ${req.amountDecimal} ${assetId}`;
+        `Copy-and-Verify: ${handoff.summaryLine}`;
     }
     hide(uriBox, false);
 
-    const caps = detectWalletCapabilities(assetId, networkId);
     hide(eipBtn, !(req.walletAction.kind === 'eip1193' && caps.supportsDirectSend));
     hide(solBtn, !(req.walletAction.kind === 'solana-wallet-standard' && caps.supportsDirectSend));
     hide(trxBtn, !(req.walletAction.kind === 'tronlink' && caps.supportsDirectSend));
@@ -2472,8 +2520,8 @@ function init(): void {
 
   for (const [btnId, kind, okLead, okTail, errFallback] of [
     ['eip1193-send-btn', 'eip1193', 'Wallet', 'Verify confirmations with chain evidence before treating as finalized.', 'Wallet authorization cancelled or failed. Nothing was sent.'],
-    ['solana-send-btn', 'solana-wallet-standard', 'Solana wallet', 'Verify finalized commitment before recording receipt.', 'Solana wallet authorization cancelled or failed. Nothing was sent.'],
-    ['tronlink-send-btn', 'tronlink', 'TronLink wallet', 'Verify solidity finality before recording receipt.', 'TronLink authorization cancelled or failed. Nothing was sent.'],
+    ['solana-send-btn', 'solana-wallet-standard', 'Custom/Mock Solana bridge', UNCONFIRMED_BRIDGE_NOTE, 'Solana authorization cancelled or failed. Nothing was sent.'],
+    ['tronlink-send-btn', 'tronlink', 'Custom/Mock TRON bridge', UNCONFIRMED_BRIDGE_NOTE, 'TRON authorization cancelled or failed. Nothing was sent.'],
   ] as const) {
     onClick($(btnId), async () => {
       const req = state.lastPaymentReq;
@@ -2487,7 +2535,13 @@ function init(): void {
         if (state.lastIntent?.intentId === activeIntent.intentId && state.lastIntent.state === 'authorized') {
           state.lastIntent = transitionIntent(state.lastIntent, 'broadcast', Date.now(), `${res.tag} tx ${res.txHash}`);
         }
-        setStatus(status, 'ok', `${okLead} signed & broadcast tx ${res.txHash}. ${okTail}`);
+        setStatus(
+          status,
+          'ok',
+          kind === 'eip1193'
+            ? `${okLead} signed & broadcast tx ${res.txHash}. ${okTail}`
+            : `${okLead} returned ${res.txHash} (${okTail}).`
+        );
       } catch (err) {
         setStatus(status, 'err', explainWalletError(err, req.networkName, errFallback));
       } finally {
@@ -2527,6 +2581,34 @@ function init(): void {
       'destination tag'
     );
   });
+
+  const copyCheckoutVal = async (val: string | undefined, target: HTMLElement, missing: string, ok: string, subj: string) => {
+    const status = $('checkout-status');
+    if (!val) { setStatus(status, 'info', missing); return; }
+    await copyWithFeedback(val, target, status, ok, subj);
+  };
+  onClick($('copy-checkout-amount-btn'), () => {
+    const r = state.lastPaymentReq;
+    return copyCheckoutVal(r?.amountDecimal, $('checkout-uri-box'), 'Prepare a payment request first.', `Exact amount (${r?.amountDecimal} ${r?.assetId}) copied.`, 'exact amount');
+  });
+  onClick($('copy-checkout-contract-btn'), () =>
+    copyCheckoutVal(
+      state.lastPaymentReq?.contractOrMint ?? getSupportedPair(donateAsset.value as AssetId, donateNetwork.value)?.contractOrMint,
+      $('checkout-contract-display'),
+      'No token contract or mint for this coin.',
+      'Token contract / mint copied. Verify against the issuer.',
+      'token contract / mint'
+    )
+  );
+  onClick($('copy-checkout-memo-btn'), () =>
+    copyCheckoutVal(
+      state.lastPaymentReq?.memo ?? state.activeCheckoutTarget.memo,
+      $('checkout-uri-box'),
+      'No payment memo for this payment.',
+      'Payment memo copied. Enter it in your wallet.',
+      'payment memo'
+    )
+  );
 
   // Chain Evidence verifier & local accounting
   onClick($('fill-sample-evidence-btn'), () => {

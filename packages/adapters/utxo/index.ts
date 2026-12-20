@@ -69,6 +69,8 @@ export const utxoAdapter: ChainAdapter = {
       providerName: 'BIP21 / External UTXO Wallet URI',
       supportsDirectSend: false,
       supportsUriDeepLink: true,
+      bridgeMode: 'none',
+      handoffMode: 'uri-qr',
       notes: [
         'Use your own external Bitcoin/Dogecoin wallet via BIP21 URI, QR code, or manual copy-and-verify.',
         'For watch-only verification, export xpub/descriptor only to your own self-hosted node; never import private keys here.',

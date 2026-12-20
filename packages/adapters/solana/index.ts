@@ -24,7 +24,6 @@ export interface SolanaWalletProvider {
     splMint?: string;
     cluster: 'mainnet-beta' | 'devnet';
   }): Promise<{ signature: string } | string>;
-  request?(args: { method: string; params?: unknown }): Promise<{ signature: string } | string>;
 }
 
 export async function executeSolanaWalletPayment(
@@ -32,7 +31,12 @@ export async function executeSolanaWalletPayment(
   action: SolanaWalletAction
 ): Promise<{ signature: string; from: string }> {
   if (!provider || typeof provider.connect !== 'function') {
-    throw new Error('No Solana Wallet Standard provider detected.');
+    throw new Error('No Solana wallet provider detected. Nothing was sent.');
+  }
+  if (typeof provider.signAndSendTransfer !== 'function') {
+    throw new Error(
+      'Unsupported Solana wallet provider: standard Solana extensions do not implement GhosTip offline signAndSendTransfer() (mock/custom bridge only). Nothing was sent; use Solana Pay URI/QR (mainnet) or Copy-and-Verify.'
+    );
   }
   if (!action || action.kind !== 'solana-wallet-standard') {
     throw new Error('Invalid Solana wallet payment action.');
@@ -70,25 +74,17 @@ export async function executeSolanaWalletPayment(
     throw new Error('Solana wallet returned no valid public key.');
   }
 
-  const transferPayload = {
+  const rawResult = await provider.signAndSendTransfer({
     from,
     recipient: recipCheck.normalizedAddress,
     amountAtomic: action.amountAtomic,
     splMint: action.splMint,
     cluster: action.cluster,
-  };
-  let rawResult: { signature: string } | string;
-  if (typeof provider.signAndSendTransfer === 'function') {
-    rawResult = await provider.signAndSendTransfer(transferPayload);
-  } else if (typeof provider.request === 'function') {
-    rawResult = await provider.request({ method: 'ghostip_transfer', params: transferPayload });
-  } else {
-    throw new Error('Solana provider does not implement signAndSendTransfer or request.');
-  }
+  });
 
   const signature = typeof rawResult === 'string' ? rawResult : rawResult?.signature;
-  if (typeof signature !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{64,90}$/.test(signature)) {
-    throw new Error('Solana wallet returned an invalid transaction signature.');
+  if (typeof signature !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{64,90}$/.test(signature) || /^1+$/.test(signature)) {
+    throw new Error('Solana wallet returned an invalid transaction signature. Payment was NOT confirmed; check your wallet before retrying.');
   }
   return { signature, from };
 }
@@ -122,12 +118,12 @@ export const solanaAdapter: ChainAdapter = {
     const warnings = [...validation.warnings];
     if (tooLong) {
       warnings.push(
-        `The Solana Pay URI would be ${fullUri!.length} characters (limit ${MAX_SOLANA_URI_LENGTH}), too long for a reliable QR code or wallet link, so none is generated. Shorten the label/message/memo, use the direct wallet action, or copy the recipient and amount and verify them in your wallet.`
+        `The Solana Pay URI would be ${fullUri!.length} characters (limit ${MAX_SOLANA_URI_LENGTH}), too long for a reliable QR code or wallet link, so none is generated. Shorten the label/message/memo or use Copy-and-Verify (recipient address, cluster, ${isSpl ? 'SPL mint, ' : ''}and exact amount) in your wallet.`
       );
     }
     if (net.testnet) {
       warnings.push(
-        'Solana devnet: Solana Pay URIs cannot encode the cluster, so no solana: URI or QR is generated (a wallet would pay on mainnet-beta). Use the direct wallet action or copy-and-verify on devnet.'
+        `Solana devnet: Solana Pay URIs cannot encode the cluster, so no solana: URI or QR is generated (a wallet would pay on mainnet-beta). Use Copy-and-Verify (recipient address, Devnet cluster, ${isSpl ? 'SPL mint, ' : ''}and exact amount) in your wallet.`
       );
     }
     if (isSpl) {
@@ -162,7 +158,7 @@ export const solanaAdapter: ChainAdapter = {
     };
   },
 
-  connectExternalWallet(globalObj?: Record<string, unknown>): WalletCapabilities {
+  connectExternalWallet(globalObj?: Record<string, unknown>, networkId?: string): WalletCapabilities {
     const g = globalObj ?? (globalThis as unknown as Record<string, unknown>);
     const primary = g?.solana as Partial<SolanaWalletProvider> | undefined;
     const phantom = (g?.phantom as { solana?: Partial<SolanaWalletProvider> } | undefined)?.solana;
@@ -174,24 +170,31 @@ export const solanaAdapter: ChainAdapter = {
           ? phantom
           : primary ?? phantom;
     const canDirectSend = typeof provider?.signAndSendTransfer === 'function';
+    const isDevnet = networkId === 'solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1';
     const notes = [
       'Inspect every transaction instruction (recipient, SPL mint, and amount) inside your Solana wallet before approving.',
       'Wait for finalized commitment (32 confirmed slots) for high-value donations.',
     ];
-    if (hasSol && !canDirectSend) {
+    if (!canDirectSend) {
       notes.unshift(
-        'Injected Solana extension does not expose GhosTip signAndSendTransfer(); use the Solana Pay URI or QR code with your wallet instead.'
+        'Standard Solana extensions (Phantom/Solflare) do not implement offline signAndSendTransfer() (mock/custom bridge only); use Solana Pay URI/QR (mainnet) or Copy-and-Verify.'
       );
     }
     return {
       available: hasSol,
       providerName: canDirectSend
-        ? 'Injected Solana Wallet Bridge'
-        : hasSol
-          ? 'Injected Solana Wallet (Use Solana Pay URI / QR)'
-          : 'External Solana Pay Wallet (URI / QR)',
+        ? 'Injected Solana Custom/Mock Bridge (Test Bridge Only)'
+        : isDevnet
+          ? hasSol
+            ? 'Injected Solana Wallet (Copy-and-Verify on Devnet)'
+            : 'External Solana Wallet (Copy-and-Verify on Devnet)'
+          : hasSol
+            ? 'Injected Solana Wallet (Use Solana Pay URI / QR or Copy-and-Verify)'
+            : 'External Solana Pay Wallet (URI / QR)',
       supportsDirectSend: canDirectSend,
-      supportsUriDeepLink: true,
+      supportsUriDeepLink: !isDevnet,
+      bridgeMode: canDirectSend ? 'mock-or-custom-bridge' : 'none',
+      handoffMode: isDevnet ? 'copy-verify' : 'uri-qr',
       notes,
     };
   },

@@ -20,7 +20,7 @@ No asset, pair or network was added. The allowlist is 16 native pairs plus 7 sta
 | USDC@solana mainnet | `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v` | 6 | VERIFIED | VERIFIED (Solana Developer Docs verbatim 2026-12-17; Circle quickstart 2026-12-16) |
 | USDT@eip155:1 | `0xdAC17F958D2ee523a2206206994597C13D831ec7` | 6 | VERIFIED (issuer lists lowercase; registry holds the EIP-55 form, checksum re-derived; Etherscan 2026-12-17) | VERIFIED on-chain via Etherscan verified contract & ABI (2026-12-17); UNVERIFIED against `tether.to` |
 | USDT@tron mainnet | `TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t` | 6 | VERIFIED | VERIFIED via TRONSCAN official API docs mainnet example (2026-12-17); live Tronscan SPA PARAPHRASED; UNVERIFIED against `tether.to` |
-| USDT@solana mainnet | `Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB` | 6 | VERIFIED (issuer 2026-12-16; Solana Developer Docs verbatim 2026-12-17) | PARAPHRASED via Solana Explorer & Solscan search summaries (2026-12-17; live SPA RPC fetch failed in browse); UNVERIFIED against `tether.to` |
+| USDT@solana mainnet | `Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB` | 6 | VERIFIED (issuer 2026-12-16; Solana Developer Docs verbatim 2026-12-17; direct RPC 2026-12-20) | VERIFIED on-chain via Solana mainnet-beta RPC `getAccountInfo` (2026-12-20, slot `483704887` `jsonParsed` & slot `483705126` `base64`: `decimals: 6`, `isInitialized: true`, `spl-token` `TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`, `mintAuthority` & `freezeAuthority` `Q6XprfkF8RQQKoQVG33xT88H7wi8Uk1B1CC7YAs69Gi`); UNVERIFIED against `tether.to` |
 | DAI@eip155:1 | `0x6B175474E89094C44Da98b954EedeAC495271d0F` | 18 | VERIFIED | VERIFIED |
 
 Sources:
@@ -31,30 +31,44 @@ Sources:
   quickstart https://developers.circle.com/stablecoins/quickstart-transfer-10-usdc-on-solana (2026-12-16),
   Circle docs search summaries https://developers.circle.com/xreserve/concepts/usdc-backed-stablecoin-specification
   and https://developers.circle.com/stablefx/howtos/grant-usdc-allowance-permit2 (PARAPHRASED 2026-12-17;
-  direct browse of `developers.circle.com` was blocked), and verbatim on Solana Developer Docs
+  direct browse of `developers.circle.com` was blocked), verbatim on Solana Developer Docs
   https://solana.com/developers/docs/payments/how-payments-work (VERIFIED 2026-12-17:
-  `USDC: { mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", program: TOKEN_PROGRAM_ADDRESS, decimals: 6 }`).
+  `USDC: { mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", program: TOKEN_PROGRAM_ADDRESS, decimals: 6 }`),
+  and direct read-only chain RPC calls on 2026-12-20:
+  - Solana USDC (`EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`) via `https://api.mainnet-beta.solana.com`
+    (`getAccountInfo` `jsonParsed`, slot `483705115`): owner `TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`,
+    type `mint`, `isInitialized: true`, `decimals: 6`, freezeAuthority `7dGbd2QZcCKcTndnHcTL8q7SMVXAkp688NTQYwrRCrar`.
+  - EVM `decimals()` (`0x313ce567` read-only `eth_call`): USDC@eip155:1 = `6` (`ethereum-rpc.publicnode.com`),
+    USDC@eip155:8453 = `6` (`mainnet.base.org`).
 - Tether supported protocols (Ethereum, TRON, Solana addresses): https://tether.to/en/supported-protocols/
   The issuer page lists addresses only and omits decimals (direct browse also blocked 2026-12-17).
-  Primary chain/explorer verification performed 2026-12-17:
+  Primary chain/explorer verification performed 2026-12-17 and 2026-12-20:
   - Ethereum USDT (`0xdAC17F958D2ee523a2206206994597C13D831ec7`): VERIFIED verbatim via Etherscan verified contract
     https://etherscan.io/token/0xdac17f958d2ee523a2206206994597c13d831ec7 ("Token Contract (WITH 6 Decimals)",
-    ABI confirms `transfer` has `"outputs": []` void return, constructor arg `_decimals = 6`).
+    ABI confirms `transfer` has `"outputs": []` void return, constructor arg `_decimals = 6`), and re-verified on
+    2026-12-20 via read-only `eth_call` `decimals()` (`0x313ce567` on `ethereum-rpc.publicnode.com` -> `6`).
   - TRON USDT (`TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t`): VERIFIED via TRONSCAN official API documentation
     https://docs.tronscan.org/en/api/transactions-and-transfers/transaction-info (2026-12-17 verbatim mainnet
-    `TetherToken` example for `TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t` specifies `"decimals": 6` and `"amount_str": "10000000000"` = 10,000 USDT);
+    `TetherToken` example for `TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t` specifies `"decimals": 6` and `"amount_str": "10000000000"` = 10,000 USDT),
+    and re-verified on 2026-12-20 via TronGrid `triggerconstantcontract` `decimals()` -> `000...0006` (`6`);
     live Tronscan page https://tronscan.org/token20/TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t/transfers seen only in search summary (`Decimal: 6`, PARAPHRASED).
   - Solana USDT (`Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB`): Mint address and Token Program ownership
     (`TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`) VERIFIED verbatim on 2026-12-17 at
-    https://solana.com/developers/docs/payments/how-payments-work. Decimals = 6 PARAPHRASED from search summaries of
-    Solana Explorer https://explorer.solana.com/address/Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB?network=mainnet
-    (`Decimals, 6`) and Solscan https://solscan.io/token/Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB (both SPAs failed
-    live RPC fetch during browse). A human owner should still confirm SPL mint `decimals` via a direct mainnet RPC call
-    (`getAccountInfo`) before release.
+    https://solana.com/developers/docs/payments/how-payments-work, and SPL Mint state VERIFIED on-chain on
+    2026-12-20 via direct read-only Solana mainnet-beta RPC (`https://api.mainnet-beta.solana.com`):
+    - `getAccountInfo` `jsonParsed` (slot `483704887`, `apiVersion` `4.5.1`): owner `TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`,
+      program `spl-token`, space `82`, type `mint`, `isInitialized: true`, `decimals: 6`,
+      `freezeAuthority: Q6XprfkF8RQQKoQVG33xT88H7wi8Uk1B1CC7YAs69Gi`,
+      `mintAuthority: Q6XprfkF8RQQKoQVG33xT88H7wi8Uk1B1CC7YAs69Gi`.
+    - `getAccountInfo` `base64` (slot `483705126`):
+      `AQAAAAXqnPFs5BGY8aSZN8iMNwqU1K//ibW6y470XmMku3j3pVeh916kDQAGAQEAAAAF6pzxbOQRmPGkmTfIjDcKlNSv/4m1usuO9F5jJLt49w==`
+      (82 bytes; SPL Mint byte offset 44 = `0x06` decimals, byte 45 = `0x01` `isInitialized`, bytes 46..49 = `1` `freezeAuthority` set).
+  - Solana genesis hashes re-verified on 2026-12-20 via read-only RPC: mainnet `5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d`; devnet `EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG`.
 - Sky/Maker chainlog `MCD_DAI`: https://chainlog.sky.money/api/mainnet/active.json (redirects to
   https://chainlog.skyeco.com/api/mainnet/active.json; the redirect target was treated as Sky's official domain).
   Sky developer docs: https://developers.skyeco.com/protocol/tokens/dai ("decimals - 18").
   Maker docs: https://docs.makerdao.com/smart-contract-modules/dai-module/dai-detailed-documentation links the same address.
+  Re-verified on 2026-12-20 via read-only `eth_call` `decimals()` (`0x313ce567` on `ethereum-rpc.publicnode.com` -> `18`).
 - EIP-55 checksum of the four EVM contracts re-derived locally with keccak-256 (test asserts it).
 - TRON contract decodes as Base58Check, 21 bytes, version byte 0x41, hex `41a614f803b6fd780986a42c78ec9c7f77e6ded13c`.
 - Solana mints decode to 32 bytes (USDC `c6fa7af3...5d61`, USDT `ce010e60...8264`).
@@ -107,7 +121,7 @@ Policy decisions made explicit in tests:
 | ETH / BNB / ERC-20 | 2^256 - 1 | EVM uint256 (EIP-681 `uint256` parameter) |
 | SOL / SPL / XMR | 2^64 - 1 | VERIFIED (2026-12-17): SOL lamports `pub lamports: u64` (`1 SOL = 1,000,000,000 lamports`) at https://solana.com/developers/docs/core/accounts/account-structure ; SPL `Account.amount: u64` & `Mint.supply: u64` at https://github.com/solana-program/token/blob/main/interface/src/state.rs and Token-2022 (`little-endian 64-bit unsigned integer`) at https://github.com/solana-labs/solana-program-library/blob/master/docs/src/token-2022.md ; XMR `MONEY_SUPPLY ((uint64_t)(-1))`, `CRYPTONOTE_DISPLAY_DECIMAL_POINT 12`, `COIN 1000000000000` at https://github.com/monero-project/monero/blob/master/src/cryptonote_config.h |
 | XRP | 1e17 drops | VERIFIED: https://xrpl.org/docs/references/protocol/data-types/currency-formats ("Maximum value 100000000000 (10^11) XRP. That's 100000000000000000 (10^17) drops") |
-| TRX / TRC-20 | TRX int64; TRC-20 uint256 | TRX `int64` VERIFIED (2026-12-17): https://github.com/tronprotocol/protocol/blob/master/English%20version%20of%20TRON%20Protocol%20document.md (`TransferContract { ... int64 amount = 3; }`, `Account { ... int64 balance = 4; }`). TRC-20 `uint256` PARAPHRASED (2026-12-17): search summaries of https://github.com/tronprotocol/tips/blob/master/tip-20.md and https://developers.tron.network/docs/trc20-contract-interaction (`transfer(address _to, uint256 _value)`, `balanceOf` returns `uint256`; direct browse blocked on both). |
+| TRX / TRC-20 | TRX int64; TRC-20 uint256 | TRX `int64` VERIFIED (2026-12-17): https://github.com/tronprotocol/protocol/blob/master/English%20version%20of%20TRON%20Protocol%20document.md (`TransferContract { ... int64 amount = 3; }`, `Account { ... int64 balance = 4; }`). TRC-20 `uint256` VERIFIED verbatim (2026-12-20 via `gh api` `tronprotocol/tips` `tip-20.md`: `transfer(address _to, uint256 _value)`, `balanceOf` returns `uint256`). |
 
 Decision on whitespace in decimal amount input: edges are trimmed once by the UI-facing parser; interior
 whitespace, signs, hex (`0x10`), exponents (`1e3`), non-ASCII digits (Arabic-Indic, fullwidth), `_`
@@ -176,8 +190,7 @@ Sources:
 - `apps/web`: handle `uri === undefined` for Solana devnet (copy fallback), surface `networkAssumed` and
   `warnings` from `parsePaymentUri`, and persist `requireDestinationTag` for exchange-style XRP recipients.
 - Profile package: carry `requireDestinationTag` in the creator profile schema.
-- Owner: confirm USDT decimals against an issuer or chain read; decide the CAIP-2 ID question; re-check all
-  allowlist rows before each release.
+- Owner: decide the CAIP-2 ID question; re-check all allowlist rows before each release. (USDT decimals across Ethereum, TRON, and Solana `decimals = 6` closed on 2026-12-20 via direct chain RPC calls.)
 
 ## 8. Round 2 (independent verification follow-up)
 
@@ -210,8 +223,8 @@ worker report; results are reproducible with the same one-line edits).
 ### F9 destination list and sources
 
 - Allowlisted ERC-20 contracts, SPL mints and TRC-20 contracts (tokens sent to their own contract are locked): the registry's own allowlist.
-- EVM precompiles (re-verified 2026-12-17):
-  - `0x01`-`0x04` (ecRecover, SHA2-256, RIPEMD-160, identity): PARAPHRASED (2026-12-17) from https://www.evm.codes/precompiled search summary (direct browse of `evm.codes` and `go-ethereum/core/vm/contracts.go` was blocked; `https://github.com/ethereum/yellowpaper/blob/master/Paper.tex` was fetched but truncated at 234 KB before Appendix E).
+- EVM precompiles (re-verified 2026-12-17 and 2026-12-20):
+  - `0x01`-`0x04` (ecRecover, SHA2-256, RIPEMD-160, identity): VERIFIED verbatim (2026-12-20 via `gh api` `ethereum/go-ethereum` `core/vm/contracts.go` `PrecompiledContractsHomestead`: `0x01` `ecrecover`, `0x02` `sha256hash`, `0x03` `ripemd160hash`, `0x04` `dataCopy`).
   - `0x05` modexp: VERIFIED verbatim (2026-12-17), https://eips.ethereum.org/EIPS/eip-198 (Final).
   - `0x06` alt_bn128 ECADD, `0x07` ECMUL, `0x08` Pairing check (EIP-196/197): VERIFIED verbatim (2026-12-17), https://eips.ethereum.org/EIPS/eip-1108 (Final; requires EIP-196 & EIP-197; specification table lists `0x06`, `0x07`, `0x08`).
   - `0x09` BLAKE2 F: VERIFIED verbatim (2026-12-17), https://eips.ethereum.org/EIPS/eip-152 (Final).
@@ -227,7 +240,7 @@ worker report; results are reproducible with the same one-line edits).
   - Associated Token Account `ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL`: https://www.solana-program.com/docs/associated-token-account.
 - TRON: accounts whose first 19 payload bytes are zero (precompile-style range) and zero address.
 
-Residual non-verbatim items after 2026-12-17 primary-source pass: EVM Frontier precompiles `0x01`-`0x04` (PARAPHRASED via `evm.codes` search summary), TRC-20 `uint256` (PARAPHRASED via `tip-20.md` / TRON developer docs search summaries), USDT@solana decimals `6` (PARAPHRASED via Solana Explorer / Solscan search summaries; issuer page `tether.to/en/supported-protocols/` omits decimals for all three USDT chains), and `1BitcoinEaterAddressDontSendf59kuE` (verified on Blockchain.com explorer as a community burn address; no formal BIP exists). The list is deliberately small; add entries only with a cited source.
+Residual non-verbatim / non-BIP items after the 2026-12-20 primary-source pass: EVM Frontier precompiles `0x01`-`0x04`, TRC-20 `uint256`, and USDT@solana `decimals = 6` are now all VERIFIED verbatim from primary repo/RPC sources (Section 1 & Section 3). Remaining nuances: `tether.to/en/supported-protocols/` lists contract/mint addresses only and omits decimals on its web page, and `1BitcoinEaterAddressDontSendf59kuE` is verified on Blockchain.com explorer as a community burn address (no formal BIP exists). The list is deliberately small; add entries only with a cited source.
 
 ### Needs changing outside W1's ownership (status at integration head)
 
@@ -237,4 +250,4 @@ Round-2 hand-off list, reconciled by the integration lead; see `docs/RELEASE_REA
 - **Done:** `addr.valid.003` and `addr.registry-contract.001` are `policy` vectors (`specValid:true`, `expect.valid:false`, deviation text); `uri.parse.030` is `valid:true` with `amountAtomic` `2014000000000000000` (labelled `derived`).
 - **Done:** `KNOWN_FAILURES` is empty (KCF-1/2/3 fixed).
 - **Done:** user-facing KDF text says 600k for new blobs (legacy 310k blobs still decrypt).
-- **Open (UI follow-up, not done):** persist `requireDestinationTag` on `CreatorTarget` (embed extra targets also drop it, final-review SEAM-3, owned by W2 round 4), surface `unverifiableReason`, and handle Solana `references[]` in the UI (`apps/web` does not reference either field today; `parsePaymentUri` returns `references`).
+- **Done (Wave 7):** persisted `requireDestinationTag` on `CreatorTarget`, surfaced `unverifiableReason`, and handled Solana `references[]` in the UI (`apps/web/main.ts`, `apps/web/widget.ts`).
