@@ -140,7 +140,7 @@ Workflow `browser-qualification.yml`, four jobs:
 | --- | --- | --- | --- |
 | `scope` | classifier only (no checkout, read-only token) | none | none |
 | `journeys` | `run_playwright.py`, `run_mobile_standalone.py` (all three engines, on every event); **on `pull_request` only**: `run_ui_flows.py`, `run_a11y_audit.py` and `run_ui_regressions.py` limited to chromium, and `npm run test:privacy-browser` (four steps, each guarded by `github.event_name == 'pull_request'`) | chromium, firefox, webkit | `scope`; `if: needs.scope.outputs.code == 'true'` |
-| `flows` (matrix `chromium`, `firefox`, `webkit`, `fail-fast: false`) | `run_ui_flows.py`, `run_a11y_audit.py`, `run_ui_regressions.py` for that one engine; the chromium leg also `npm run test:privacy-browser` | the matrix browser only | `scope`; `if: needs.scope.outputs.code == 'true' && github.event_name != 'pull_request'` (push to `main`, `workflow_dispatch`) |
+| `flows` (matrix `chromium`, `firefox`, `webkit`, `fail-fast: false`) | `run_ui_flows.py`, `run_a11y_audit.py`, `run_ui_regressions.py` for that one engine; every leg also runs the privacy browser tests on its own engine (Wave 8, section 6: chromium `npm run test:privacy-browser`, 24 tests; firefox and webkit `tests/privacy/browser.test.mjs`, 19 tests) | the matrix browser only | `scope`; `if: needs.scope.outputs.code == 'true' && github.event_name != 'pull_request'` (push to `main`, `workflow_dispatch`) |
 | `browsers`, named exactly **`Chromium, Firefox and WebKit (local fixtures)`** | evaluates the results by event | none | `scope`, `journeys`, `flows`; `if: always()` |
 
 The aggregate keeps the old job id and the old name, so a branch-protection rule on that name keeps matching. It receives the event through `EVENT: ${{ github.event_name }}`
@@ -155,7 +155,7 @@ and decides (a skipped required check counts as passing, which is why it runs wi
 
 The executed truth table has 40 rows (policy test, real script, section 4). Every script step has its own `timeout-minutes` and the guard
 `if: ${{ !cancelled() && steps.setup_browsers.conclusion == 'success' }}` (plus `&& github.event_name == 'pull_request'` on the four PR-gate steps in
-`journeys`, plus `&& matrix.browser == 'chromium'` on the privacy step in `flows`), so the audit still runs after a failed flow and nothing runs after a failed install.
+`journeys`; since Wave 8 the privacy step in `flows` runs on every leg, section 6), so the audit still runs after a failed flow and nothing runs after a failed install.
 `run_ui_flows.py` and `run_a11y_audit.py` print `SKIP [engine]` and exit 0 when an engine cannot launch (`run_ui_regressions.py` prints it too but exits 2 when no engine ran), so each of these steps pipes the output through `tee` under
 `pipefail` and requires the exact line `UI FLOWS PASSED (browsers run: <engine>)`, `A11Y AUDIT PASSED (browsers run: <engine>)` or `UI REGRESSIONS PASSED (browsers run: <engine>)`; the policy test also checks that the
 scripts still print those lines. `run_ui_regressions.py` selects its engines with the same `GHOSTIP_FLOW_BROWSERS` variable as `run_ui_flows.py`.
@@ -169,7 +169,7 @@ scripts still print those lines. `run_ui_regressions.py` selects its engines wit
 | UI flows (`run_ui_flows.py`, 195 checks per engine) | **Chromium only** | Chromium, Firefox, WebKit |
 | Accessibility audit (`run_a11y_audit.py`, 36 page states per engine) | **Chromium only** | Chromium, Firefox, WebKit |
 | UI regressions (`run_ui_regressions.py`, one group per round-3 review finding: 146 browser checks per engine plus 3 server checks) | **Chromium only** | Chromium, Firefox, WebKit |
-| Privacy browser tests (23 tests) | Chromium | Chromium |
+| Privacy browser tests (`browser.test.mjs` 19 tests on every engine; `hosting-headers.test.mjs` 5 tests Chromium-only) | Chromium (24 tests) | Chromium (24), **Firefox (19), WebKit (19)** since Wave 8, section 6 |
 
 A Firefox-only or WebKit-only regression that the UI-flow checks, the UI-regression checks or the computed-style accessibility audit would catch **is found after the merge, on `main`,
 not on the pull request.** The journeys, which exercise the mock-wallet donation path, still run on all three engines for every pull request, so an engine
@@ -316,7 +316,7 @@ can read. A PR therefore cannot poison the browser cache that `main` restores.
 - `needs:` graph read and checked: `pages.yml` has `verify` (no needs) and `deploy` (`needs: verify`, off PRs, `main` only);
   `browser-qualification.yml` has `scope` (no needs), `journeys` and `flows` (`needs: scope`; `flows` additionally skipped on `pull_request`) and `browsers` (`needs: scope, journeys, flows`, `if: always()`). No dangling references.
 - Every `uses:` matches `actions/<name>@<40 hex> # vX.Y.Z`.
-- `tests/security/w5-ci-workflow-policy.test.mjs` (151 tests, all pass) holds 19 named rules and proves each with at least one
+- `tests/security/w5-ci-workflow-policy.test.mjs` (151 tests in Wave 6; **178 since Wave 8**, all pass) holds 19 named rules (20 since Wave 8: `apt-archive-cache`) and proves each with at least one
   mutant (a mutated copy of the real workflow text must make that rule report; `W5_CI_VERBOSE=1` prints the reason per mutant; 129 mutants, among them the browser-job ones listed after this enumeration: unpinned or third-party action,
   `persist-credentials: true`, full-depth checkout, `pull_request_target`/`workflow_run`, top-level permission other than
   exactly `contents: read`, a `write` scope in any job but `deploy` (including `deploy` gaining an extra scope), `${{ }}` in
@@ -358,3 +358,102 @@ can read. A PR therefore cannot poison the browser cache that `main` restores.
 12. Confirm the `journeys` log on a pull request (and the chromium `flows` leg on `main`) shows `# tests 23`, `# pass 23`, `# skipped 0` for "Verify privacy browser tests" (a `# SKIP` or `are required ... but unavailable` means the wheel's node package or the browser was not found).
 13. Open a PR that breaks the Chromium UI flows on purpose (for example a failing assertion in `run_ui_flows.py`): the "Verify UI flows (Chromium, pull request gate)" step fails, the accessibility and privacy steps still run (`!cancelled()`), and the aggregate fails.
 14. Push to `main` (or dispatch) and confirm the `flows` matrix runs all three legs, the aggregate waits for them and fails if one leg is red while the other two still finish; and that a Firefox-only or WebKit-only break of the UI flows is red there and **not** on the pull request (the trade-off of section 2.4.3, to be accepted knowingly).
+
+## 6. Wave 8 (Worker W3): apt archive cache and privacy browser tests on Firefox and WebKit
+
+Status: **measured on real GitHub runners** for the `workflow_dispatch` path of `browser-qualification.yml` on branch `wave8/w3-ci`
+(nothing deploys: deploy and the Pages upload stay gated to `refs/heads/main`). **The pull request gate itself was not measured**: a dispatch
+run skips the four `pull_request`-only Chromium steps in `journeys`, and this worker was not allowed to open a PR. The gate number in 6.5 is a
+composition of measured parts, labelled as an estimate.
+
+### 6.1 Runs
+
+| Run | Commit | Kind | apt cache | Result |
+| --- | --- | --- | --- | --- |
+| `50007374337` | `70c1e99` (main push) | before | n/a | success (privacy tests: Chromium only, 24/24) |
+| `50006392989` | wave7/integration (pull request) | before, PR gate | n/a | success; gate **4 min 27 s** first job start to aggregate end (over the 4 min target) |
+| `50022556561` | `35b8443` | after, cold | miss on all 4 keys | **failure**: WebKit privacy test 6 (offline `file://`), 18/19; Chromium 24/24, Firefox 19/19. Cache saved for `all`, `chromium`, `firefox` (the failed WebKit job saves nothing) |
+| `50023604403` | `1d1fbac` | after, warm | hit `all`, `chromium`, `firefox`; miss `webkit` | success, WebKit 19/19 |
+| `50024679520` | `1d1fbac` | after, warm | hit on all 4 keys | success, all engines green |
+
+Cache sizes (`gh cache list`): `all` 211 MiB, `firefox` 48 MiB, `chromium` 22 MiB, `webkit` about 212 MB (`du -sh`); about 490 MiB of the
+repository's 10 GB cache quota.
+
+### 6.2 Install step, per phase (seconds from step start; read from the job logs)
+
+`update` = `apt-get update` finished, `download` = the second `Fetched ... in` line (absent on a cache hit: nothing is downloaded), `dpkg` = unpack, configure and triggers.
+
+| Job | Run | apt cache | update done | download | dpkg (unpack to triggers end) | **step** |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| journeys | PR `50006392989` | before | 9 | **29 s** (222 MB at 7.9 MB/s) | 18 | **60** |
+| journeys | `50022556561` | miss | 7 | 5 s (222 MB) | 16 | **32** |
+| journeys | `50023604403` | hit | 10 | 0 | 20 | **37** |
+| journeys | `50024679520` | hit | 12 | 0 | 23 | **41** |
+| chromium leg | main `50007374337` | before | 20 | 1 s | 10 | **42** |
+| chromium leg | `50022556561` / `50023604403` / `50024679520` | miss / hit / hit | 11 / 10 / 18 | 1 / 0 / 0 | 3 / 4 / 9 | **20 / 19 / 37** |
+| firefox leg | main `50007374337` | before | 21 | 2 s | 12 | **46** |
+| firefox leg | `50022556561` / `50023604403` / `50024679520` | miss / hit / hit | 10 / 14 / 10 | 0 / 0 / 0 | 5 / 8 / 4 | **21 / 31 / 19** |
+| webkit leg | main `50007374337` | before | 12 | 5 s | 24 | **45** |
+| webkit leg | `50022556561` / `50023604403` / `50024679520` | miss / miss / hit | 12 / 13 / 17 | 4 / 5 / 0 | 20 / 24 / 19 | **41 / 49 / 45** |
+
+What this shows, plainly:
+
+- **A cache hit removes the download phase completely** (no `Fetched` line for packages; apt verifies the cached `.deb` files against the signed
+  index hashes, so nothing unauthenticated is installed). The download cost 0 to 5 s on a fast mirror and **29 s** on the slow Azure mirror of the
+  PR baseline. The cache is therefore insurance against mirror speed, not a large average saving: with 3 runs, hit steps (19 to 45 s) are **not
+  measurably faster** than the miss run (20 to 41 s), whose mirrors happened to be fast.
+- The remaining cost is `apt-get update` (5 to 13 s after it starts) and dpkg (4 to 24 s, WebKit and the three-engine job dominate). Both vary run to
+  run by more than the download did. `Acquire::Languages "none"` shrinks the index download from 14.6 MB to 12.4 MB (measured, no Translation files);
+  `update` took 5 to 13 s after these runs against 5 to 16 s before, which is inside the run-to-run spread, so the effect is not proven. `--force-unsafe-io` has no measurable effect on dpkg here (journeys dpkg 16 to 23 s against 18 s before).
+- Against the "before" runs the step is 0 to 28 s shorter, but part of that is mirror luck, so the honest claim is: **worst case improved (no 29 s
+  download), median unchanged within noise**.
+
+### 6.3 Evaluations not adopted
+
+| Option | Measured evidence | Decision |
+| --- | --- | --- |
+| Skip apt entirely on a browser-cache hit (2.5) | the runner image lacks **181 packages** (+51 upgrades) for the three engines, 40 for Firefox, 9 for Chromium (`newly installed` lines, every run) | refuted: browsers would not launch |
+| On a browser-cache hit run only `playwright install-deps <engine>` instead of `install --with-deps` | on a hit the browser part of `install` prints no `Downloading` line and ends about 1 s after the last apt line | saving at most 1 to 2 s; not worth the extra branch |
+| Run the PR-gate Chromium UI regressions (about 50 s) in the background, concurrently with flows, a11y and privacy, inside `journeys` | not measured; the scripts use many fixed `wait_for_timeout` calls (32 in `run_ui_regressions.py`) and 4 vCPU | not adopted: likely the only real lever left for the gate (estimate 45 to 55 s), needs its own measured trial over several PR runs |
+| More PR jobs | runner queue measured 1 to 5 min per job (2.4.1, and 265 to 331 s queues in `50007374337`) | rejected again |
+
+### 6.4 Coverage added
+
+| Suite | Pull request (`journeys`) | Push to `main` / dispatch (`flows` matrix) |
+| --- | --- | --- |
+| `tests/privacy/browser.test.mjs` (19 tests) | Chromium | Chromium, **Firefox, WebKit** (new; each leg runs its own engine, in parallel, so the matrix wall time is the slowest leg) |
+| `tests/privacy/hosting-headers.test.mjs` (5 tests) | Chromium | Chromium only (its replay depends on Chromium; not ported) |
+
+How Firefox and WebKit run the same tests: `GHOSTIP_PRIVACY_BROWSER=<engine>` selects the engine (an unknown value throws; the workflow maps the
+engine to its label and fails on an unknown one, and requires the exact TAP line `ok N - browser privacy (<Label>, loopback only)`). Chromium maps
+the test host names to loopback with `--host-resolver-rules`; Firefox and WebKit have no such switch, so they are launched with an HTTP proxy that is
+the loopback test server itself (bypass for `127.0.0.1,localhost`), so no request can leave the runner. No test is skipped per engine. Two engine
+differences are handled inline in the offline test, with the reason in the code:
+
+- Firefox emits no `request` events for `file://` loads, so the "observer saw at least 3 loads" non-vacuity check runs on Chromium and WebKit only;
+  the offline context, the route guard and the rendered QR are still asserted on Firefox.
+- WebKit (Playwright 1.62 on the runner) fails the `file://` navigation itself in an offline context ("WebKit encountered an internal error", run
+  `50022556561`; it passes on Playwright 1.65 locally), so on WebKit the page loads with the route guard armed and the context goes offline before the
+  first interaction.
+- The Trusted Types test passes on all engines, but on an engine without Trusted Types it proves only that the app does not break.
+
+Cost on the matrix legs (dispatch runs, step time): Chromium 11 to 14 s (was 10 s), Firefox 20 to 27 s, WebKit 20 to 26 s (new). Leg durations: Chromium
+162 to 195 s, Firefox 205 to 216 s, WebKit 229 to 257 s (before: 205, 204, 222 s). Matrix run wall time, dispatch to aggregate end: 4 min 39 s
+(`50023604403`) and 4 min 4 s (`50024679520`), with queues of 2 to 8 s; not on the merge path.
+
+### 6.5 Pull request gate (estimate, not measured)
+
+The PR path changed only in the install step (apt cache) of `journeys`. Composition from measured parts: PR baseline 4 min 27 s, of which the install
+step was 60 s with a 29 s download; the same step on a cache hit measured 37 and 41 s. **Estimate: 4 min 5 s to 4 min 10 s when the mirror is slow
+as in the baseline, unchanged (about 4 min) when it is fast.** The target of under 4 min is therefore **not reliably met**; the next lever is 6.3 row 3.
+A PR's first run reads `main`'s apt cache only after `main` has saved it (cache scope note in section 3), so the first PRs after the merge still miss.
+
+### 6.6 Risks
+
+- Cache key includes `ImageOS-ImageVersion`: each weekly runner image update is one miss per key (falls back to today's behaviour, about +5 to 30 s).
+- About 490 MiB of cache quota; GitHub evicts least recently used entries over 10 GB, after which jobs simply miss.
+- `DPkg::Options "--force-unsafe-io"` skips fsync during unpack on a throw-away VM; no measured gain, kept because it is harmless there; can be removed.
+- Firefox and WebKit privacy regressions surface on `main` after the merge, not on the pull request (same trade-off as 2.4.3).
+- The runner's Playwright is 1.62 (locally 1.65): engine quirks can differ between the two, as the WebKit offline failure showed.
+- Policy test: `tests/security/w5-ci-workflow-policy.test.mjs` now 178 tests (rule `apt-archive-cache` with 17 mutants; the privacy rule extended
+  with 11 mutants for the per-engine step).

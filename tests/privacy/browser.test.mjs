@@ -1,10 +1,17 @@
-// W2: measured browser-level privacy checks (Chromium via node `playwright`; LOUDLY skipped (stderr banner + TAP reason,
-// or a failing test with GHOSTIP_REQUIRE_BROWSER_TESTS=1) if playwright / a Chromium build is not installed). Never talks to the real internet: a loopback HTTP server
+// W2: measured browser-level privacy checks (node `playwright`; LOUDLY skipped (stderr banner + TAP reason,
+// or a failing test with GHOSTIP_REQUIRE_BROWSER_TESTS=1) if playwright / the selected browser build is not installed). Never talks to the real internet: a loopback HTTP server
 // records every request the browser makes, and every non-loopback request is aborted AND counted as a failure.
 //
-// What is real here: Chromium's real secure-context logic (http://insecure.test is NOT a secure context, exactly
+// Engine: GHOSTIP_PRIVACY_BROWSER=chromium (default) | firefox | webkit (Wave 8: CI runs all three, one per matrix leg).
+// Chromium maps the test host names (insecure.test, *.b32.i2p) to loopback with --host-resolver-rules; Firefox and WebKit have no
+// such switch, so they are launched with an HTTP proxy that IS the loopback test server (it serves absolute-form requests itself, so
+// no request can leave the machine and the Host header the app sees is the same). Every test runs on all three engines; the two
+// engine differences (Firefox emits no file:// request events; WebKit cannot navigate to file:// while offline) are handled inline
+// in the offline test with the reason documented there. No test is skipped per engine.
+//
+// What is real here: the engine's real secure-context logic (http://insecure.test is NOT a secure context, exactly
 // like a plain-http I2P eepsite), real CSP enforcement, real sandboxed iframes, real IndexedDB.
-// What is NOT covered (ENVIRONMENTAL LIMIT): Firefox / WebKit / Tor Browser / I2P browser engines, a real Tor or
+// What is NOT covered (ENVIRONMENTAL LIMIT): Tor Browser / I2P browser builds (Playwright's Firefox is not Tor Browser), a real Tor or
 // I2P network, wallet extensions. See docs/PRIVACY_CLAIMS.md.
 import test, { describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,16 +23,20 @@ import { generateAllEmbeds } from '../../.build/esm/packages/embed/index.js';
 import { ROOT, announceBrowserSkip } from './_helpers.mjs';
 
 const require = createRequire(import.meta.url);
-let chromium;
+const ENGINES = ['chromium', 'firefox', 'webkit'];
+const ENGINE = process.env.GHOSTIP_PRIVACY_BROWSER || 'chromium';
+if (!ENGINES.includes(ENGINE)) throw new Error(`GHOSTIP_PRIVACY_BROWSER must be one of ${ENGINES.join(', ')}; got ${JSON.stringify(ENGINE)}`);
+const ENGINE_LABEL = { chromium: 'Chromium', firefox: 'Firefox', webkit: 'WebKit' }[ENGINE];
+let engine;
 let skipReason;
 try {
-  ({ chromium } = require('playwright'));
-  const exe = chromium.executablePath();
-  if (!exe || !existsSync(exe)) skipReason = `Chromium executable not found (${exe})`;
+  engine = require('playwright')[ENGINE];
+  const exe = engine.executablePath();
+  if (!exe || !existsSync(exe)) skipReason = `${ENGINE_LABEL} executable not found (${exe})`;
 } catch (e) {
   skipReason = `node playwright not resolvable (${e.code ?? e.message})`;
 }
-skipReason = announceBrowserSkip('browser privacy tests', skipReason, test, assert.fail);
+skipReason = announceBrowserSkip(`browser privacy tests (${ENGINE_LABEL})`, skipReason, test, assert.fail);
 
 const BTC_ADDR = 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4';
 const XRP_ADDR = 'rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe';
@@ -149,12 +160,16 @@ async function studioFlow(page) {
 
 const TOP_LEVEL_ALLOWED = new Set(['/', '/index.html', '/widget.html', '/assets/site.css', '/assets/ghostip-app.js', '/assets/ghostip-widget.js']);
 
-describe('browser privacy (Chromium, loopback only)', { skip: skipReason }, () => {
+describe(`browser privacy (${ENGINE_LABEL}, loopback only)`, { skip: skipReason }, () => {
   before(async () => {
     await startServer();
-    browser = await chromium.launch({
-      args: [`--host-resolver-rules=MAP insecure.test 127.0.0.1, MAP ${B32_I2P} 127.0.0.1`],
-    });
+    browser =
+      ENGINE === 'chromium'
+        ? await engine.launch({ args: [`--host-resolver-rules=MAP insecure.test 127.0.0.1, MAP ${B32_I2P} 127.0.0.1`] })
+        : // No host-resolver switch outside Chromium: the loopback test server is also the HTTP proxy, so insecure.test and the
+          // .b32.i2p name reach it (absolute-form request line, real Host header) and nothing can resolve or leave the machine.
+          // Loopback bypasses it, so 127.0.0.1/localhost requests (and route.fetch(), which honours the proxy) go direct as before.
+          await engine.launch({ proxy: { server: `http://127.0.0.1:${port}`, bypass: '127.0.0.1,localhost' } });
   });
   after(async () => {
     await browser?.close();
@@ -338,10 +353,15 @@ describe('browser privacy (Chromium, loopback only)', { skip: skipReason }, () =
   });
 
   test('offline operation: index.html opened from file:// with the network disabled still generates embeds + QR; only file: requests', async () => {
-    const { context, page, external, pageErrors } = await newPage({ offline: true });
+    // WebKit (Playwright 1.62 in CI) fails the file:// navigation itself in an offline context ("WebKit encountered an internal
+    // error", run 50022556561), so on WebKit the page is loaded with the route guard armed (any http/ws request lands in `external`
+    // and is aborted) and the context goes offline before the first interaction. Chromium and Firefox are offline from the start.
+    const offlineAfterLoad = ENGINE === 'webkit';
+    const { context, page, external, pageErrors } = await newPage({ offline: !offlineAfterLoad });
     const reqs = [];
     context.on('request', (r) => reqs.push(r.url()));
     await page.goto(`file://${ROOT}index.html`);
+    if (offlineAfterLoad) await context.setOffline(true);
     await page.selectOption('#studio-asset', 'BTC');
     await page.fill('#studio-address', BTC_ADDR);
     await page.click('#generate-widget-btn');
@@ -351,7 +371,10 @@ describe('browser privacy (Chromium, loopback only)', { skip: skipReason }, () =
     assert.ok(svgs >= 1);
     assert.deepEqual(external, []);
     assert.deepEqual(pageErrors, []);
-    assert.ok(reqs.length >= 3 && reqs.every((u) => u.startsWith('file://')), `non-file request seen: ${reqs}`);
+    assert.ok(reqs.every((u) => u.startsWith('file://')), `non-file request seen: ${reqs}`);
+    // Firefox (Juggler) does not emit request events for file:// loads at all, so the count proves the observer is live only on
+    // Chromium and WebKit. On Firefox the offline context, the route guard (`external`) and the rendered QR still have to hold.
+    if (ENGINE !== 'firefox') assert.ok(reqs.length >= 3, `request observer saw too few file: loads (${reqs.length}); the check above would be vacuous`);
   });
 
   test('widget.html with #profile fragment: first-party only, fragment never sent to server, no Referer, 0 CSP violations', async () => {
