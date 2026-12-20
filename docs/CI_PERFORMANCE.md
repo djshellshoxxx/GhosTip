@@ -441,12 +441,15 @@ Cost on the matrix legs (dispatch runs, step time): Chromium 11 to 14 s (was 10 
 162 to 195 s, Firefox 205 to 216 s, WebKit 229 to 257 s (before: 205, 204, 222 s). Matrix run wall time, dispatch to aggregate end: 4 min 39 s
 (`50023604403`) and 4 min 4 s (`50024679520`), with queues of 2 to 8 s; not on the merge path.
 
-### 6.5 Pull request gate (estimate, not measured)
+### 6.5 Pull request gate (measured on PR #8)
 
-The PR path changed only in the install step (apt cache) of `journeys`. Composition from measured parts: PR baseline 4 min 27 s, of which the install
-step was 60 s with a 29 s download; the same step on a cache hit measured 37 and 41 s. **Estimate: 4 min 5 s to 4 min 10 s when the mirror is slow
-as in the baseline, unchanged (about 4 min) when it is fast.** The target of under 4 min is therefore **not reliably met**; the next lever is 6.3 row 3.
-A PR's first run reads `main`'s apt cache only after `main` has saved it (cache scope note in section 3), so the first PRs after the merge still miss.
+PR #8 (`wave8/w3-ci` @ `bf993d8`, merged at `9be827d`) ran the actual `pull_request` gate before merge:
+
+- **`GhosTip CI and GitHub Pages` (`50593072778`):** `success`, `verify` job **50 s** (2105 tests: 2104 pass, 1 skipped, 0 fail; 7/7 static audit gates; `deploy` skipped). Total run wall time including runner queue: 5 min 10 s.
+- **`GhosTip browser qualification` (`50593072745`):** `success`, `scope` 6 s, `journeys` **4 min 03 s** (243 s), `flows` skipped (PR gate), `browsers` aggregate 3 s. Total run wall time including runner queue: 6 min 11 s.
+- **`journeys` cache status & install phase (46 s, job `156111403231`):** Playwright/pip cache **HIT** (~513 MB restored in 5 s). Apt archive cache (`apt-Linux-X64-ubuntu24-20261129.29.1-all-...`) **MISS** on this first PR run (saved 221,621,688 B at post-job in 2 s; `du -sh` 213M). Install breakdown: `pip install` ~4.5 s, `apt-get update` ~13.1 s (`12.4 MB`), `.deb` download ~2.9 s (`222 MB` at `123 MB/s`), `dpkg` unpack/configure/triggers ~23.5 s, check/chown/cleanup ~1.0 s.
+- **`journeys` test steps:** mock-wallet journeys (3 engines) 46 s, mobile standalone 320 px (3 engines) 4 s, Chromium UI flows (195 checks) 49 s, Chromium a11y audit (36 states, 0 violations) 16 s, Chromium UI regressions (146 + 3 checks) 49 s, Chromium privacy browser tests (24/24 pass, 0 skipped) 11 s.
+- **Result vs target:** `journeys` itself was 4 min 03 s on an apt cache miss (fast mirror, 2.9 s download). A warm cache hit removes only the download phase (2 to 29 s depending on mirror), so the under-4-min target is **not reliably met** by apt caching alone; the next lever remains 6.3 row 3. A warm PR run is measured on PR #9.
 
 ### 6.6 Risks
 
