@@ -1,7 +1,7 @@
 import { build } from 'esbuild';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, copyFileSync, existsSync } from 'node:fs';
-import { join, relative, dirname } from 'node:path';
+import { join, relative } from 'node:path';
 
 const ROOT = process.cwd();
 
@@ -19,18 +19,6 @@ function listTsEntries(dir) {
 
 function sha256File(path) {
   return createHash('sha256').update(readFileSync(path)).digest('hex');
-}
-
-function rewriteTsExtensionsPlugin() {
-  return {
-    name: 'rewrite-ts-ext',
-    setup(b) {
-      b.onResolve({ filter: /^\..*\.ts$/ }, (args) => ({
-        path: args.path.replace(/\.ts$/, '.js'),
-        external: true,
-      }));
-    },
-  };
 }
 
 async function buildPackagesEsm() {
@@ -67,30 +55,29 @@ async function buildPackagesEsm() {
 async function buildWebBundles() {
   const appEntry = join(ROOT, 'apps/web/main.ts');
   const widgetEntry = join(ROOT, 'apps/web/widget.ts');
+  const commonWeb = {
+    bundle: true,
+    format: 'iife',
+    platform: 'browser',
+    target: 'es2022',
+    charset: 'utf8',
+    minify: true,
+    pure: ['Object.freeze'],
+    legalComments: 'none',
+    define: { 'process.env.NODE_ENV': '"production"' },
+  };
   if (existsSync(appEntry)) {
     await build({
+      ...commonWeb,
       entryPoints: [appEntry],
       outfile: join(ROOT, 'assets/ghostip-app.js'),
-      bundle: true,
-      format: 'iife',
-      platform: 'browser',
-      target: 'es2022',
-      minify: true,
-      legalComments: 'none',
-      define: { 'process.env.NODE_ENV': '"production"' },
     });
   }
   if (existsSync(widgetEntry)) {
     await build({
+      ...commonWeb,
       entryPoints: [widgetEntry],
       outfile: join(ROOT, 'assets/ghostip-widget.js'),
-      bundle: true,
-      format: 'iife',
-      platform: 'browser',
-      target: 'es2022',
-      minify: true,
-      legalComments: 'none',
-      define: { 'process.env.NODE_ENV': '"production"' },
     });
   }
 }
@@ -105,7 +92,7 @@ function buildDistAndSbom() {
     const src = join(ROOT, f);
     if (existsSync(src)) copyFileSync(src, join(distDir, f));
   }
-  for (const f of readdirSync(join(ROOT, 'assets'))) {
+  for (const f of readdirSync(join(ROOT, 'assets')).sort()) {
     const src = join(ROOT, 'assets', f);
     if (statSync(src).isFile()) copyFileSync(src, join(distDir, 'assets', f));
   }

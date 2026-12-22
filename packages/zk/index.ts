@@ -1,8 +1,8 @@
-import { secp256k1 } from '@noble/curves/secp256k1.js';
+import { schnorr } from '@noble/curves/secp256k1.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { hex, utf8 } from '@scure/base';
 
-const Point = secp256k1.Point;
+const Point = schnorr.Point;
 const G = Point.BASE;
 const N = Point.Fn.ORDER;
 
