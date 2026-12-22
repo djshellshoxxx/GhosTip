@@ -1,7 +1,7 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { keccak_256 } from '@noble/hashes/sha3.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { secp256k1 } from '@noble/curves/secp256k1.js';
+import { schnorr } from '@noble/curves/secp256k1.js';
 import {
   base58,
   base58xmr,
@@ -756,7 +756,7 @@ export function validateWatchOnlyExtendedPubKey(raw: string, testnet: boolean): 
       return { valid: false, error: 'Invalid zero chain code inside extended public key.', warnings };
     }
     try {
-      secp256k1.Point.fromBytes(decoded.slice(45, 78)).assertValidity();
+      schnorr.Point.fromBytes(decoded.slice(45, 78)).assertValidity();
     } catch {
       return { valid: false, error: 'Extended public key contains invalid secp256k1 curve point.', warnings };
     }
