@@ -124,6 +124,24 @@ clears the QR preview, not just the code box. Signing a profile does not withdra
 - Hosted links produced by the generator use the `#asset=...` fragment form (never sent to the server); the app also reads
   `?asset=...` and the hash form.
 
+### A link never edits the creator's own list
+
+A payment link or profile link opened in a tab only changes what the donor checkout shows. It does not change the creator's
+address list, signed profile, saved vault, share link, request link or generated embed code.
+
+- A plain `#asset=` or `?asset=` link leaves the list alone. The coin menu then offers only that link's payee until the creator
+  loads, signs, imports or restores their own list.
+- A `#profile=` link (signed or not) does the same when the tab already holds a non-empty list or a signed profile; the banner
+  and the profile status say so. In an empty tab it fills the list, as before. A file import still replaces both.
+- When the creator's list holds the same payee (same coin, network, address and tag), the creator's memo is the one that
+  counts, even if it is empty. A different memo carried by a link is ignored and the status says which memo was used. A memo
+  from a link is used on an explicit Add only for a payee that is not in the list yet, and the status names it.
+- Restoring a vault brings back the working list that was saved, including addresses and memos added after signing. If it
+  differs from the signed copy the status says so and Share refuses until the profile is signed again.
+- The Sign status gives the name and suggested amount being signed (with the previous values when they differ), and the
+  addresses with their tags. Share and Generate fall back to the unsigned form whenever the list, a memo or "require tag"
+  differs from the signed copy.
+
 ## Share link
 
 "Copy Share Link" never hands out a signed profile that no longer matches the form. If the address, tag, name or

@@ -151,7 +151,7 @@ NODE_PATH=/path/to/node-playwright npm run test:privacy-browser
   1. Banned sinks & PRNG check: `0` matches (`.innerHTML`, `.outerHTML`, `insertAdjacentHTML`, `document.write`, `eval`, `new Function`, `Math.random`) across 30 TS modules, HTML files, bundles, and `dist/`.
   2. Zero-network runtime check: `0` matches (`fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `WebTransport`, `RTCPeerConnection`, `sendBeacon`, `Image`, `serviceWorker`).
   3. HTML & CSP strictness: 4 HTML docs + 2 CSS files pass exact `<meta>` CSP, `no-referrer`, `data:,` favicon, and zero inline script/style/handler checks.
-  4. Tor/I2P bundle budget: `ghostip-app.js` = `354,565 B` (`< 358,400 B`, `3,835 B` headroom), `ghostip-widget.js` = `133,898 B` (`< 256,000 B`).
+  4. Tor/I2P bundle budget: `ghostip-app.js` = `356,030 B` (`< 358,400 B`, `2,370 B` headroom), `ghostip-widget.js` = `133,898 B` (`< 256,000 B`).
   5. Guardrails & blockers: `DEFAULT_MAINTAINER_CONFIG` disabled/empty/frozen, `smart-contract` escrow `deployable: false` across all 23 pairs, `FHE` gate `qualified: false` + frozen, no unauthorized `LICENSE` file.
   6. SBOM, lockfile & `dist/` integrity: 39 `dist/` files match sources & `SHA256SUMS`; 54 SBOM components match `package-lock.json`.
   7. Constant-time & V8 bytecode check: `proveTierThreshold` Ignition bytecode (`1,140` bytes) has `0` `Div`/`Mod` opcodes and equalized EC operations; `packages/memberships` key zeroization verified.
