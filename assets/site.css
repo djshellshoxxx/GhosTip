@@ -340,9 +340,10 @@ label .hint { display: block; margin: 2px 0 0; }
 .stack { display: flex; flex-direction: column; gap: 10px; }
 .muted { color: var(--muted); font-size: 13px; margin: 4px 0; }
 .small-text { font-size: 12px; }
-/* A 42-character token contract, an address or an unbroken creator name is one unbreakable word: wrap it (and every status or warning line that quotes it) instead of widening the page at 320px. overflow-wrap is inherited, so a container covers the <p> children it holds. */
+/* A 42-character token contract, an address or an unbroken creator name is one unbreakable word: wrap it (and every status or warning line that quotes it) instead of widening the page at 320px. overflow-wrap is inherited, so a container covers the <p> children it holds. Same on the hosted widget page: its name, bio, presets and the two buttons that print an amount. */
 #w-contract, #w-tag, #w-warnings, #checkout-contract-display, #studio-contract-info, #checkout-tag-display, #checkout-warnings,
-#embed-warnings, #checkout-creator-name, #checkout-creator-bio, [data-status] { overflow-wrap: anywhere; }
+#embed-warnings, #checkout-creator-name, #checkout-creator-bio, [data-status],
+#w-name, #w-bio, #w-presets, #w-wallet-link, #w-copy-amount-btn { overflow-wrap: anywhere; }
 .mono-box {
   background: var(--input-bg);
   border: 1px solid var(--control-border);
