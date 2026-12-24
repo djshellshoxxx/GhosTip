@@ -1,6 +1,6 @@
 // Round-2 "flow" fix (a), run against apps/web/main.ts bundled from SOURCE (w10-share-links-harness via w10r2-flow-helpers):
 // the checkout amount belongs to one coin: a link, a profile or "Load into Donor Checkout" that changes the coin gets that
-// coin's default (100 USDC never becomes 100 ETH), a link amount still wins, a same-coin load keeps what was typed.
+// coin's default (100 USDC never becomes 100 ETH), a link amount still wins, only a load of the same payee keeps what was typed.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -51,7 +51,7 @@ test('w10r2 flow (a): a link opened fresh and bare shows the same default the dr
   assert.equal(amount(dropdown), '10');
 });
 
-test('w10r2 flow (a): the amount in the new link still wins, and a same-coin load keeps what was there', () => {
+test('w10r2 flow (a): the amount in the new link still wins, and a same-coin link for another payee never keeps the old number', () => {
   const h = open({ hash: link('USDC', ETH_NET, ETH_ADDR, '&amount=100') });
   h.setHash(link('ETH', ETH_NET, ETH_ADDR2, '&amount=0.5'));
   assert.equal(amount(h), '0.5');
@@ -60,10 +60,10 @@ test('w10r2 flow (a): the amount in the new link still wins, and a same-coin loa
 
   const same = open({ hash: link('USDC', ETH_NET, ETH_ADDR, '&amount=100') });
   same.setHash(link('USDC', ETH_NET, ETH_ADDR2));
-  assert.equal(amount(same), '100', 'same coin: the number was typed for this coin, so it stays');
+  assert.equal(amount(same), '10', 'same coin, another payee: the 100 was asked for by the first link, so it goes');
   type(same, 'donate-amount', '25');
   same.setHash(link('USDC', ETH_NET, ETH_ADDR));
-  assert.equal(amount(same), '25');
+  assert.equal(amount(same), '10', 'nor does a number typed for the payee before');
 });
 
 test('w10r2 flow (a): importing a profile for another coin resets the amount (unsigned import, signed #profile= link, signed link over a query link)', async () => {
@@ -86,7 +86,7 @@ test('w10r2 flow (a): importing a profile for another coin resets the amount (un
   assert.equal(amount(both), '0.01');
 });
 
-test('w10r2 flow (a): "Load into Donor Checkout" for another coin resets the amount; the same coin keeps what was typed', async () => {
+test('w10r2 flow (a): "Load into Donor Checkout" for another coin resets the amount; only the same payee keeps what was typed', async () => {
   const h = open({ hash: link('USDC', ETH_NET, ETH_ADDR, '&amount=100') });
   studioPayee(h, 'ETH', ETH_NET, ETH_ADDR2);
   await h.click('apply-checkout-btn');
@@ -97,7 +97,11 @@ test('w10r2 flow (a): "Load into Donor Checkout" for another coin resets the amo
   type(same, 'donate-amount', '0.5');
   studioPayee(same, 'BTC', BTC_NET, 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq');
   await same.click('apply-checkout-btn');
-  assert.equal(amount(same), '0.5');
+  assert.equal(amount(same), '0.01', 'another address is another payee');
+  assert.match(same.el('checkout-status').textContent, /prepared \(0\.01 BTC/);
+  type(same, 'donate-amount', '0.5');
+  await same.click('apply-checkout-btn');
+  assert.equal(amount(same), '0.5', 'the same payee loaded again keeps it');
   assert.match(same.el('checkout-status').textContent, /prepared \(0\.5 BTC/);
 });
 
