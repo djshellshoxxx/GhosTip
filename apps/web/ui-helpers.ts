@@ -21,9 +21,27 @@ const STATUS_CLASS: Readonly<Record<StatusKind, string>> = Object.freeze({
   muted: 'muted small-text',
 });
 
-export function setStatus(el: HTMLElement, kind: StatusKind, text: string): void {
+function writeStatus(el: HTMLElement, kind: StatusKind, text: string): void {
   el.className = STATUS_CLASS[kind];
   el.textContent = text;
+}
+
+/** Marks the box a failed copy leaves right after its status line (see showManualCopy); the CSS hooks onto it. */
+const MANUAL_COPY_ATTR = 'data-copy-manual';
+
+/** The manual-copy box currently shown for each status line (at most one per line). */
+const manualBoxes = new WeakMap<HTMLElement, HTMLElement>();
+
+/** Removes the manual-copy box that a failed copy put after `statusEl`, if there is one. */
+export function clearManualCopy(statusEl: HTMLElement): void {
+  manualBoxes.get(statusEl)?.remove();
+  manualBoxes.delete(statusEl);
+}
+
+/** Any new message replaces the old one, so a box that still holds the previous value must go with it. */
+export function setStatus(el: HTMLElement, kind: StatusKind, text: string): void {
+  clearManualCopy(el);
+  writeStatus(el, kind, text);
 }
 
 interface TrustedTypesLike {
@@ -147,6 +165,7 @@ export function selectElementText(el: HTMLElement): void {
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
       el.focus({ preventScroll: false });
       el.select();
+      el.setSelectionRange?.(0, el.value.length); // iOS Safari ignores select() on its own
       return;
     }
     const range = document.createRange();
@@ -170,11 +189,38 @@ function legacyExecCopy(): boolean {
 export type CopyResult = 'copied' | 'fallback' | 'selected';
 
 /**
+ * Puts exactly `text` in a visible read-only box right after `after` and selects it. Used when the element the caller
+ * pointed at holds more than the value (an amount inside a payment URI, a tag inside "Required Destination Tag: 12"):
+ * selecting that element would make Ctrl+C copy the wrong thing while the message claims the value is selected.
+ */
+function showManualCopy(after: HTMLElement, text: string, subject: string): void {
+  clearManualCopy(after);
+  const box = document.createElement(/[\r\n]/.test(text) ? 'textarea' : 'input');
+  if (box instanceof HTMLInputElement) box.type = 'text';
+  box.readOnly = true;
+  box.value = text;
+  box.className = 'mono-input';
+  box.setAttribute(MANUAL_COPY_ATTR, '');
+  box.setAttribute('aria-label', `${subject} to copy`);
+  box.setAttribute('spellcheck', 'false');
+  box.setAttribute('autocomplete', 'off');
+  after.after(box);
+  manualBoxes.set(after, box);
+  selectElementText(box);
+}
+
+/**
  * Copies `text`. 'copied' = the Clipboard API confirmed. 'fallback' = only the legacy execCommand path reported
  * success (its return value is unreliable on some browsers, so the text is left selected too). 'selected' = the text
- * is highlighted in `selectTarget` for the user to copy manually. Must be called from a user gesture handler.
+ * is highlighted for the user to copy manually: in `selectTarget` when that element holds exactly `text`, otherwise in
+ * a read-only box shown after `manualAfter` (default: `selectTarget`). Must be called from a user gesture handler.
  */
-export async function copyText(text: string, selectTarget: HTMLElement): Promise<CopyResult> {
+export async function copyText(
+  text: string,
+  selectTarget: HTMLElement,
+  manualAfter: HTMLElement = selectTarget,
+  subject = 'text'
+): Promise<CopyResult> {
   const caps = detectCapabilities();
   if (caps.clipboardApi) {
     try {
@@ -190,23 +236,23 @@ export async function copyText(text: string, selectTarget: HTMLElement): Promise
     selectTarget instanceof HTMLInputElement || selectTarget instanceof HTMLTextAreaElement
       ? selectTarget.value === text
       : sel.replace(/\s+/g, '') === text.replace(/\s+/g, '');
-  if (selectionMatches && legacyExecCopy()) return 'fallback';
-  if (!selectionMatches) {
-    // Visible element does not contain exactly `text`: copy from a hidden scratch field instead.
-    const scratch = document.createElement('textarea');
-    scratch.value = text;
-    scratch.setAttribute('readonly', '');
-    scratch.setAttribute('aria-hidden', 'true');
-    scratch.tabIndex = -1;
-    scratch.className = 'sr-only';
-    document.body.appendChild(scratch);
-    scratch.select();
-    const ok = legacyExecCopy();
-    scratch.remove();
-    selectElementText(selectTarget);
-    if (ok) return 'fallback';
-  }
-  return 'selected';
+  if (selectionMatches) return legacyExecCopy() ? 'fallback' : 'selected';
+  // The visible element does not contain exactly `text`: copy from a hidden scratch field, then offer the exact text.
+  const before = document.activeElement;
+  const scratch = document.createElement('textarea');
+  scratch.value = text;
+  scratch.setAttribute('readonly', '');
+  scratch.setAttribute('aria-hidden', 'true');
+  scratch.tabIndex = -1;
+  scratch.className = 'sr-only';
+  document.body.appendChild(scratch);
+  scratch.select();
+  const ok = legacyExecCopy();
+  scratch.remove();
+  // Removing a focused scratch field drops focus to <body>; hand it back so keyboard and screen-reader users stay put.
+  if (before instanceof HTMLElement) before.focus({ preventScroll: true });
+  showManualCopy(manualAfter, text, subject);
+  return ok ? 'fallback' : 'selected';
 }
 
 export async function copyWithFeedback(
@@ -218,20 +264,22 @@ export async function copyWithFeedback(
   /** Appended to the message whichever way the copy went (for example "This link contains the address ..."). */
   extra = ''
 ): Promise<CopyResult> {
-  const result = await copyText(text, selectTarget);
+  clearManualCopy(statusEl);
+  const result = await copyText(text, selectTarget, statusEl, subject);
   const tail = extra ? ` ${extra}` : '';
   if (result === 'copied') {
-    setStatus(statusEl, 'ok', `${okMsg}${tail}`);
+    writeStatus(statusEl, 'ok', `${okMsg}${tail}`);
     return result;
   }
   const why = detectCapabilities().secureContext
     ? 'Your browser blocked automatic copying.'
     : 'This page is not in a secure context (https), so the browser blocks the Copy button. That is normal on I2P.';
   const tried = result === 'fallback' ? ' A fallback copy was also sent, so it may already be on your clipboard.' : '';
-  setStatus(
+  const where = manualBoxes.has(statusEl) ? ' in the box below' : '';
+  writeStatus(
     statusEl,
     'info',
-    `Clipboard blocked; ${subject} selected. ${why}${tried} If pasting gives nothing: ${copyShortcutHint()}.${tail}`
+    `Clipboard blocked; ${subject} selected${where}. ${why}${tried} If pasting gives nothing: ${copyShortcutHint()}.${tail}`
   );
   return result;
 }
