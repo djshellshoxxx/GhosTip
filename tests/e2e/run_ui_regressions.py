@@ -436,6 +436,22 @@ def run_browser(p, name, base, rep):
     ok("[F6] no aria-label on role-less generic elements", not unnamed, str(unnamed))
     ctx.close()
 
+    # ------------------------------------------------------------------ WP-1: WordPress roles that strip the snippet
+    ctx, page, errors = new_page()
+    page.goto(f"{base}/index.html", wait_until="networkidle")
+
+    def tab_note():
+        return (page.text_content("#embed-tab-note") or "") if page.query_selector("#embed-tab-note") else ""
+
+    page.click("[data-embed-tab=wordpressBlock]")
+    ok("[WP-1] WordPress tab warns that restricted roles lose the QR, iframe and wallet link",
+       all(word in tab_note() for word in ("unfiltered_html", "QR", "iframe", "wallet")), tab_note())
+    ok("[WP-1] the warning is visible and describes the code box",
+       page.is_visible("#embed-tab-note") and page.get_attribute("#embed-code-output", "aria-describedby") == "embed-tab-note")
+    page.click("[data-embed-tab=styledHtmlCard]")
+    ok("[WP-1] other formats show no WordPress warning", tab_note() == "", tab_note())
+    ctx.close()
+
     browser.close()
     rep.check(name, "no unexpected network requests", not leaks, str(leaks))
 

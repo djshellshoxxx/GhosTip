@@ -691,7 +691,15 @@ function validateStudioAddressLive(): { valid: boolean; normalizedAddress?: stri
   };
 }
 
+const WORDPRESS_ROLE_NOTE =
+  'WordPress: post this as an Administrator or Editor. Without the unfiltered_html permission (Author and Contributor roles, ' +
+  'multisite site admins, or a host that turns it off), WordPress removes the QR code and iframe and breaks the wallet link. ' +
+  'Open the published page and check it.';
+
 function renderActiveEmbedTab(): void {
+  const note = state.activeEmbedTab === 'wordpressBlock' ? WORDPRESS_ROLE_NOTE : '';
+  $('embed-tab-note').textContent = note;
+  hide($('embed-tab-note'), !note);
   const out = $<HTMLTextAreaElement>('embed-code-output');
   for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>('[data-embed-tab]'))) {
     const isSelected = btn.dataset.embedTab === state.activeEmbedTab;
