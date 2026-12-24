@@ -284,13 +284,18 @@ export function createDonationIntent(input: CreateIntentInput): DonationIntent {
 
   const warnings = [...destValidation.warnings];
   const econ = getMaintainerEconomicAssessment(input.assetId, input.networkId);
-  if (asset.highUnitValueWarning) {
-    warnings.push(
-      `Note: ${MAINTAINER_SUGGESTED_UNITS} ${asset.id} is a fixed unit amount (not a percentage) and can represent significant financial value.`
-    );
-  }
-  if (econ.belowDust || econ.highUnitValue || econ.feeToDonationWarning) {
-    warnings.push(econ.note);
+  // The 0.0055 notes describe a maintainer add-on. They are shown only when a verified maintainer recipient exists
+  // (the option is actually offered or was suppressed by dust); otherwise they read like a hidden surcharge on a
+  // payment that never includes that amount.
+  if (clonedMaintainerRecipient) {
+    if (asset.highUnitValueWarning) {
+      warnings.push(
+        `Note: ${MAINTAINER_SUGGESTED_UNITS} ${asset.id} is a fixed unit amount (not a percentage) and can represent significant financial value.`
+      );
+    }
+    if (econ.belowDust || econ.highUnitValue || econ.feeToDonationWarning) {
+      warnings.push(econ.note);
+    }
   }
   if (maintainerAuthorized && !atomicWithCreator) {
     warnings.push(
