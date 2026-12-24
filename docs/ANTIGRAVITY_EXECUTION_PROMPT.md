@@ -1,5 +1,7 @@
 # GHOSTIP MASTER EXECUTION MISSION — BUILD, COMPLETE, QUALIFY AND RELEASE
 
+> **Historical snapshot (not current).** This is the original owner mission prompt dated 2026-12-09, kept because other documents cite it for the original licence and scope decisions. It is not a description of the current product. Current state and evidence: [`RELEASE_READINESS.md`](./RELEASE_READINESS.md) and the ADRs in `docs/adr/`.
+
 Repository: https://github.com/djshellshoxxx/GhosTip
 Public preview target: https://djshellshoxxx.github.io/GhosTip/
 Owner: Circuit Drift Labs

@@ -37,7 +37,7 @@ All internal links and asset paths use relative URLs (`./assets/site.css`, `./as
 
 | Feature / Artifact | Tor Browser **Standard** | Tor Browser **Safer** | Tor Browser **Safest** (`NoScript` / JS Disabled) |
 |---|---|---|---|
-| **Plain HTML Button / Styled Card / WordPress / Hugo / Markdown** | Full | Full | **Full** (100% zero-JS HTML + inline SVG QR) |
+| **Plain HTML Button / Styled Card / WordPress / Hugo / Markdown** | Full | Full | **Full** (100% zero-JS HTML + inline SVG QR); on WordPress, only for roles with `unfiltered_html`, otherwise the QR and iframe are removed and wallet links break (see [Embedding](./EMBEDDING.md), "WordPress without `unfiltered_html`") |
 | **Offline Standalone HTML Export (`ghostip-standalone-widget.html`)** | Full (1-click copy + URI + `<details>` extra targets) | Full | **Usable** (`<noscript>` fallback, QR code, copyable address box, wallet URI link, `<details>` extra assets; manual `Ctrl+C` selection) |
 | **Printable Offline QR Poster (`ghostip-qr-poster.html`)** | Full | Full | **Full** (zero JavaScript) |
 | **GhosTip Studio (`index.html`), Ed25519 Signing, URI Inspector, ZK Lab, Encrypted IDB Vault** | Full | Full | **Requires JS** (displays explicit `<noscript>` guidance directing visitors/creators to Styled HTML Card or Standalone HTML) |
