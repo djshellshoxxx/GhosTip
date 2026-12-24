@@ -73,7 +73,7 @@ test('Solana, TRON and XRPL native pastes record with a "network not named" note
   assert.match(realReceipts(sol)[0].note, NOT_NAMED);
 
   const trx = prepared('TRX', TRX_NET, TRX_ADDR);
-  verify(trx, { id: 'd'.repeat(64), confirmations: 30, receipt: { result: 'SUCCESS' }, to_address: TRX_ADDR, amount: '10000' });
+  verify(trx, { id: 'd'.repeat(64), confirmations: 30, receipt: { result: 'SUCCESS' }, to_address: TRX_ADDR, amount: '5000000' });
   assert.match(statusText(trx), /verified & recorded/);
   assert.match(statusText(trx), NOT_NAMED);
   assert.match(realReceipts(trx)[0].note, NOT_NAMED);
@@ -85,7 +85,7 @@ test('Solana, TRON and XRPL native pastes record with a "network not named" note
     validated: true,
     ledger_index: 100,
     currentValidatedLedger: 105,
-    meta: { TransactionResult: 'tesSUCCESS', delivered_amount: '1000000' },
+    meta: { TransactionResult: 'tesSUCCESS', delivered_amount: '5000000' },
   });
   assert.match(statusText(xrp), /verified & recorded/);
   assert.match(statusText(xrp), NOT_NAMED);

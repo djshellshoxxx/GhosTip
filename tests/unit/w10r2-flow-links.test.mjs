@@ -79,7 +79,9 @@ test('w10r2 flow (b): Copy Payment Request Link carries the memo where the netwo
   await importProfile(h, profile([XRP_MEMO]));
   await h.dispatchAsync('request-link-btn', 'click');
   const url = h.el('request-link-output').value;
-  assert.match(url, /&tag=7&amount=[\d.]+&memo=invoice-42&name=Alice$/);
+  // The Studio's auto-filled placeholder amount is not the creator's choice, so the link carries no amount (identity track, R[3][2]).
+  assert.match(url, /&tag=7&memo=invoice-42&name=Alice$/);
+  assert.doesNotMatch(url, /[#&]amount=/);
   assert.ok(new URL(url).hash.includes('memo=invoice-42'));
   const donor = open({ hash: new URL(url).hash });
   prepare(donor);
