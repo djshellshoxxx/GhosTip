@@ -137,7 +137,9 @@ link is only the `#...` part and the status says so.
 "Copy Payment Request Link" (Step 1, next to "Generate Widget") makes a plain, unsigned `#asset=...&network=...&to=...&amount=...`
 link. The donor's page shows who, which coin, which network and how much in "Review before you send", and the usual wallet
 link and copy buttons follow. The "payment link opened" banner says "NOT signed" for unsigned links and names the key for
-signed profile links. A link with an invalid amount or memo is refused, never half-loaded.
+signed profile links. A link with an invalid amount or memo is refused, never half-loaded. When the form shows a payee that came
+from an imported profile with a memo, the link carries that memo where the network can (Solana, XRPL, TRON); on any other network
+the status says the memo was left out. Opening or importing a different payee withdraws a link that is still on screen.
 
 ## Vault and storage errors
 
