@@ -88,21 +88,21 @@ sequenceDiagram
  W-->>D: Review all recipients, chain, token and amounts
  D->>W: Authorize (guarded by duplicate-send locks)
  W->>B: Broadcast
- B-->>UI: Evidence through user chosen read-only network provider
- UI-->>D: Independently verified confirmation status
+ B-->>UI: Evidence the user pastes from their own node or explorer
+ UI-->>D: Confirmation status computed from the pasted evidence (not fetched)
 ```
 
 ## Chain Evidence Verification & Replay Protection Flow
 ```mermaid
 flowchart LR
- P["Read-Only Node or Explorer Evidence"] --> G["createGuardedRpcProvider (TransportPolicyMode + No URL Credentials)"]
- G --> B["verifyViaProvider (networkId + canonicalTxKey txHash Binding)"]
- B --> R["6 Family Parsers (EVM / UTXO / SOL v0 / XRPL Payment / TRX / XMR)"]
+ P["Evidence JSON pasted by the user (the web app fetches nothing)"] --> R["Family parser picked from the payment request network (EVM / UTXO / SOL v0 / XRPL Payment / TRX; Monero: not verifiable in the app)"]
  R --> V["verifyChainEvidence (decodeXrpCanonicalAccount + Contract + Tag + Amount + Finality)"]
  V --> RG["ReplayGuard.claim (Canonical Case-Normalized Key)"]
  RG --> RC["createReceipt (ghostip.receipt.v1)"]
  RC --> EV["EncryptedLocalVault (AES-256-GCM + CAS IndexedDB)"]
 ```
+`createGuardedRpcProvider` and `verifyViaProvider` (transport policy, `networkId` + `canonicalTxKey` binding) are library APIs for integrators who supply their own fetcher; the static web app has no UI path to them (CSP `connect-src 'none'`) and only parses evidence the user pastes. Receipts record what was pasted; they are not authenticated by any chain from within the app.
+
 Before opening external URIs, users can also validate BIP21, EIP-681, Solana Pay, Monero, and Dogecoin links offline with the dashboard **Payment URI Inspector** (`parsePaymentUri`), which rejects BIP70 `r=`, `req-*`, `/approve`, raw `data=`, and `> MAX_UINT256` payloads.
 
 ## Tor, I2P and privacy

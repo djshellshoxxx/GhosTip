@@ -45,6 +45,8 @@ import {
   canonicalTxKey,
   createReceipt,
   parseEvmReceiptEvidence,
+  parseSolanaTxEvidence,
+  parseTronTxEvidence,
   parseUtxoTxEvidence,
   parseXrplTxEvidence,
   verifyChainEvidence,
@@ -78,8 +80,10 @@ import {
   createIndexedDbVaultStorage,
   decryptDashboardState,
   encryptDashboardState,
+  SAMPLE_RECEIPT_NOTE,
   exportReceiptsCsv,
   exportTaxLedgerCsv,
+  isSampleReceipt,
   summarizeAccounting,
   t,
   validateVaultPayload,
@@ -1589,7 +1593,8 @@ function renderAccountingTable(): void {
     for (const c of [
       r.assetId,
       netName,
-      `${r.finalizedDecimal} ${r.assetId} (${r.finalizedCount})`,
+      `${r.finalizedDecimal} ${r.assetId} (${r.finalizedCount})` +
+        (r.sampleCount ? ` + ${r.sampleCount} SAMPLE (fake, not counted)` : ''),
       `${r.confirmedDecimal} ${r.assetId} (${r.confirmedCount})`,
       String(r.reorgedCount),
     ]) tr.appendChild(mk('td', '', c));
@@ -2619,14 +2624,20 @@ function init(): void {
   );
 
   // Chain Evidence verifier & local accounting
+  // The sample button never writes state.lastIntent: with no prepared payment request it gets its own Sepolia intent.
+  let sampleIntent: DonationIntent | null = null;
+  const SAMPLE_RPC_SOURCE = 'ghostip-sample-fixture';
+  const SAMPLE_HASHES = new Set(['0x' + 'a'.repeat(64), '5'.repeat(88), 'a'.repeat(64)]);
+  const isSampleEvidence = (ev: ChainEvidence): boolean =>
+    ev.rpcSource === SAMPLE_RPC_SOURCE || (typeof ev.txHash === 'string' && SAMPLE_HASHES.has(ev.txHash.trim().toLowerCase()));
+
   onClick($('fill-sample-evidence-btn'), () => {
-    const intent = state.lastIntent ?? createDonationIntent({
+    const intent = state.lastIntent ?? (sampleIntent ??= createDonationIntent({
       assetId: 'ETH',
       networkId: 'eip155:11155111',
       creatorRecipient: { address: '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed' },
       creatorAmountDecimal: '0.01',
-    });
-    state.lastIntent = intent;
+    }));
     const net = getNetwork(intent.networkId);
     const sampleHash =
       net?.family === 'evm'
@@ -2643,37 +2654,69 @@ function init(): void {
       amountAtomic: intent.creatorAmountAtomic,
       confirmations: net?.finalityConfirmations ?? 12,
       txSucceeded: true,
+      rpcSource: SAMPLE_RPC_SOURCE,
     };
     $<HTMLTextAreaElement>('evidence-json').value = pretty(sample);
-    $('evidence-status').textContent = `Loaded deterministic evidence fixture for intent ${intent.intentId}.`;
+    $('evidence-status').textContent =
+      `SAMPLE loaded for intent ${intent.intentId}: made-up transaction hash, no chain was consulted. ` +
+      'Recording it is a dry run: it is marked SAMPLE and never counted in totals or exports.';
   });
 
+  const EVIDENCE_LABEL: Record<string, string> = {
+    evm: 'an EVM receipt ({receipt, tx, currentBlockNumber})',
+    utxo: 'a Bitcoin-style transaction (vout)',
+    xrpl: 'an XRP Ledger transaction (meta)',
+    solana: 'a Solana getTransaction result',
+    tron: 'TRON transaction info',
+    xmr: 'a Monero check_tx_proof result',
+  };
+  const isPlainObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+  /** The family a pasted object is shaped like, whichever chain it was meant for; undefined for hand-written ChainEvidence. */
+  const sniffEvidenceFamily = (parsed: Record<string, unknown>): string | undefined => {
+    // TRON transaction info also has a `receipt` object, but with `result` (no transactionHash) and a top-level `id`.
+    if (isPlainObj(parsed.receipt)) return typeof parsed.id === 'string' && !('transactionHash' in parsed.receipt) ? 'tron' : 'evm';
+    if (Array.isArray(parsed.vout)) return 'utxo';
+    if (isPlainObj(parsed.meta) && ('delivered_amount' in parsed.meta || 'TransactionResult' in parsed.meta)) return 'xrpl';
+    if (isPlainObj(parsed.transaction) && Array.isArray(parsed.transaction.signatures)) return 'solana';
+    if (isPlainObj(parsed.result) && isPlainObj(parsed.result.transaction)) return 'solana';
+    if (Array.isArray(parsed.trc20TransferInfo)) return 'tron';
+    if (typeof parsed.good === 'boolean' || 'in_pool' in parsed || isPlainObj(parsed.proofResult)) return 'xmr';
+    return undefined;
+  };
+
   const normalizeEvidenceInput = (parsed: Record<string, unknown>, intent: DonationIntent): ChainEvidence => {
-    if (parsed.receipt && typeof parsed.receipt === 'object' && !Array.isArray(parsed.receipt)) {
+    const net = getNetwork(intent.networkId);
+    const family = net?.family;
+    // A pasted RPC/explorer response is parsed by the intent's chain family, never by guessing from its shape.
+    const shape = family === 'tron' && typeof parsed.id === 'string' ? 'tron' : sniffEvidenceFamily(parsed);
+    if (shape !== undefined && shape !== family) {
+      throw new Error(
+        `This looks like ${EVIDENCE_LABEL[shape] ?? shape}, but the active payment request is on ${net?.name ?? intent.networkId}` +
+          `${family ? ` (${EVIDENCE_LABEL[family] ?? family} expected)` : ''}. Nothing was verified.`
+      );
+    }
+    if (shape === 'evm') {
+      const receipt = parsed.receipt as Parameters<typeof parseEvmReceiptEvidence>[0]['receipt'];
       return parseEvmReceiptEvidence({
         networkId: intent.networkId,
-        receipt: parsed.receipt as Parameters<typeof parseEvmReceiptEvidence>[0]['receipt'],
-        tx: (parsed.tx && typeof parsed.tx === 'object' && !Array.isArray(parsed.tx)
-          ? parsed.tx
-          : undefined) as Parameters<typeof parseEvmReceiptEvidence>[0]['tx'],
-        currentBlockNumber: typeof parsed.currentBlockNumber === 'number' ? parsed.currentBlockNumber : 0,
+        receipt,
+        tx: (isPlainObj(parsed.tx) ? parsed.tx : undefined) as Parameters<typeof parseEvmReceiptEvidence>[0]['tx'],
+        ...(typeof parsed.chainId === 'string' || typeof parsed.chainId === 'number' ? { chainId: parsed.chainId } : {}),
+        // NaN (not 0): a missing block number must read as "cannot count confirmations", not as "0 confirmations".
+        currentBlockNumber: typeof parsed.currentBlockNumber === 'number' ? parsed.currentBlockNumber : Number.NaN,
         expectedRecipient: intent.creatorRecipient.address,
         expectedContractOrMint: intent.contractOrMint,
       });
     }
-    if (Array.isArray(parsed.vout)) {
+    if (shape === 'utxo') {
       return parseUtxoTxEvidence({
         networkId: intent.networkId,
         tx: parsed as Parameters<typeof parseUtxoTxEvidence>[0]['tx'],
         expectedRecipient: intent.creatorRecipient.address,
       });
     }
-    if (
-      parsed.meta &&
-      typeof parsed.meta === 'object' &&
-      !Array.isArray(parsed.meta) &&
-      ('delivered_amount' in parsed.meta || 'TransactionResult' in parsed.meta)
-    ) {
+    if (shape === 'xrpl') {
       const xrplMeta = parsed.meta as { delivered_amount?: unknown; TransactionResult?: unknown };
       const ev = parseXrplTxEvidence({
         networkId: intent.networkId,
@@ -2693,6 +2736,59 @@ function init(): void {
       }
       return ev;
     }
+    if (shape === 'solana') {
+      // Accepts the getTransaction result itself or the full JSON-RPC response around it.
+      const txResponse = (isPlainObj(parsed.result) ? parsed.result : parsed) as Parameters<typeof parseSolanaTxEvidence>[0]['txResponse'];
+      const status = parsed.confirmationStatus ?? (txResponse as { confirmationStatus?: unknown }).confirmationStatus;
+      const known = status === 'processed' || status === 'confirmed' || status === 'finalized';
+      const ev = parseSolanaTxEvidence({
+        networkId: intent.networkId,
+        txResponse: {
+          ...txResponse,
+          ...(known ? { confirmationStatus: status } : {}),
+          ...(typeof parsed.confirmations === 'number' ? { confirmations: parsed.confirmations } : {}),
+        },
+        expectedRecipient: intent.creatorRecipient.address,
+        expectedMint: intent.contractOrMint,
+      });
+      // getTransaction does not say how final a transaction is; guessing "0 confirmations" would mislabel mined payments.
+      return known || typeof txResponse.confirmations === 'number' || typeof parsed.confirmations === 'number'
+        ? ev
+        : {
+            ...ev,
+            unverifiableReason:
+              'Solana getTransaction does not say how final the transaction is. Add "confirmationStatus":"finalized" (or "confirmed"/"processed") from getSignatureStatuses at the top level of the pasted JSON.',
+          };
+    }
+    if (shape === 'tron') {
+      const ev = parseTronTxEvidence({
+        networkId: intent.networkId,
+        txInfo: parsed as Parameters<typeof parseTronTxEvidence>[0]['txInfo'],
+        expectedRecipient: intent.creatorRecipient.address,
+        expectedContractOrMint: intent.contractOrMint,
+      });
+      return typeof parsed.confirmations === 'number'
+        ? ev
+        : {
+            ...ev,
+            unverifiableReason:
+              'TRON transaction info carries no "confirmations" number, so finality cannot be judged. Add "confirmations": <count> next to "id".',
+          };
+    }
+    if (shape === 'xmr') {
+      // Monero hides recipient and amount on chain, and a check_tx_proof result does not name the address it was checked
+      // against. Nothing here can be verified without the recipient's view key or the payer's proof, neither of which
+      // GhosTip ever handles, so this path never produces a verified result.
+      return {
+        txHash: typeof parsed.txHash === 'string' ? parsed.txHash : undefined,
+        networkId: intent.networkId,
+        amountAtomic: '0',
+        confirmations: 0,
+        txSucceeded: false,
+        unverifiableReason:
+          'Monero payments cannot be verified inside GhosTip: the chain hides recipient and amount, and a check_tx_proof result does not say which address it was checked against. GhosTip never handles view keys or tx keys. Check the payment in your own wallet.',
+      };
+    }
     return parsed as ChainEvidence;
   };
 
@@ -2701,14 +2797,15 @@ function init(): void {
     const out = $('evidence-output');
     const showOut = (v: unknown) => { out.textContent = pretty(v); hide(out, false); };
     try {
-      if (!state.lastIntent) throw new Error('Prepare a payment request (or load deterministic fixture) first.');
+      const intent = state.lastIntent ?? sampleIntent;
+      if (!intent) throw new Error('Prepare a payment request (or load deterministic fixture) first.');
       const parsed = parseSafeJson($<HTMLTextAreaElement>('evidence-json').value, 'chain evidence');
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         throw new Error('Chain evidence JSON must be a plain object.');
       }
-      const evidence = normalizeEvidenceInput(parsed as Record<string, unknown>, state.lastIntent);
+      const evidence = normalizeEvidenceInput(parsed as Record<string, unknown>, intent);
       const unverifiable = typeof evidence.unverifiableReason === 'string' ? evidence.unverifiableReason.trim() : '';
-      const res = verifyChainEvidence(state.lastIntent, evidence);
+      const res = verifyChainEvidence(intent, evidence);
       if (!res.verified) {
         const detail = unverifiable && !res.reason.includes(unverifiable)
           ? `${unverifiable} (${res.reason})`
@@ -2725,21 +2822,35 @@ function init(): void {
         });
         return;
       }
-      const key = canonicalTxKey(state.lastIntent.networkId, res.txHash!);
-      if (!state.replayGuard.claim(key, state.lastIntent.intentId)) {
+      // Sample evidence (or any evidence checked against the built-in sample intent) is a dry run: it never claims a
+      // replay key and is stored with a SAMPLE note that keeps it out of every total and export.
+      const isSample = intent === sampleIntent || isSampleEvidence(evidence);
+      const key = canonicalTxKey(intent.networkId, res.txHash!);
+      if (!isSample && !state.replayGuard.claim(key, intent.intentId)) {
         setStatus(status, 'err', 'Replay blocked: this transaction hash was already claimed by another intent.');
         showOut({ verified: false, status: 'replayed', txKey: key });
         return;
       }
-      const receipt = createReceipt(state.lastIntent, res);
+      const existing = state.receipts.find((r) => r.intentId === intent.intentId && canonicalTxKey(r.networkId, r.txHash) === key);
+      if (existing) {
+        setStatus(status, 'info', `Already recorded as ${existing.receiptId}${isSampleReceipt(existing) ? ' (SAMPLE)' : ''}; no duplicate receipt was added.`);
+        showOut({ verified: true, alreadyRecorded: true, receipt: existing });
+        return;
+      }
+      const note = isSample ? SAMPLE_RECEIPT_NOTE : res.caveat;
+      const receipt: ReceiptRecord = { ...createReceipt(intent, res), ...(note ? { note } : {}) };
       state.receipts.push(receipt);
       renderAccountingTable();
       setStatus(
         status,
-        'ok',
-        `Receipt ${receipt.receiptId} verified & recorded (${receipt.status}, ${receipt.confirmations} confirmations).`
+        isSample ? 'info' : 'ok',
+        isSample
+          ? `SAMPLE ONLY: receipt ${receipt.receiptId} verified & recorded as a fixture (${receipt.status}, ${receipt.confirmations} confirmations). ` +
+              'It is not a real transaction, no chain was consulted, and it is never counted in totals or exports.'
+          : `Receipt ${receipt.receiptId} verified & recorded (${receipt.status}, ${receipt.confirmations} confirmations) ` +
+              `from the evidence you pasted; GhosTip did not contact any chain.${res.caveat ? ` Note: ${res.caveat}` : ''}`
       );
-      showOut({ verified: true, receipt });
+      showOut({ verified: true, ...(isSample ? { sample: true } : {}), ...(res.caveat ? { caveat: res.caveat } : {}), receipt });
     } catch (err) {
       const msg = errMsg(err, 'Evidence verification failed.');
       setStatus(status, 'err', msg);
@@ -2818,7 +2929,7 @@ function init(): void {
 
   onClick($('export-csv-btn'), () => downloadTextFile('ghostip-receipts.csv', exportReceiptsCsv(state.receipts), 'text/csv;charset=utf-8'));
   onClick($('export-tax-csv-btn'), () => downloadTextFile('ghostip-tax-ledger.csv', exportTaxLedgerCsv(state.receipts), 'text/csv;charset=utf-8'));
-  onClick($('export-json-btn'), () => downloadTextFile('ghostip-receipts.json', pretty(state.receipts), 'application/json'));
+  onClick($('export-json-btn'), () => downloadTextFile('ghostip-receipts.json', pretty(state.receipts.filter((r) => !isSampleReceipt(r))), 'application/json'));
 
   $('save-idb-vault-btn').addEventListener('click', async () => {
     const pass = $<HTMLInputElement>('vault-passphrase').value;
