@@ -46,7 +46,11 @@ for (const [from] of Object.entries(ENTRY)) {
         if (to === 'dropdown') continue; // The menu only moves the checkout; the Studio form is still the first payee's own.
         assert.deepEqual(after.onArrival.studio, fresh.onArrival.studio, `${why}the Studio equals the one of a fresh page`);
         if (to === 'Load into Donor Checkout') continue; // The Studio's own target list is not what this button replaces.
-        assert.doesNotMatch(deepText(after.h, 'studio-targets-list'), RICH_TRACES, `${why}target list`);
+        // A plain payment link never touches the creator's own list; every other path replaces it whole.
+        const plain = to === 'query link' || to === 'fragment link';
+        const expected = plain ? await run([[from, RICH]]) : fresh;
+        assert.equal(deepText(after.h, 'studio-targets-list'), deepText(expected.h, 'studio-targets-list'), `${why}target list`);
+        if (!plain) assert.doesNotMatch(deepText(after.h, 'studio-targets-list'), RICH_TRACES, `${why}target list`);
         // The coin menu cannot reach the first payee either.
         pickCoin(after.h, 'SOL');
         assert.match(prepare(after.h), /There is no SOL receiving address/, why);

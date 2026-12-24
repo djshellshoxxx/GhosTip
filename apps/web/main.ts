@@ -229,12 +229,24 @@ function revealAndFocus(id: string, invalid = false): void {
   el.focus();
 }
 
+/** The coin and network chosen in the Studio form or in the checkout. */
+const menuPair = (menu: 'studio' | 'donate'): { assetId: AssetId; networkId: string } => ({
+  assetId: $<HTMLSelectElement>(`${menu}-asset`).value as AssetId,
+  networkId: $<HTMLSelectElement>(`${menu}-network`).value,
+});
+const studioText = (): { name: string; bio: string } => ({
+  name: $<HTMLInputElement>('studio-name').value.trim(),
+  bio: $<HTMLTextAreaElement>('studio-bio').value.trim(),
+});
+const decimalsOf = (assetId: AssetId, networkId: string): number => getSupportedPair(assetId, networkId)?.decimals ?? 8;
+const netNameOf = (networkId: string): string => getNetwork(networkId)?.name ?? networkId;
+
 function networkBadgeFor(networkId: string): NetworkBadge {
   return networkBadge(getNetwork(networkId)?.testnet === true);
 }
 
 function renderNetworkBadge(nameEl: HTMLElement, badgeEl: HTMLElement, networkId: string): void {
-  nameEl.textContent = getNetwork(networkId)?.name ?? networkId;
+  nameEl.textContent = netNameOf(networkId);
   applyNetworkBadge(badgeEl, networkBadgeFor(networkId));
 }
 
@@ -252,7 +264,7 @@ function describeAddressCoverage(address: string, assetId: AssetId, networkId: s
     }
   }
   const out = Array.from(byNetwork.entries()).map(
-    ([netId, coins]) => `${getNetwork(netId)?.name ?? netId} (${Array.from(coins).join(', ')})`
+    ([netId, coins]) => `${netNameOf(netId)} (${Array.from(coins).join(', ')})`
   );
   return out.length > 4 ? [...out.slice(0, 4), `${out.length - 4} more`] : out;
 }
@@ -260,7 +272,7 @@ function describeAddressCoverage(address: string, assetId: AssetId, networkId: s
 /** Human "what is wrong and what to do" text for a rejected destination address. */
 function explainAddressProblem(assetId: AssetId, networkId: string, address: string, raw: string | undefined): string {
   const assetName = getAsset(assetId)?.name ?? assetId;
-  const netName = getNetwork(networkId)?.name ?? networkId;
+  const netName = netNameOf(networkId);
   const technical = raw ?? 'Address failed network or checksum validation.';
   let msg: string;
   // A memo carried by a payment link says nothing about the address, so do not call the address wrong.
@@ -392,14 +404,13 @@ function randomSecpScalarHex(): string {
 function readStudioPresets(): { values?: string[]; error?: string } {
   const parsed = parsePresetList($<HTMLInputElement>('studio-presets').value);
   if (parsed.error) return { error: parsed.error };
-  const assetId = $<HTMLSelectElement>('studio-asset').value as AssetId;
-  const networkId = $<HTMLSelectElement>('studio-network').value;
-  const decimals = getSupportedPair(assetId, networkId)?.decimals ?? 8;
+  const { assetId, networkId } = menuPair('studio');
+  const decimals = decimalsOf(assetId, networkId);
   for (const value of parsed.values) {
     try {
       parseAmountAtomic(value, decimals, assetId, networkId);
     } catch (err) {
-      return { error: `Preset ${value.slice(0, 24)}: ${explainAmountProblem(value, decimals, err instanceof Error ? err.message : '', { assetId, networkId })}` };
+      return { error: `Preset ${value.slice(0, 24)}: ${explainAmountProblem(value, decimals, errMsg(err, ''), { assetId, networkId })}` };
     }
   }
   return parsed.values.length > 0 ? { values: parsed.values } : {};
@@ -429,20 +440,15 @@ function validateStudioAmountLive(): boolean {
   const fb = $('studio-amount-feedback');
   setInvalid(input, false);
   const raw = input.value.trim();
-  const assetId = $<HTMLSelectElement>('studio-asset').value as AssetId;
-  const networkId = $<HTMLSelectElement>('studio-network').value;
-  if (raw === '') {
-    setStatus(fb, 'muted', '');
-    return true;
-  }
-  const decimals = getSupportedPair(assetId, networkId)?.decimals ?? 8;
+  const { assetId, networkId } = menuPair('studio');
+  const decimals = decimalsOf(assetId, networkId);
   try {
-    parseAmountAtomic(raw, decimals, assetId, networkId);
+    if (raw) parseAmountAtomic(raw, decimals, assetId, networkId);
     setStatus(fb, 'muted', '');
     return true;
   } catch (err) {
     setInvalid(input);
-    setStatus(fb, 'err', explainAmountProblem(raw, decimals, err instanceof Error ? err.message : '', { assetId, networkId }));
+    setStatus(fb, 'err', explainAmountProblem(raw, decimals, errMsg(err, ''), { assetId, networkId }));
     return false;
   }
 }
@@ -493,7 +499,6 @@ interface AppState {
     destinationTag?: string;
     requireDestinationTag?: boolean;
     memo?: string;
-    signedVerified: boolean;
   };
   intent: DonationIntent | null;
   lastReq: PaymentRequest | null;
@@ -521,7 +526,6 @@ const state: AppState = {
     assetId: 'BTC',
     networkId: BTC_MAINNET,
     address: '',
-    signedVerified: false,
   },
   intent: null,
   lastReq: null,
@@ -540,10 +544,14 @@ const state: AppState = {
  */
 let studioAmountCoin: AssetId = 'BTC';
 
+/** The last amount the page itself put into the checkout. Anything else in the field was typed (or picked) by the donor. */
+let filledAmount = '0.01';
+const amountTyped = (): boolean => $<HTMLInputElement>('donate-amount').value !== filledAmount;
+
 /** Puts `amount`, or else the coin's own default, into the checkout. */
 function resetDonateAmount(assetId: AssetId, amount?: string): void {
   const el = $<HTMLInputElement>('donate-amount');
-  el.value = amount || (getAsset(assetId)?.isStablecoin ? '10' : assetId === 'DOGE' || assetId === 'XRP' || assetId === 'TRX' ? '5' : '0.01');
+  el.value = filledAmount = amount || (getAsset(assetId)?.isStablecoin ? '10' : assetId === 'DOGE' || assetId === 'XRP' || assetId === 'TRX' ? '5' : '0.01');
   setInvalid(el, false);
 }
 
@@ -554,17 +562,21 @@ const payeeTag = (t: CreatorTarget): string =>
   t.assetId === 'XRP' && t.address ? String(checkTarget(t).embeddedDestinationTag ?? t.destinationTag?.trim() ?? '') : '';
 
 /**
- * Where the loaded targets came from (link, profile, vault): the name and description they were published under, and the
- * amount asked for the first one. A target is only ever shown under the name it came with.
+ * Who the CHECKOUT can pay: each payee with the name, description and amount it came with. The coin menu reads only this
+ * list, first match first. It is transient: what the creator owns is state.targets and state.signed, and those two alone
+ * are published, signed and saved. A payment link somebody sent fills this list (and the form) but never those two.
+ * No name means "added by hand": the target belongs to whatever name the form shows.
  */
-let source: { name: string; bio: string; targets: CreatorTarget[]; amount?: string | undefined } = { name: '', bio: '', targets: [] };
+let source: Array<{ t: CreatorTarget; name?: string; bio?: string; amount?: string | undefined }> = [];
+const sourceTargets = (): CreatorTarget[] => source.map((o) => o.t);
+const sourceFrom = (targets: readonly CreatorTarget[], name: string, bio: string, amount?: string): typeof source =>
+  targets.map((t, i) => ({ t, name, bio, amount: i ? undefined : amount }));
 
 /** True only when the signed profile covers everything shown: name, description, address, tag and memo. */
 function isTargetSignedVerified(target: CreatorTarget, name: string, bio: string): boolean {
   const signed = state.signed;
   return (
     !!signed &&
-    verifySignedProfile(signed).valid &&
     cleanDisplayText(signed.profile.name, 80) === cleanDisplayText(name, 80) &&
     cleanDisplayText(signed.profile.bio, 280) === cleanDisplayText(bio, 280) &&
     signed.profile.targets.some(
@@ -572,9 +584,16 @@ function isTargetSignedVerified(target: CreatorTarget, name: string, bio: string
         samePayee(t, target) &&
         (t.memo ?? '') === (target.memo ?? '') &&
         (target.requireDestinationTag === undefined || Boolean(t.requireDestinationTag) === target.requireDestinationTag)
-    )
+    ) &&
+    verifySignedProfile(signed).valid // last: it is by far the slowest check
   );
 }
+
+/** False once a target was added to or removed from the creator's list after signing: the signed copy is then an older list. */
+const signedListCurrent = (): boolean => {
+  const listed = state.signed?.profile.targets ?? [];
+  return listed.length === state.targets.length && listed.every((t) => state.targets.some((o) => samePayee(o, t) && (o.memo ?? '') === (t.memo ?? '')));
+};
 
 /** What the Studio pre-fills in the suggested-amount field for a coin. It is a placeholder, not a choice the creator made. */
 const autoStudioAmount = (assetId: AssetId): string => (getAsset(assetId)?.isStablecoin ? '10' : '0.01');
@@ -604,10 +623,13 @@ const ownChain = (): SignedCreatorProfile['rotations'] =>
 
 /**
  * The receiving target the Studio form describes. The form has no memo field: a memo only exists on a target that came
- * from a link or profile. While the form still shows exactly that payee, the memo travels with it into every generated
- * format, link, checkout and signed profile. A different payee never inherits a memo.
+ * from a link or profile, and travels while the form still shows exactly that payee. `from` says who is asked for it, in
+ * order: by default the creator's own list, then the opened link. Signing asks the creator's own list alone.
  */
-function studioTarget(check: { normalizedAddress: string; destinationTag?: number | undefined }): CreatorTarget {
+function studioTarget(
+  check: { normalizedAddress: string; destinationTag?: number | undefined },
+  from = [...state.targets, ...sourceTargets()]
+): CreatorTarget {
   const assetId = $<HTMLSelectElement>('studio-asset').value as AssetId;
   const target: CreatorTarget = {
     assetId,
@@ -616,8 +638,27 @@ function studioTarget(check: { normalizedAddress: string; destinationTag?: numbe
     destinationTag: check.destinationTag?.toString(),
     ...reqTag(studioRequireTag(assetId)),
   };
-  const memo = state.targets.find((t) => samePayee(t, target))?.memo;
+  const memo = from.find((t) => samePayee(t, target))?.memo;
   return memo ? { ...target, memo } : target;
+}
+
+/** For the checkout, the request link and "Add target": the payee as opened, so a link's memo comes along. */
+const openedTarget = (check: Parameters<typeof studioTarget>[0]): CreatorTarget => studioTarget(check, [...sourceTargets().filter((t) => t.memo), ...state.targets]);
+
+const describeTarget = (t: CreatorTarget): string =>
+  `${t.assetId} (${netNameOf(t.networkId)}): ${t.address}` +
+  (t.destinationTag ? ` [Tag ${t.destinationTag}${t.requireDestinationTag ? ', required' : ''}]` : '') +
+  (t.memo ? ` [Memo ${t.memo}]` : '');
+const describeTargets = (list: readonly CreatorTarget[]): string => list.map(describeTarget).join('; ');
+
+/** Names the creator's other addresses for the same coin and network, which are published next to `target`; '' when there are none. */
+function sameCoinWarning(target: CreatorTarget): string {
+  const { assetId, networkId } = target;
+  const others = state.targets.filter((t) => t.assetId === assetId && t.networkId === networkId && !samePayee(t, target));
+  return others.length === 0
+    ? ''
+    : ` Warning: this lists more than one ${assetId} address on ${netNameOf(networkId)}: your target list also has ${others.map((t) => shortAddress(t.address)).join(', ')}. ` +
+        'Donors cannot tell them apart by name, and the checkout uses only one. Remove the old one if you can.';
 }
 
 function renderStudioTargetsList(): void {
@@ -626,14 +667,14 @@ function renderStudioTargetsList(): void {
   for (let i = 0; i < state.targets.length; i++) {
     const tgt = state.targets[i]!;
     const row = mk('div', 'target-chip');
-    const netName = getNetwork(tgt.networkId)?.name ?? tgt.networkId;
-    const label = mk('span', '', `${tgt.assetId} (${netName}): ${tgt.address}${tgt.destinationTag ? ` [Tag ${tgt.destinationTag}${tgt.requireDestinationTag ? ', required' : ''}]` : ''}`);
+    const label = mk('span', '', describeTarget(tgt));
     const rmBtn = mk('button', 'button small', 'Remove');
     rmBtn.type = 'button';
     onClick(rmBtn, () => {
       state.targets.splice(i, 1);
+      source = source.filter((o) => o.t !== tgt);
       renderStudioTargetsList();
-      clearGeneratedOutputs();
+      withdrawOutputs('You removed a target');
     });
     row.appendChild(label);
     row.appendChild(rmBtn);
@@ -656,8 +697,7 @@ function populateNetworksForAsset(assetId: AssetId, networkSelect: HTMLSelectEle
 }
 
 function updateStudioContractInfo(): void {
-  const assetId = $<HTMLSelectElement>('studio-asset').value as AssetId;
-  const networkId = $<HTMLSelectElement>('studio-network').value;
+  const { assetId, networkId } = menuPair('studio');
   const pair = getSupportedPair(assetId, networkId);
   const infoEl = $('studio-contract-info');
   const tagWrap = $('studio-tag-wrap');
@@ -734,8 +774,7 @@ function updateOriginNote(): void {
 }
 
 function validateStudioAddressLive(): { valid: boolean; normalizedAddress?: string; destinationTag?: number } {
-  const assetId = $<HTMLSelectElement>('studio-asset').value as AssetId;
-  const networkId = $<HTMLSelectElement>('studio-network').value;
+  const { assetId, networkId } = menuPair('studio');
   const addressInput = $<HTMLInputElement>('studio-address');
   const tagInput = $<HTMLInputElement>('studio-tag');
   const address = addressInput.value.trim();
@@ -766,7 +805,7 @@ function validateStudioAddressLive(): { valid: boolean; normalizedAddress?: stri
     return { valid: false };
   }
 
-  const netName = getNetwork(networkId)?.name ?? networkId;
+  const netName = netNameOf(networkId);
   // The destination-tag warning matters most for XRP; show it ahead of other notes.
   const orderedWarnings = [...res.warnings].sort((a, b) => Number(/destination tag/i.test(b)) - Number(/destination tag/i.test(a)));
   const warnText = orderedWarnings.length > 0 ? ` Note: ${orderedWarnings.slice(0, 2).join(' Note: ')}` : '';
@@ -851,13 +890,18 @@ function clearLinkField(id: 'request-link-output' | 'share-link-output'): boolea
 }
 
 /** Both links describe the form as it was when they were made: any change to what feeds them (typed or loaded) withdraws them, never a stale payee on screen. */
-function withdrawLinks(): void {
+function withdrawLinks(why = 'You changed the form'): void {
   for (const [id, status, name] of [
     ['request-link-output', 'request-link-status', 'Payment Request'],
     ['share-link-output', 'profile-crypto-status', 'Share'],
   ] as const) {
-    if (clearLinkField(id)) setStatus($(status), 'info', `You changed the form, so the link from before was cleared. Press "Copy ${name} Link" again.`);
+    if (clearLinkField(id)) setStatus($(status), 'info', `${why}, so the link from before was cleared. Press "Copy ${name} Link" again.`);
   }
+}
+
+function withdrawOutputs(why: string): void {
+  clearGeneratedOutputs(why);
+  withdrawLinks(why);
 }
 
 class FormProblem extends Error {
@@ -874,13 +918,11 @@ function handleGenerateWidget(): void {
   const warningsEl = $('embed-warnings');
   const qrWrap = $('embed-qr-preview');
 
-  const assetId = $<HTMLSelectElement>('studio-asset').value as AssetId;
-  const networkId = $<HTMLSelectElement>('studio-network').value;
+  const { assetId, networkId } = menuPair('studio');
   const address = $<HTMLInputElement>('studio-address').value.trim();
   const destinationTag = studioTagFor(assetId);
   const requireTag = studioRequireTag(assetId);
-  const creatorName = $<HTMLInputElement>('studio-name').value.trim();
-  const bio = $<HTMLTextAreaElement>('studio-bio').value.trim();
+  const { name: creatorName, bio } = studioText();
   const defaultAmountDecimal = studioSuggestedAmount();
   const accentColor = $<HTMLInputElement>('studio-accent').value;
   const hostedOrigin = $<HTMLInputElement>('studio-origin').value.trim();
@@ -910,7 +952,7 @@ function handleGenerateWidget(): void {
       );
     }
     const target = studioTarget({ normalizedAddress: valCheck.normalizedAddress, destinationTag: valCheck.embeddedDestinationTag });
-    const useSigned = isTargetSignedVerified(target, creatorName, bio);
+    const useSigned = isTargetSignedVerified(target, creatorName, bio) && signedListCurrent();
     const extraTargets = state.targets.filter((t) => !samePayee(t, target));
     const embeds = generateAllEmbeds({
       creatorName,
@@ -952,6 +994,7 @@ function handleGenerateWidget(): void {
     if (embeds.destinationTag !== undefined) summaryRows.push({ label: 'Destination tag', value: String(embeds.destinationTag) });
     if (embeds.memo) summaryRows.push({ label: 'Memo', value: embeds.memo });
     if (embeds.contractOrMint) summaryRows.push({ label: 'Token contract', value: embeds.contractOrMint, code: true });
+    if (extraTargets.length > 0) summaryRows.push({ label: 'Also included', value: describeTargets(extraTargets) });
     summaryRows.push({
       label: 'Suggested amount',
       value: defaultAmountDecimal ? `${defaultAmountDecimal} ${embeds.assetId}` : `None chosen: supporters pick (examples show ${autoStudioAmount(assetId)} ${embeds.assetId})`,
@@ -980,7 +1023,8 @@ function handleGenerateWidget(): void {
       'ok',
       `Validated ${embeds.assetId} on ${embeds.networkName}. All 7 embed formats and offline SVG QR ready` +
         (useSigned ? ' (Ed25519 Signed).' : ' (Unsigned Preview).') +
-        ' Review the summary, then copy your code.'
+        ' Review the summary, then copy your code.' +
+        sameCoinWarning(target)
     );
   } catch (err) {
     clearStaleEmbedsSilent();
@@ -994,7 +1038,7 @@ function handleGenerateWidget(): void {
     const failure = /amount|decimal|fractional/i.test(raw)
       ? explainAmountProblem(
           defaultAmountDecimal,
-          getSupportedPair(assetId, networkId)?.decimals ?? 8,
+          decimalsOf(assetId, networkId),
           raw,
           { assetId, networkId }
         )
@@ -1009,8 +1053,7 @@ function handleGenerateWidget(): void {
 }
 
 function updateCheckoutSummary(): void {
-  const assetId = $<HTMLSelectElement>('donate-asset').value as AssetId;
-  const networkId = $<HTMLSelectElement>('donate-network').value;
+  const { assetId, networkId } = menuPair('donate');
   const pair = getSupportedPair(assetId, networkId);
   const net = getNetwork(networkId);
   const asset = getAsset(assetId);
@@ -1109,33 +1152,10 @@ function updateCheckoutSummary(): void {
   updateCheckoutReview();
 }
 
-/** Recipient the checkout would pay for the currently selected coin and network. */
-function resolveCheckoutRecipient(
-  assetId: AssetId,
-  networkId: string
-): { address: string; destinationTag: string | undefined; requireDestinationTag: boolean; memo: string | undefined } {
-  // Only fall back to studio-address if studio currently targets the exact same asset+network
-  const studioMatches =
-    $<HTMLSelectElement>('studio-asset').value === assetId &&
-    $<HTMLSelectElement>('studio-network').value === networkId;
-  const usingActiveTarget = Boolean(state.payee.address);
-  const address = usingActiveTarget
-    ? state.payee.address
-    : (studioMatches ? $<HTMLInputElement>('studio-address').value.trim() : '');
-  const destinationTag =
-    assetId !== 'XRP'
-      ? undefined
-      : usingActiveTarget
-        ? state.payee.destinationTag
-        : (studioMatches ? studioTagFor(assetId) : undefined);
-  const requireDestinationTag =
-    assetId === 'XRP' &&
-    Boolean(address) &&
-    (usingActiveTarget
-      ? state.payee.requireDestinationTag === true
-      : (studioMatches && studioRequireTag(assetId)));
-  const memo = usingActiveTarget ? state.payee.memo : undefined;
-  return { address, destinationTag, requireDestinationTag, memo };
+/** Recipient the checkout would pay: the payee it displays, and nobody else. */
+function checkoutRecipient(): Omit<CreatorTarget, 'assetId' | 'networkId'> {
+  const { assetId, address, memo, destinationTag, requireDestinationTag } = state.payee;
+  return { address, memo, ...(assetId === 'XRP' ? { destinationTag, ...reqTag(requireDestinationTag === true) } : {}) };
 }
 
 /**
@@ -1143,8 +1163,7 @@ function resolveCheckoutRecipient(
  * locked PaymentRequest once prepared, otherwise shown as a draft preview of the current selections.
  */
 function updateCheckoutReview(): void {
-  const assetId = $<HTMLSelectElement>('donate-asset').value as AssetId;
-  const networkId = $<HTMLSelectElement>('donate-network').value;
+  const { assetId, networkId } = menuPair('donate');
   const pair = getSupportedPair(assetId, networkId);
   const net = getNetwork(networkId);
   if (!pair || !net) return;
@@ -1155,13 +1174,13 @@ function updateCheckoutReview(): void {
   const rows: ReviewRow[] = [];
   let atomicNote = '';
 
-  const recipient: { address: string; destinationTag: string | undefined; memo: string | undefined } = locked
+  const recipient = locked
     ? {
         address: locked.recipient,
         destinationTag: locked.destinationTag?.toString(),
         memo: locked.memo,
       }
-    : resolveCheckoutRecipient(assetId, networkId);
+    : checkoutRecipient();
 
   let amountText: string;
   if (locked) {
@@ -1283,7 +1302,7 @@ function setCheckoutContractDisplay(assetId: AssetId, networkId: string): void {
  */
 function updateCheckoutTargetNote(opts: CreatorTarget): void {
   const noteEl = $('checkout-target-note');
-  const same = state.targets.filter((t) => t.assetId === opts.assetId && t.networkId === opts.networkId);
+  const same = sourceTargets().filter((t) => state.targets.includes(t) && t.assetId === opts.assetId && t.networkId === opts.networkId);
   const isCurrent = (t: CreatorTarget) => samePayee(t, opts);
   const others = same.some(isCurrent) ? same.filter((t) => !isCurrent(t)) : [];
   if (others.length === 0) {
@@ -1295,26 +1314,24 @@ function updateCheckoutTargetNote(opts: CreatorTarget): void {
     shortAddress(t.address) + (t.destinationTag ? ` (tag ${t.destinationTag})` : '');
   const distinct = Array.from(new Set(others.map(label)));
   noteEl.textContent =
-    `This profile lists ${distinct.length + 1} different ${opts.assetId} receiving addresses on ${getNetwork(opts.networkId)?.name ?? opts.networkId}. ` +
+    `This profile lists ${distinct.length + 1} different ${opts.assetId} receiving addresses on ${netNameOf(opts.networkId)}. ` +
     `This checkout uses ${label(opts)}; the profile also lists ${distinct.join(', ')}. ` +
     'Ask the creator which address is the right one before you send.';
   hide(noteEl, false);
 }
 
 function syncCheckoutTargetFromDropdown(): void {
-  const assetId = $<HTMLSelectElement>('donate-asset').value as AssetId;
-  const networkId = $<HTMLSelectElement>('donate-network').value;
-  if (state.payee.assetId === assetId && state.payee.networkId === networkId) {
-    return;
-  }
-  const matched = state.targets.find((t) => t.assetId === assetId && t.networkId === networkId);
-  if (!matched) loadCheckoutTarget({ assetId, networkId, address: '' }, '', '');
-  else if (source.targets.includes(matched)) loadCheckoutTarget(matched, source.name, source.bio, matched === source.targets[0] ? source.amount : undefined);
+  const { assetId, networkId } = menuPair('donate');
+  if (state.payee.assetId === assetId && state.payee.networkId === networkId) return;
+  const typed = amountTyped();
+  const o = source.find(({ t }) => t.assetId === assetId && t.networkId === networkId);
+  if (!o) loadCheckoutTarget({ assetId, networkId, address: '' }, '', '');
+  else if (o.name !== undefined) loadCheckoutTarget(o.t, o.name, o.bio ?? '', o.amount);
   else {
-    // Added by hand in the Studio: it belongs to the name in the form.
-    const named = validateStudioTextFields().ok;
-    loadCheckoutTarget(matched, named ? $<HTMLInputElement>('studio-name').value : '', named ? $<HTMLTextAreaElement>('studio-bio').value : '');
+    const { name, bio } = validateStudioTextFields().ok ? studioText() : { name: '', bio: '' };
+    loadCheckoutTarget(o.t, name, bio);
   }
+  if (typed) setStatus($('checkout-status'), 'info', `Amount reset to ${filledAmount} ${assetId}: the coin or network changed.`);
 }
 
 /**
@@ -1322,20 +1339,24 @@ function syncCheckoutTargetFromDropdown(): void {
  * "Load into Donor Checkout") ends here, so nothing of the previous payee can stay behind:
  * - amount: `amount` when this source carries one for this coin, '' when it carries none; undefined keeps what the donor
  *   typed, but only while the payee stays the same. Everything else gets the coin's default.
- * - the banner about the link before is withdrawn as soon as the checkout points elsewhere.
+ * - the banner about the link before is withdrawn as soon as the checkout shows another payee, name or signature state.
+ * - evidence checked for the request before goes with that request.
  * - "verified" is worked out here from the signed profile, never passed in.
  * An empty address means no target is known for this coin and network.
  */
 function loadCheckoutTarget(t: CreatorTarget, name: string, bio: string, amount?: string): void {
   clearCheckoutPaymentState();
-  if (amount !== undefined || !samePayee(t, state.payee)) {
-    resetDonateAmount(t.assetId, amount);
-    // Hidden, not emptied: a text change here would be spoken before the other messages, and the new banner drowned by them.
-    hide($('link-loaded'));
-  }
+  setStatus($('evidence-status'), 'muted', '');
+  $('evidence-output').textContent = '';
+  hide($('evidence-output'));
+  const before = state.payee;
+  const reset = amount !== undefined || !samePayee(t, before);
+  if (reset) resetDonateAmount(t.assetId, amount);
   const signerKey = isTargetSignedVerified(t, name, bio) ? state.signed!.publicKeyHex : '';
   // Names and bios arrive from links, imported files and signed profiles: clean them once, here, before anything is shown.
-  const opts = (state.payee = { ...t, name: cleanDisplayText(name, 80) || 'Creator', bio: cleanDisplayText(bio, 280), signedVerified: !!signerKey });
+  const opts = (state.payee = { ...t, name: cleanDisplayText(name, 80) || 'Creator', bio: cleanDisplayText(bio, 280) });
+  // Hidden, not emptied: a text change here would be spoken before the other messages, and the new banner drowned by them.
+  if (reset || opts.name !== before.name || opts.bio !== before.bio || signerKey !== $<HTMLInputElement>('checkout-sig-key').value) hide($('link-loaded'));
   $('checkout-creator-name').textContent = opts.name;
   $('checkout-creator-bio').textContent = opts.bio;
   const fingerprint = signerKey && keyFingerprint(signerKey);
@@ -1358,6 +1379,13 @@ function loadCheckoutTarget(t: CreatorTarget, name: string, bio: string, amount?
   setCheckoutContractDisplay(opts.assetId, opts.networkId);
   updateCheckoutTagDisplay(payeeTag(opts));
   updateCheckoutSummary();
+}
+
+/** After Sign and Rotate: a checkout that says VERIFIED must not keep naming a key or signature that was replaced. */
+function refreshSignature(): void {
+  const p = state.payee;
+  const key = $<HTMLInputElement>('checkout-sig-key').value;
+  if (key && !(key === state.signed!.publicKeyHex && isTargetSignedVerified(p, p.name, p.bio))) loadCheckoutTarget(p, p.name, p.bio);
 }
 
 const UNCONFIRMED_BRIDGE_NOTE =
@@ -1544,6 +1572,27 @@ function renderMaintainerPaymentPanel(
   panel.appendChild(maintStatus);
 }
 
+/** Loads the payee the Studio form shows into the checkout. False, with the reason in the checkout status, when it cannot. */
+function loadStudioPayee(): boolean {
+  const status = $('checkout-status');
+  if (!guardStudioText(status)) return false;
+  const check = studioAddressOrComplain(
+    status,
+    'Fix the receiving address in "Create widget" before loading it into the checkout. The problem is described under the address field.'
+  );
+  if (!check || !amountOk(status, 'nothing was loaded')) return false;
+  // The amount the creator chose in the form comes along, as it does in the request link. With none chosen only a number
+  // the donor typed for this very payee stays, never one an earlier load put there.
+  const amount = studioSuggestedAmount();
+  const t = openedTarget(check);
+  const { name: typedName, bio } = studioText();
+  const name = typedName || 'Independent Creator';
+  // The coin menu comes back to this payee, not to an older address for the same coin.
+  source = [{ t, name, bio, amount }, ...source.filter((o) => !samePayee(o.t, t) || state.targets.includes(o.t))];
+  loadCheckoutTarget(t, name, bio, amount || (amountTyped() ? undefined : ''));
+  return true;
+}
+
 function handleBuildPaymentRequest(): void {
   const statusEl = $('checkout-status');
   const uriLink = $<HTMLAnchorElement>('open-wallet-uri-link');
@@ -1554,12 +1603,20 @@ function handleBuildPaymentRequest(): void {
   const qrBox = $('checkout-qr-box');
   const warningsBox = $('checkout-warnings');
 
-  const assetId = $<HTMLSelectElement>('donate-asset').value as AssetId;
-  const networkId = $<HTMLSelectElement>('donate-network').value;
-  const amountDec = $<HTMLInputElement>('donate-amount').value.trim();
-  const { address, destinationTag, requireDestinationTag, memo } = resolveCheckoutRecipient(assetId, networkId);
+  const { assetId, networkId } = menuPair('donate');
+  const amountEl = $<HTMLInputElement>('donate-amount');
+  const typed = amountEl.value;
+  const form = menuPair('studio');
+  if (!state.payee.address && form.assetId === assetId && form.networkId === networkId && $<HTMLInputElement>('studio-address').value.trim()) {
+    // Nobody is loaded, but the form names a payee for this coin: it is loaded, and so displayed, before it can be paid. The amount stays as shown.
+    if (!loadStudioPayee()) return;
+    amountEl.value = typed;
+    updateCheckoutSummary();
+  }
+  const amountDec = typed.trim();
+  const recipient = checkoutRecipient();
 
-  if (!address) {
+  if (!recipient.address) {
     setStatus(
       statusEl,
       'err',
@@ -1574,7 +1631,7 @@ function handleBuildPaymentRequest(): void {
     const intent = createDonationIntent({
       assetId,
       networkId,
-      creatorRecipient: { address, destinationTag, ...(memo ? { memo } : {}), ...reqTag(requireDestinationTag) },
+      creatorRecipient: recipient,
       creatorAmountDecimal: amountDec,
       includeMaintainerSupport: maintChecked,
       maintainerExplicitConsent: maintChecked,
@@ -1591,7 +1648,7 @@ function handleBuildPaymentRequest(): void {
 
     state.intent = intent;
     state.lastReq = req;
-    setInvalid($<HTMLInputElement>('donate-amount'), false);
+    setInvalid(amountEl, false);
     $('checkout-address-display').textContent = req.recipient;
     updateCheckoutTagDisplay(req.destinationTag?.toString());
     const testnetNet = getNetwork(networkId)?.testnet === true;
@@ -1639,18 +1696,17 @@ function handleBuildPaymentRequest(): void {
     setStatus(
       statusEl,
       'ok',
-      `Payment intent ${intent.intentId} prepared (${req.amountDecimal} ${assetId} on ${req.networkName}${getNetwork(networkId)?.testnet ? ', TESTNET' : ''}). ` +
+      `Payment intent ${intent.intentId} prepared (${req.amountDecimal} ${assetId} on ${req.networkName}${testnetNet ? ', TESTNET' : ''}). ` +
         (req.uri ? 'Confirm recipient in your wallet before signing.' : 'This network has no wallet link: copy the address manually, then confirm the recipient in your wallet before signing.')
     );
   } catch (err) {
     const msg = errMsg(err, 'Could not build payment request.');
     setStatus(statusEl, 'err', msg);
     if (/amount|decimal|fractional/i.test(msg)) {
-      const decimals = getSupportedPair(assetId, networkId)?.decimals ?? 8;
+      const decimals = decimalsOf(assetId, networkId);
       setStatus(statusEl, 'err', explainAmountProblem(amountDec, decimals, msg, { assetId, networkId }));
-      const amountInput = $<HTMLInputElement>('donate-amount');
-      setInvalid(amountInput);
-      amountInput.focus();
+      setInvalid(amountEl);
+      amountEl.focus();
     }
   }
 }
@@ -1701,7 +1757,7 @@ function renderAccountingTable(): void {
   }
   for (const r of rows) {
     const tr = mk('tr');
-    const netName = getNetwork(r.networkId)?.name ?? r.networkId;
+    const netName = netNameOf(r.networkId);
     for (const c of [
       r.assetId,
       netName,
@@ -1769,9 +1825,11 @@ const LINK_BIO =
   'Loaded from a payment link. The address passed its checksum and network check, but the link is not signed: confirm the address with the creator another way before you send.';
 
 /**
- * Switches the whole page (Studio form, target list, signature, links, checkout) to the payee of a link, profile, import
- * or vault. Every field is written, also when this source leaves it out, so nothing of the payee before survives.
- * `linkAmount` is given for a plain payment link only ('' when the link names no amount).
+ * Switches the Studio form, the links and the checkout to the payee of a link, profile, import or vault. Every field is
+ * written, also when this source leaves it out, so nothing of the payee before survives.
+ * `linkAmount` is given for a plain payment link only ('' when the link names no amount). Such a link is somebody else's
+ * word: it leaves the creator's own target list and signed profile alone, so it can never be published, signed or saved
+ * with them. A profile, import or vault is the creator's working copy and replaces both.
  * Returns the suggested amount when it applies (for the banner).
  */
 function applyImportedProfile(prof: Pick<CreatorProfile, 'name' | 'bio' | 'targets'> & Partial<CreatorProfile>, signed: SignedCreatorProfile | null, linkAmount?: string): string {
@@ -1786,13 +1844,15 @@ function applyImportedProfile(prof: Pick<CreatorProfile, 'name' | 'bio' | 'targe
   } catch {
     // Not an amount for this coin: the profile counts as having none.
   }
-  clearGeneratedOutputs();
-  withdrawLinks();
+  const own = linkAmount === undefined;
+  withdrawOutputs(`A ${own ? 'profile' : 'payment link'} was loaded into the form`);
   newIdentityAck = '';
-  state.signed = signed;
-  state.targets = [...prof.targets];
-  source = { name: prof.name, bio: linkAmount === undefined ? prof.bio : LINK_BIO, targets: prof.targets, amount };
-  renderStudioTargetsList();
+  if (own) {
+    state.signed = signed;
+    state.targets = [...prof.targets];
+    renderStudioTargetsList();
+  }
+  source = sourceFrom(prof.targets, prof.name, own ? prof.bio : LINK_BIO, amount);
 
   $<HTMLInputElement>('studio-name').value = cleanDisplayText(prof.name, 80) || 'Independent Creator';
   $<HTMLTextAreaElement>('studio-bio').value = cleanDisplayText(prof.bio, 280);
@@ -1814,7 +1874,7 @@ function applyImportedProfile(prof: Pick<CreatorProfile, 'name' | 'bio' | 'targe
   validateStudioAmountLive();
   validateStudioPresetsLive();
   validateStudioAddressLive();
-  loadCheckoutTarget(first, source.name, source.bio, amount);
+  loadCheckoutTarget(first, prof.name, own ? prof.bio : LINK_BIO, amount);
   return amount;
 }
 
@@ -1901,7 +1961,7 @@ function renderUriInspection(el: HTMLElement, res: UriInspection): void {
     setStatus(el, 'err', `Not safe to open. ${res.error ?? 'The payment link could not be understood.'}`);
     return;
   }
-  const netName = res.networkId ? (getNetwork(res.networkId)?.name ?? res.networkId) : 'an unknown network';
+  const netName = res.networkId ? netNameOf(res.networkId) : 'an unknown network';
   parts.push(
     `Understood: ${res.assetId ?? 'coin'} on ${netName}${res.networkId && getNetwork(res.networkId)?.testnet ? ' (TESTNET, no real value)' : ''}` +
       (res.amountDecimal ? `, amount ${res.amountDecimal} ${res.assetId ?? ''}`.trimEnd() : ', no amount set')
@@ -2006,7 +2066,8 @@ function hydratePaymentLink(params: URLSearchParams, changed: boolean): void {
           (qMemo && !memo ? `The link also carried a memo, but ${getNetwork(qNetwork)?.name ?? 'this network'} does not use memos, so it was ignored. ` : '') +
           (unknownKeys.length > 0
             ? `The link also carried settings GhosTip does not use (${unknownKeys.slice(0, 3).map((k) => cleanDisplayText(k, 20)).join(', ')}${unknownKeys.length > 3 ? ', ...' : ''}); they were ignored. `
-            : '');
+            : '') +
+          (state.targets.length > 0 ? 'It also fills the Studio form; your own target list and signed profile are unchanged. ' : '');
         const linkName = cleanDisplayText(qName, 80);
         applyImportedProfile(
           {
@@ -2118,6 +2179,7 @@ function restoreVaultPayload(raw: unknown): string[] {
   if (!appliedSigned && validated.profileTargets.length > 0) {
     // Only addresses were saved, so they come back without a name and without a signature.
     applyImportedProfile({ name: '', bio: '', targets: validated.profileTargets }, null);
+    warnings.push('It holds addresses only, so the name, description and amount in the form were reset.');
   }
   return warnings;
 }
@@ -2341,7 +2403,8 @@ function init(): void {
   on($('studio-presets'), 'input', validateStudioPresetsLive);
   on($('studio-name'), 'input', () => validateStudioTextField('studio-name'));
   on($('studio-bio'), 'input', () => validateStudioTextField('studio-bio'));
-  // Everything that feeds the generated code: when it changes, the code, QR and downloads from before are withdrawn.
+  // Everything that feeds the generated code: when it changes, the code, QR and downloads from before are withdrawn. So are the
+  // links, except for the two looks-only fields, which no link depends on.
   for (const id of [
     'studio-asset',
     'studio-network',
@@ -2356,55 +2419,37 @@ function init(): void {
     'studio-origin',
     'theme-select',
   ]) {
-    on($(id), 'input', () => clearGeneratedOutputs());
-    on($(id), 'change', () => clearGeneratedOutputs());
+    const changed = (): void => {
+      clearGeneratedOutputs();
+      if (!/accent|theme/.test(id)) withdrawLinks();
+    };
+    on($(id), 'input', changed);
+    on($(id), 'change', changed);
   }
 
   onClick($('add-target-btn'), () => {
     const check = studioAddressOrComplain($('profile-crypto-status'), 'Validate a public receiving address in the field above before adding it to your multi-asset profile.');
     if (!check) return;
-    const target = studioTarget(check);
-    const { assetId, networkId } = target;
-    const requireTag = target.requireDestinationTag === true;
-    const existing = state.targets.find((t) => samePayee(t, target));
-    const sameCoinOtherAddress = state.targets.some((t) => t.assetId === assetId && t.networkId === networkId && !samePayee(t, target));
-    if (!existing) {
-      state.targets.push(target);
+    const target = openedTarget(check);
+    const at = state.targets.findIndex((t) => samePayee(t, target));
+    const old = state.targets[at];
+    if (!old || Boolean(old.requireDestinationTag) !== Boolean(target.requireDestinationTag) || (old.memo ?? '') !== (target.memo ?? '')) {
+      // Replaced, never edited in place: a signed profile or the checkout may hold the same object.
+      if (old) state.targets[at] = target;
+      else state.targets.push(target);
+      const i = source.findIndex((o) => o.t === old);
+      if (i < 0) source.push({ t: target });
+      else source[i]!.t = target;
       renderStudioTargetsList();
-      clearGeneratedOutputs();
-    } else if (Boolean(existing.requireDestinationTag) !== requireTag) {
-      if (requireTag) existing.requireDestinationTag = true;
-      else delete existing.requireDestinationTag;
-      renderStudioTargetsList();
-      clearGeneratedOutputs();
+      withdrawOutputs('You changed the target list');
     }
-    setStatus(
-      $('profile-crypto-status'),
-      sameCoinOtherAddress ? 'info' : 'ok',
-      `Multi-asset profile now has ${state.targets.length} validated receiving address(es).` +
-        (sameCoinOtherAddress
-          ? ` Warning: it now lists more than one ${assetId} address on ${getNetwork(networkId)?.name ?? networkId}. Donors cannot tell them apart by name, and the checkout on this page uses only one of them. Keep one address per coin and network unless you have a reason.`
-          : '')
-    );
+    const warning = sameCoinWarning(target);
+    setStatus($('profile-crypto-status'), warning ? 'info' : 'ok', `Multi-asset profile now has ${state.targets.length} validated receiving address(es).${warning}`);
   });
 
   onClick($('generate-widget-btn'), handleGenerateWidget);
   onClick($('apply-checkout-btn'), () => {
-    if (!guardStudioText($('checkout-status'))) return;
-    const check = studioAddressOrComplain(
-      $('checkout-status'),
-      'Fix the receiving address in "Create widget" before loading it into the checkout. The problem is described under the address field.'
-    );
-    if (!check) return;
-    // The amount the creator chose in the form comes along, as it does in the request link.
-    const amount = (validateStudioAmountLive() && studioSuggestedAmount()) || undefined;
-    loadCheckoutTarget(
-      studioTarget(check),
-      $<HTMLInputElement>('studio-name').value.trim() || 'Independent Creator',
-      $<HTMLTextAreaElement>('studio-bio').value.trim(),
-      amount
-    );
-    handleBuildPaymentRequest();
+    if (loadStudioPayee()) handleBuildPaymentRequest();
   });
 
   // Embed format tabs with WAI-ARIA keyboard navigation + roving tabindex
@@ -2465,9 +2510,9 @@ function init(): void {
     if (!check) return;
     const target = studioTarget(check);
     const { assetId, networkId } = target;
-    const netName = getNetwork(networkId)?.name ?? networkId;
-    const creatorName = $<HTMLInputElement>('studio-name').value.trim() || 'Independent Creator';
-    const bio = $<HTMLTextAreaElement>('studio-bio').value.trim();
+    const netName = netNameOf(networkId);
+    const { name, bio } = studioText();
+    const creatorName = name || 'Independent Creator';
     const verifiedSigned = isTargetSignedVerified(target, creatorName, bio);
     try {
       const svg = generateSignedBadgeSvg({
@@ -2527,16 +2572,13 @@ function init(): void {
     if (!state.keys) state.keys = generateCreatorKeypair();
     newIdentityAck = '';
     try {
-      const currentTarget = studioTarget(check);
+      const currentTarget = studioTarget(check, state.targets);
+      const { memo } = openedTarget(check);
       const mergedTargets = [currentTarget, ...state.targets.filter((t) => !samePayee(t, currentTarget))];
-      state.targets = mergedTargets;
-      renderStudioTargetsList();
-
       const profile: CreatorProfile = {
         schema: 'ghostip.profile.v1',
         id: 'creator-' + state.keys.publicKeyHex.slice(0, 10),
-        name: $<HTMLInputElement>('studio-name').value.trim(),
-        bio: $<HTMLTextAreaElement>('studio-bio').value.trim(),
+        ...studioText(),
         targets: mergedTargets,
         preferredAsset: currentTarget.assetId,
         presets: parseStudioPresets(),
@@ -2549,13 +2591,24 @@ function init(): void {
       const chain = ownChain();
       const foreignChain = state.signed && JSON.stringify(state.signed.rotations) !== JSON.stringify(chain);
       state.signed = ownSigned = signCreatorProfile(profile, state.keys.privateKeyHex, chain);
-      source = { name: profile.name, bio: profile.bio, targets: mergedTargets, amount: profile.defaultAmountDecimal };
+      state.targets = mergedTargets;
+      // The opened payee stays behind the signed one while its memo was left out, so that "Add target" can still take it over.
+      source = [
+        ...sourceFrom(mergedTargets, profile.name, profile.bio, profile.defaultAmountDecimal),
+        ...source.filter((o) => o.t.memo !== currentTarget.memo && samePayee(o.t, currentTarget)),
+      ];
+      renderStudioTargetsList();
+      if (previousSigner) withdrawOutputs('You signed with a new key');
+      refreshSignature();
       const verification = verifySignedProfile(state.signed);
       downloadTextFile('ghostip-signed-profile.v1.json', pretty(state.signed), 'application/json');
       setStatus(
         status,
         'ok',
         `Profile signed with your key ${keyFingerprint(state.signed.publicKeyHex)} (${mergedTargets.length} target(s), digest ${verification.profileDigestHex?.slice(0, 16)}...). Downloaded public signed JSON. Share this key through a second channel so supporters can check it.` +
+          ` It lists ${describeTargets(mergedTargets)}.` +
+          (memo !== currentTarget.memo ? ` The memo "${memo}" is not in your target list, so it was NOT signed. To include it, press "Add Address to Multi-Asset Profile" and sign again.` : '') +
+          sameCoinWarning(currentTarget) +
           (previousSigner ? ` This is a NEW identity: the previous key ${previousSigner} is not linked to it.` : '') +
           (state.signed.rotations.length > 0 ? ` The chain from your first key (${state.signed.rotations.length} rotation(s)) is kept.` : '') +
           (foreignChain ? ' The open profile\'s rotation chain differs from the one this tab made; only the latter was used.' : '') +
@@ -2592,6 +2645,8 @@ function init(): void {
         'Creator-initiated identity key rotation'
       );
       state.keys = nextKp;
+      withdrawOutputs('You rotated the key');
+      refreshSignature();
       const v = verifySignedProfile(state.signed);
       setStatus(
         status,
@@ -2606,48 +2661,46 @@ function init(): void {
 
   onClick($('share-hash-btn'), async () => {
     const status = $('profile-crypto-status');
-    const clearStaleShare = () => clearLinkField('share-link-output');
+    clearLinkField('share-link-output');
     try {
-      if (!guardStudioText(status)) {
-        clearStaleShare();
-        return;
-      }
+      if (!guardStudioText(status)) return;
       const { normalizedAddress, destinationTag } = validateStudioAddressLive();
       const target = normalizedAddress ? studioTarget({ normalizedAddress, destinationTag }) : undefined;
       let payload: Record<string, unknown>;
       let inside: CreatorTarget[];
+      let note = '';
       if (state.signed) {
         // A signed profile is frozen at the moment it was signed. Handing it out while the form shows something else would
         // send supporters to an older address or name than the one the creator is looking at, so refuse and explain.
-        const stillMatches =
-          target && isTargetSignedVerified(target, $<HTMLInputElement>('studio-name').value, $<HTMLTextAreaElement>('studio-bio').value);
+        const { name, bio } = studioText();
+        const stillMatches = target && signedListCurrent() && isTargetSignedVerified(target, name, bio);
         if (!stillMatches) {
           setStatus(
             status,
             'err',
-            'The form has changed since you signed this profile (the address, tag, name or description is different, or the address is not valid). ' +
+            'The form has changed since you signed this profile (the address, tag, name, description or target list is different, or the address is not valid). ' +
               'A share link would hand out the older signed profile, so none was made. Press "Sign & Download Profile JSON" again to sign what you see now, then copy the link.'
           );
-          clearStaleShare();
           $('sign-profile-btn').focus();
           return;
         }
         payload = state.signed as unknown as Record<string, unknown>;
         inside = state.signed.profile.targets;
+        const signedAmount = state.signed.profile.defaultAmountDecimal ?? '';
+        const formAmount = studioSuggestedAmount();
+        if (signedAmount !== formAmount) {
+          note = ` Its suggested amount is the signed one (${signedAmount || 'none'}), not the form's (${formAmount || 'none'}). Sign again to change it.`;
+        }
       } else {
         if (!target) {
           $<HTMLInputElement>('studio-address').focus();
           throw new Error('Validate a public receiving address above before creating a share link.');
         }
-        if (!amountOk(status, 'no share link was made')) {
-          clearStaleShare();
-          return;
-        }
+        if (!amountOk(status, 'no share link was made')) return;
         inside = [target, ...state.targets.filter((t) => !samePayee(t, target))];
         payload = {
           schema: 'ghostip.profile.v1',
-          name: $<HTMLInputElement>('studio-name').value.trim(),
-          bio: $<HTMLTextAreaElement>('studio-bio').value.trim(),
+          ...studioText(),
           targets: inside,
           presets: parseStudioPresets(),
           defaultAmountDecimal: studioSuggestedAmount(),
@@ -2657,9 +2710,8 @@ function init(): void {
       const encoded = encodeProfileToHash(payload);
       const origin = donorLinkOrigin();
       const url = `${origin ? `${origin}/` : ''}#profile=${encoded}`;
-      const contents = inside.map((t) => `${t.assetId} ${t.address}${t.destinationTag ? ` (tag ${t.destinationTag})` : ''}`).join('; ');
-      const kindNote = state.signed ? 'signed' : 'unsigned';
-      // Show the link in a read-only field so it can always be copied by hand, then try to copy it automatically.
+      if (target) note += sameCoinWarning(target);
+            // Show the link in a read-only field so it can always be copied by hand, then try to copy it automatically.
       const linkField = $<HTMLInputElement>('share-link-output');
       linkField.value = url;
       hide(linkField, false);
@@ -2669,10 +2721,9 @@ function init(): void {
         status,
         `${origin ? 'Share link' : 'Share link without an address'} ready and copied (${url.length} characters, private keys excluded). It is also shown in the field below.`,
         'share link',
-        `This ${kindNote} link contains: ${contents}. ${origin ? `Donors open it at ${origin}.` : BARE_LINK_NOTE}`
+        `This ${state.signed ? 'signed' : 'unsigned'} link contains: ${describeTargets(inside)}. ${origin ? `Donors open it at ${origin}.` : BARE_LINK_NOTE}${note}`
       );
     } catch (err) {
-      clearStaleShare();
       if (reportSecretRefusal(err, status)) return;
       setStatus(status, 'err', errMsg(err, 'Could not create share link.'));
     }
@@ -2683,12 +2734,9 @@ function init(): void {
   onClick($('request-link-btn'), async () => {
     const status = $('request-link-status');
     const field = $<HTMLInputElement>('request-link-output');
-    const clearStale = () => clearLinkField('request-link-output');
+    clearLinkField('request-link-output');
     try {
-      if (!guardStudioText(status, true)) {
-        clearStale();
-        return;
-      }
+      if (!guardStudioText(status, true)) return;
       const { normalizedAddress, destinationTag } = validateStudioAddressLive();
       if (!normalizedAddress) {
         $<HTMLInputElement>('studio-address').focus();
@@ -2698,11 +2746,11 @@ function init(): void {
         revealAndFocus('studio-default-amount', true);
         throw new Error('The suggested amount above is not valid. Fix it, or empty it so the donor picks the amount.');
       }
-      const { assetId, networkId, memo, requireDestinationTag } = studioTarget({ normalizedAddress, destinationTag });
+      const { assetId, networkId, memo, requireDestinationTag } = openedTarget({ normalizedAddress, destinationTag });
       const amount = studioSuggestedAmount();
       const origin = donorLinkOrigin();
       // The target's memo travels with its payee, but only where the network carries one; elsewhere the creator is told it was left out.
-      const netName = getNetwork(networkId)?.name ?? networkId;
+      const netName = netNameOf(networkId);
       const memoLeftOut = networkCarriesMemo(networkId) ? undefined : memoNotCarriedWarning(netName, memo);
       const url = buildCheckoutLink(origin, {
         asset: assetId,
@@ -2722,21 +2770,16 @@ function init(): void {
         status,
         `${origin ? 'Payment request link' : 'Payment request link without an address'} ready and copied (${url.length} characters). It is also shown in the field below.`,
         'payment request link',
-        `It asks for ${amount ? `${amount} ${assetId}` : 'an amount the donor chooses'} on ${netName} to ${shortAddress(normalizedAddress)}. ` +
+        `It asks for ${amount ? `${amount} ${assetId}` : 'an amount the donor chooses'} on ${netName} to ${shortAddress(normalizedAddress)}${memo && !memoLeftOut ? ` with the memo "${memo}"` : ''}. ` +
           'It is not signed: anyone could swap the address in a copy, so donors should confirm it with you another way. ' +
           (origin ? `Donors open it at ${origin}.` : BARE_LINK_NOTE) +
           (memoLeftOut ? ` ${memoLeftOut}` : '')
       );
     } catch (err) {
-      clearStale();
       if (reportSecretRefusal(err, status)) return;
       setStatus(status, 'err', errMsg(err, 'Could not create the payment request link.'));
     }
   });
-  for (const id of ['studio-asset', 'studio-network', 'studio-address', 'studio-tag', 'studio-require-tag', 'studio-name', 'studio-bio', 'studio-default-amount', 'studio-presets', 'studio-origin']) {
-    on($(id), 'input', withdrawLinks);
-    on($(id), 'change', withdrawLinks);
-  }
 
   on($<HTMLInputElement>('import-profile-input'), 'change', async (e) => {
     const file = (e.target as HTMLInputElement).files?.[0];
