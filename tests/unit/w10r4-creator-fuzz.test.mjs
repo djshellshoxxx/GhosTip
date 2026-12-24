@@ -7,17 +7,23 @@ import { decryptDashboardState, encryptDashboardState } from '../../.build/esm/p
 import { decodeProfileFromHash, encodeProfileToHash, generateCreatorKeypair, signCreatorProfile } from '../../.build/esm/packages/profile/index.js';
 import { BTC_NET, ETH_NET, SOL_NET, XRP_NET, enc, choose, deepText, prepare, studioPayee, type } from './w10r2-flow-helpers.mjs';
 import { PASS, banner, checkout, open, profileOf } from './w10r3-payee-helpers.mjs';
+import { embeds } from './w10r5-helpers.mjs';
 
 const WALKS = 304;
 /** Walks that continue on the same page, with the state the ones before left behind (a fresh page costs more than a walk). */
 const PER_PAGE = 8;
-/** Every address stands for one origin, so a stray one names the leak: link addresses never belong to a profile or the form. */
+/**
+ * Every address stands for one origin, so a stray one names the leak: link addresses never belong to a profile or the form. The
+ * exceptions are LinkE and LinkF, which name a profile's own address with another memo.
+ */
 const T = (assetId, networkId, address, more = {}) => ({ assetId, networkId, address, ...more });
 const LINKS = [
   { name: 'LinkA', amount: '3.25', t: T('BTC', BTC_NET, '1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa') },
   { name: 'LinkB', t: T('ETH', ETH_NET, '0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359') },
   { name: 'LinkC', amount: '8.5', t: T('XRP', XRP_NET, 'rEb8TK3gBgk5auZkwc6sHnwrGVJH8DuaLh', { destinationTag: '41', memo: 'linkmemo' }) },
   { name: 'LinkD', amount: '6.75', t: T('SOL', SOL_NET, 'So11111111111111111111111111111111111111112', { memo: 'linkmemo2' }) },
+  { name: 'LinkE', t: T('SOL', SOL_NET, 'vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36ZEGQp', { memo: 'linkmemo3' }) },
+  { name: 'LinkF', amount: '4.5', t: T('XRP', XRP_NET, 'rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe', { destinationTag: '7', memo: 'linkmemo4' }) },
 ];
 const PROFILES = [
   { name: 'ProfA', amount: '0.125', targets: [T('BTC', BTC_NET, 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4'), T('SOL', SOL_NET, 'vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36ZEGQp', { memo: 'profmemo' })] },
@@ -29,7 +35,8 @@ const FORMS = [
 ];
 const NETS = { BTC: BTC_NET, ETH: ETH_NET, SOL: SOL_NET, XRP: XRP_NET };
 const DEFAULT = { BTC: '0.01', ETH: '0.01', SOL: '0.01', XRP: '5' };
-const LINK_ONLY = LINKS.map((l) => l.t.address);
+const LINK_ONLY = LINKS.slice(0, 4).map((l) => l.t.address);
+const MEMOS = [...LINKS, ...PROFILES.flatMap((p) => p.targets.map((t) => ({ t })))].map((l) => l.t.memo).filter(Boolean);
 
 const keys = generateCreatorKeypair();
 const sign = (p) => signCreatorProfile(profileOf(p), keys.privateKeyHex);
@@ -66,13 +73,14 @@ const paramsOf = ({ name, amount, t }) =>
 
 /**
  * The model: `shown` is the payee the checkout must display, `committed` the addresses the creator put into the own list,
- * `signedDoc` the last document signed, rotated or imported.
+ * `signedDoc` the last document signed, rotated or imported, `link` the payee an opened link left in the form. An offer's `doc` is
+ * the signed profile (or null) of the link it came from; without one it is the creator's, judged by `signedDoc`.
  */
 const STEPS = {
   queryLink: (w) => openLink(w, (p) => { w.h.location.search = `?${p}`; w.h.setHash('#x=1'); }),
   fragmentLink: (w) => openLink(w, (p) => w.h.setHash(`#${p}`)),
-  signedProfile: (w) => { const i = w.pick(PROFILES.length); w.h.setHash(`#profile=${encodeProfileToHash(SIGNED[i])}`); own(w, PROFILES[i], true); },
-  unsignedProfile: (w) => { const p = PROFILES[w.pick(PROFILES.length)]; w.h.setHash(`#profile=${encodeProfileToHash(profileOf(p))}`); own(w, p, false); },
+  signedProfile: (w) => { const i = w.pick(PROFILES.length); w.h.setHash(`#profile=${encodeProfileToHash(SIGNED[i])}`); openProfile(w, PROFILES[i], true); },
+  unsignedProfile: (w) => { const p = PROFILES[w.pick(PROFILES.length)]; w.h.setHash(`#profile=${encodeProfileToHash(profileOf(p))}`); openProfile(w, p, false); },
   vaultSigned: async (w) => { await restore(w.h, VAULTS[0]); own(w, PROFILES[0], true); },
   vaultTargets: async (w) => { await restore(w.h, VAULTS[1]); own(w, { ...PROFILES[1], name: 'Creator' }, false); },
   coinMenu: (w) => {
@@ -109,7 +117,7 @@ const STEPS = {
   load: (w) => {
     w.h.click('apply-checkout-btn');
     if (!w.form) return 'refused';
-    const f = { ...w.form, t: { ...w.form.t, memo: memoOf(w, w.form.t, true) } };
+    const f = { ...w.form, t: { ...w.form.t, memo: formMemo(w) } };
     const same = w.shown && w.shown.t.address === f.t.address;
     const keep = same && !f.amount && w.typed ? w.amount : undefined;
     w.offers = [f, ...w.offers];
@@ -132,32 +140,27 @@ const STEPS = {
     w.explicit.add(first.address);
     assert.deepEqual(doc.profile.targets.map((t) => [t.address, t.memo]), w.committed.map((t) => [t.address, t.memo]), 'signed exactly the own list and the form');
     w.signedDoc = doc;
-    w.offers = [
-      ...w.committed.map((t, i) => ({ t, name: w.form.name, amount: i ? undefined : w.form.amount })),
-      ...w.offers.filter((o) => o.t.address === first.address && o.t.memo !== first.memo),
-    ];
+    formMemo(w);
+    w.offers = w.committed.map((t, i) => ({ t, name: w.form.name, amount: i ? undefined : w.form.amount }));
     w.requested &&= w.h.el('checkout-uri-box').textContent !== '';
   },
   add: (w) => {
     w.h.click('add-target-btn');
     if (!w.form) return 'refused';
-    const t = { ...w.form.t, memo: memoOf(w, w.form.t, true) };
-    const at = w.committed.findIndex((c) => c.address === t.address);
-    const old = w.committed[at];
+    // An entry the creator has stands as it is, its memo (or none) included: a link's memo comes along only with a new one.
+    const t = { ...w.form.t, memo: formMemo(w) };
     w.explicit.add(t.address);
-    if (old && old.memo === t.memo) return 'already there';
-    if (old) w.committed[at] = t;
-    else w.committed.push(t);
-    const offer = w.offers.find((o) => o.t === old);
-    if (offer) offer.t = t;
-    else w.offers.push({ t, live: true });
+    if (w.committed.some((c) => c.address === t.address)) return 'already there';
+    w.committed.push(t);
+    w.offers.push({ t, live: true });
   },
   remove: (w) => {
     if (rows(w.h).length === 0) return 'nothing to remove';
     const i = w.pick(rows(w.h).length);
     rows(w.h)[i].children[1].click();
     const [gone] = w.committed.splice(i, 1);
-    w.offers = w.offers.filter((o) => o.t !== gone);
+    w.offers = w.offers.filter((o) => o.t.address !== gone.address);
+    if (gone.memo && w.link?.address === gone.address) w.link = null;
     w.mustBeEmpty = ['share-link-output', 'request-link-output', 'embed-code-output'];
     return gone.address;
   },
@@ -165,6 +168,8 @@ const STEPS = {
     if (w.form && !w.pick(3)) STEPS.sign(w); // only a profile signed in this tab can be rotated
     w.h.click('rotate-key-btn');
     if (!/^Key rotated/.test(text(w.h, 'profile-crypto-status'))) return 'refused';
+    // The new document is not downloaded; the status names the first 12 digits of its key.
+    w.signedDoc = { ...w.signedDoc, publicKeyHex: /Active (\w{12})/.exec(text(w.h, 'profile-crypto-status'))[1] };
     w.mustBeEmpty = ['share-link-output', 'request-link-output', 'embed-code-output'];
     w.requested &&= w.h.el('checkout-uri-box').textContent !== '';
   },
@@ -172,7 +177,7 @@ const STEPS = {
     // With nobody loaded, a form for this very coin is loaded first; the amount stays the one on screen.
     if (w.form && !w.shown?.t.address && w.form.t.assetId === (w.shown?.t.assetId ?? 'BTC')) {
       const { amount } = w;
-      const offer = { ...w.form, t: { ...w.form.t, memo: memoOf(w, w.form.t, true) } };
+      const offer = { ...w.form, t: { ...w.form.t, memo: formMemo(w) } };
       w.offers = [offer, ...w.offers];
       show(w, offer);
       w.typed = amount !== w.filled;
@@ -183,22 +188,38 @@ const STEPS = {
     assert.match(said, w.requested ? /prepared \(/ : /There is no \w+ receiving address/);
   },
   outputs: async (w) => {
-    w.h.click('generate-widget-btn');
+    const made = embeds(w.h);
     w.h.click('share-hash-btn');
     w.h.click('request-link-btn');
     await tick();
+    if (!w.form) return 'refused';
+    // Everything that goes out holds the form and the own list, each with the creator's memo, and nothing else.
+    const now = { ...w.form.t, memo: formMemo(w) };
+    const listing = (targets) => targets.map((t) => [t.address, t.destinationTag ?? '', t.memo ?? '']).sort();
+    const expected = [now, ...w.committed.filter((t) => t.address !== now.address)];
+    // After many rotations a signed profile no longer fits into a link: Generate and Share then make nothing, and say why.
+    const tooLong = /exceeds maximum safe URL fragment size/;
+    if (!made) assert.match(text(w.h, 'embed-status'), tooLong);
+    else assert.ok(made.profiles.length > 0, 'the iframe profile was decoded');
+    for (const p of made?.profiles ?? []) assert.deepEqual(listing(p.targets), listing(expected), 'embedded profile');
+    for (const a of LINK_ONLY) if (!expected.some((t) => t.address === a)) assert.ok(!made?.all.includes(a), `${a} came only from a link, yet it is in the embed code`);
+    // linkmemo is a prefix of linkmemo2 and so on: compare whole words.
+    for (const m of MEMOS) if (!expected.some((t) => t.memo === m)) assert.doesNotMatch(made?.all ?? '', new RegExp(`\\b${m}\\b`), 'embedded memo');
     const url = w.h.el('share-link-output').value;
     if (url) {
       const doc = decodeProfileFromHash(new URL(url).hash);
-      const now = [w.form.t.address, ...w.committed.map((t) => t.address)];
-      for (const t of (doc.profile ?? doc).targets) assert.ok(now.includes(t.address), `shared ${t.address}, neither in the form nor in the own list`);
+      assert.deepEqual(listing((doc.profile ?? doc).targets), listing(expected), 'shared');
     }
+    const asked = new URLSearchParams(new URL(w.h.el('request-link-output').value).hash.slice(1));
+    assert.deepEqual([asked.get('to'), asked.get('memo') ?? undefined], [now.address, now.memo], 'request link');
   },
   evidence: (w) => { w.h.click('fill-sample-evidence-btn'); w.h.click('verify-evidence-btn'); w.evidence = true; },
 };
-function memoOf(w, t, opened) {
-  const linked = w.offers.map((o) => o.t).filter((o) => o.memo);
-  return (opened ? [...linked, ...w.committed] : w.committed).find((o) => o.address === t.address)?.memo;
+/** The memo of the payee in the form: the own list decides; a link's memo counts only for a payee not in it, until the form moved on. */
+function formMemo(w) {
+  const { address } = w.form.t;
+  if (w.link?.address !== address) w.link = null;
+  return (w.committed.find((t) => t.address === address) ?? w.link)?.memo;
 }
 /** The checkout moves to `offer`: its own amount or the coin default, no request, no evidence. */
 function show(w, offer) {
@@ -209,13 +230,26 @@ function show(w, offer) {
 function openLink(w, go) {
   const l = LINKS[w.pick(LINKS.length)];
   go(paramsOf(l));
-  w.offers = [{ ...l }];
+  w.offers = [{ ...l, doc: null }];
   w.form = { ...l, amount: l.amount ?? '' };
+  w.link = l.t;
   show(w, w.offers[0]);
   w.mustBeEmpty = ['share-link-output', 'request-link-output', 'embed-code-output'];
   return l.name;
 }
+/** A profile link fills an empty Studio whole; over a list or signed profile the creator holds it is only shown, as a plain link is. */
+function openProfile(w, p, signed) {
+  if (w.committed.length === 0 && !w.signedDoc) return own(w, p, signed);
+  const doc = signed ? SIGNED[PROFILES.indexOf(p)] : null;
+  w.offers = p.targets.map((t, i) => ({ t, name: p.name, amount: i ? undefined : p.amount, doc }));
+  w.form = { name: p.name, amount: p.amount ?? '', t: p.targets[0] };
+  w.link = p.targets[0];
+  show(w, w.offers[0]);
+  w.mustBeEmpty = ['share-link-output', 'request-link-output', 'embed-code-output'];
+  w.kept++;
+}
 function own(w, p, signed) {
+  w.link = null;
   const targets = p.targets.map((t) => ({ ...t }));
   w.committed = targets;
   w.explicit = new Set(targets.map((t) => t.address));
@@ -235,7 +269,8 @@ async function exportVault(h) {
   h.el('vault-passphrase').value = PASS;
   const n = h.downloads.length;
   h.click('export-encrypted-vault-btn');
-  while (h.downloads.length === n) await new Promise((r) => setTimeout(r, 5));
+  for (let i = 0; i < 500 && h.downloads.length === n; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.ok(h.downloads.length > n, `the vault export produced no download: ${text(h, 'vault-status')}`);
   return decryptDashboardState(JSON.parse(h.downloads.at(-1).content), PASS);
 }
 
@@ -267,12 +302,15 @@ function check(w) {
   const list = chips(h);
   assert.equal(list.length, w.committed.length, `own list: ${list.join(' | ')}`);
   w.committed.forEach((t, i) => assert.ok(list[i].includes(t.address) && list[i].includes(t.memo ?? ''), `own list entry ${i}: ${list[i]}`));
+  assert.deepEqual(list.map((c) => /\[Memo (.*?)\]/.exec(c)?.[1]), w.committed.map((t) => t.memo), 'own list memos');
   for (const a of LINK_ONLY) if (!w.explicit.has(a)) assert.ok(!list.join().includes(a), `${a} came only from a link`);
   // (c) "Verified" and "Signature valid" only for what the current signed document covers.
-  const doc = w.signedDoc?.profile;
+  const by = shown?.doc === undefined ? w.signedDoc : shown.doc;
+  const doc = by?.profile;
   const covered = Boolean(doc && doc.name === c.name && doc.bio === c.bio && doc.targets.some((t) => t.address === c.address && (t.memo ?? '') === (shown.t.memo ?? '')));
   assert.equal(/VERIFIED/.test(text(h, 'checkout-sig-pill')), c.signer, 'pill and key agree');
   if (c.verified) assert.ok(covered, 'verified without cover');
+  if (c.verified) assert.ok(h.el('checkout-sig-key').value.startsWith(by.publicKeyHex), 'the key shown is the one that signed this payee');
   const says = banner(h);
   if (says) assert.ok(says.includes(c.name), 'banner names the payee shown');
   if (/Signature valid/.test(says)) assert.ok(c.verified, 'banner says signed, checkout does not');
@@ -284,11 +322,12 @@ test(`${WALKS} seeded walks: checkout, own list, signature and outputs always de
   const seen = new Map();
   let w;
   let log;
+  let kept = 0;
   for (let seed = 1; seed <= WALKS; seed++) {
     const rnd = prng(seed * 7919);
     const pick = (n) => Math.floor(rnd() * n);
     if (seed % PER_PAGE === 1) log = [];
-    if (seed % PER_PAGE === 1) w = { h: open(), pick, offers: [], committed: [], explicit: new Set(), signedDoc: null, form: null, shown: null, amount: '0.01', filled: '0.01', typed: false, requested: false, evidence: false, mustBeEmpty: [] };
+    if (seed % PER_PAGE === 1) w = { h: open(), pick, offers: [], committed: [], explicit: new Set(), signedDoc: null, link: null, kept, form: null, shown: null, amount: '0.01', filled: '0.01', typed: false, requested: false, evidence: false, mustBeEmpty: [] };
     w.pick = pick;
     log.push(`[${seed}]`);
     try {
@@ -301,10 +340,11 @@ test(`${WALKS} seeded walks: checkout, own list, signature and outputs always de
         else seen.set(step, (seen.get(step) ?? 0) + 1);
         check(w);
       }
+      kept = w.kept;
       if (seed % 50 === 0) {
         log.push('exportVault');
         const saved = await exportVault(w.h);
-        assert.deepEqual(saved.profileTargets.map((t) => t.address), w.committed.map((t) => t.address), 'the vault holds the own list');
+        assert.deepEqual(saved.profileTargets.map((t) => [t.address, t.memo]), w.committed.map((t) => [t.address, t.memo]), 'the vault holds the own list');
         const inSigned = saved.signedProfile?.profile.targets.map((t) => t.address) ?? [];
         assert.deepEqual(inSigned, w.signedDoc?.profile.targets.map((t) => t.address) ?? [], 'and the own signed profile');
       }
@@ -315,4 +355,5 @@ test(`${WALKS} seeded walks: checkout, own list, signature and outputs always de
     }
   }
   for (const step of ['sign', 'add', 'rotate', 'prepare', 'outputs', 'evidence']) assert.ok(seen.get(step) > 20, `${step} really ran: ${seen.get(step)}`);
+  assert.ok(kept > 20, `profile links over an own list really ran: ${kept}`);
 });

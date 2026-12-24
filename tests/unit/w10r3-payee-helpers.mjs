@@ -67,7 +67,7 @@ export const ENTRY = {
   'fragment link': async (h, p) => navigate(h, { hash: `#${paramsOf(p)}` }),
   'signed profile': async (h, p) => navigate(h, { hash: hashFor(signDoc(profileOf(p))) }),
   'unsigned profile': async (h, p) => navigate(h, { hash: hashFor(profileOf(p)) }),
-  // Without memos: validateVaultPayload (packages/ui) skips every unsigned target that has one.
+  // Without memos, so that this path also covers a restore of bare addresses (w10r3-vault-memo and w10r5-state cover memos).
   'vault restore': async (h, p) => restoreVault(h, { profileTargets: p.targets.map(({ memo, ...t }) => t) }),
   'signed vault restore': async (h, p) => restoreVault(h, { signedProfile: signDoc(profileOf(p)), profileTargets: p.targets }),
   'Load into Donor Checkout': async (h, p) => {

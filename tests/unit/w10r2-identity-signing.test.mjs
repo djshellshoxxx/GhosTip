@@ -44,7 +44,7 @@ function fillBtc(h) {
   h.dispatch('studio-address', 'input');
 }
 
-test('identity: the NEW-identity acknowledgement for one signed profile does not carry over to another one opened by link', () => {
+test('identity: the NEW-identity acknowledgement for one signed profile does not carry over to another one', async () => {
   const a = generateCreatorKeypair();
   const b = generateCreatorKeypair();
   const h = open({ hash: linkFor(signedBy(a, 'Creator A')) });
@@ -54,7 +54,9 @@ test('identity: the NEW-identity acknowledgement for one signed profile does not
   assert.equal(signedFiles(h).length, 0, 'first press only warns');
   assert.ok(status(h).includes(fingerprint(a.publicKeyHex)), 'the warning names key A');
 
-  h.setHash(linkFor(signedBy(b, 'Creator B')));
+  // Imported: a profile link leaves the signed profile alone, so after one the question is about key A again (next test).
+  h.el('import-profile-input').files = [{ text: async () => JSON.stringify(signedBy(b, 'Creator B')) }];
+  await h.dispatchAsync('import-profile-input', 'change');
   assert.equal(h.el('studio-name').value, 'Creator B', 'the page now shows profile B');
   h.click('sign-profile-btn');
   assert.equal(signedFiles(h).length, 0, 'the answer given for key A must not sign over key B');
@@ -69,11 +71,14 @@ test('identity: the NEW-identity acknowledgement for one signed profile does not
 test('identity: opening the same profile again after the warning asks again, and a file import does too', async () => {
   const a = generateCreatorKeypair();
   const link = linkFor(signedBy(a, 'Creator A'));
-  const h = open({ hash: link });
-  h.click('sign-profile-btn');
-  h.setHash(link);
-  h.click('sign-profile-btn');
-  assert.equal(signedFiles(h).length, 0, 'a fresh load of the profile resets the acknowledgement');
+  for (const next of [link, linkFor(signedBy(generateCreatorKeypair(), 'Creator B'))]) {
+    const h = open({ hash: link });
+    h.click('sign-profile-btn');
+    h.setHash(next);
+    h.click('sign-profile-btn');
+    assert.equal(signedFiles(h).length, 0, 'a fresh load of the profile resets the acknowledgement');
+    assert.ok(status(h).includes(fingerprint(a.publicKeyHex)), 'and the question is about the profile the creator holds');
+  }
 
   const imported = open({ hash: link });
   imported.click('sign-profile-btn');
