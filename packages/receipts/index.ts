@@ -520,6 +520,12 @@ const digitsOrZero = (v: unknown): string => (typeof v === 'string' && /^\d+$/.t
 /** Same, but a non-negative safe integer number is accepted too. */
 const atomicOrZero = (v: unknown): string => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? String(v) : digitsOrZero(v));
 
+/** Native transfers on Solana, TRON and XRPL look identical on mainnet and testnet and their results name no network. */
+const UNNAMED_NET = {
+  caveat:
+    'The evidence does not name its network (mainnet vs testnet): only recipient, amount and status were matched. Make sure it came from the network you selected.',
+};
+
 /** Evidence a parser refuses to vouch for: the amount is blanked and the reason says why (verifyChainEvidence fails closed on it). */
 const cannotVerify = (
   txHash: string | undefined,
@@ -871,6 +877,7 @@ export function parseSolanaTxEvidence(input: {
     amountAtomic: delta.toString(),
     confirmations,
     txSucceeded,
+    ...UNNAMED_NET,
   };
 }
 
@@ -912,6 +919,7 @@ export function parseXrplTxEvidence(input: {
     confirmations,
     txSucceeded,
     pending: tx.validated ? undefined : true,
+    ...UNNAMED_NET,
   };
 }
 
@@ -932,8 +940,17 @@ export function parseTronTxEvidence(input: {
 }): ChainEvidence {
   const info = input.txInfo ?? {};
   const confirmations = countOrZero(info.confirmations);
+  const token = Boolean(input.expectedContractOrMint);
+  if (token ? !Array.isArray(info.trc20TransferInfo) : typeof info.to_address !== 'string' || info.amount === undefined) {
+    return cannotVerify(
+      info.id,
+      input.networkId,
+      confirmations,
+      `The TRON evidence has no ${token ? 'trc20TransferInfo' : 'to_address and amount'}, the only transfer keys GhosTip reads (not log[] or raw_data), so it says nothing about this payment.`
+    );
+  }
 
-  if (input.expectedContractOrMint) {
+  if (token) {
     const txSucceeded = info.receipt?.result === 'SUCCESS';
     let total = 0n;
     let matched = false;
@@ -968,10 +985,11 @@ export function parseTronTxEvidence(input: {
   return {
     txHash: info.id,
     networkId: input.networkId,
-    recipient: typeof info.to_address === 'string' ? info.to_address : undefined,
+    recipient: info.to_address,
     amountAtomic: atomicOrZero(info.amount),
     confirmations,
     txSucceeded,
+    ...UNNAMED_NET,
   };
 }
 

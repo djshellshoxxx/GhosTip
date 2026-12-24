@@ -2943,6 +2943,7 @@ function init(): void {
   // The sample button never writes state.intent: with no prepared payment request it gets its own Sepolia intent.
   let sampleIntent: DonationIntent | null = null;
   const SAMPLE_RPC_SOURCE = 'ghostip-sample-fixture';
+  const NEED_REQUEST = 'Prepare a payment request (or load deterministic fixture) first.';
   const SAMPLE_HASHES = new Set(['0x' + 'a'.repeat(64), '5'.repeat(88), 'a'.repeat(64)]);
   const isSampleEvidence = (ev: ChainEvidence): boolean =>
     ev.rpcSource === SAMPLE_RPC_SOURCE || (typeof ev.txHash === 'string' && SAMPLE_HASHES.has(ev.txHash.trim().toLowerCase()));
@@ -2975,7 +2976,7 @@ function init(): void {
     $<HTMLTextAreaElement>('evidence-json').value = pretty(sample);
     $('evidence-status').textContent =
       `SAMPLE loaded for intent ${intent.intentId}: made-up transaction hash, no chain was consulted. ` +
-      'Recording it is a dry run: it is marked SAMPLE and never counted in totals or exports.';
+      'Recording it is a dry run: marked SAMPLE, never counted in totals or CSV/JSON exports (the vault and encrypted backup do keep it).';
   });
 
   const EVIDENCE_LABEL: Record<string, string> = {
@@ -3091,10 +3092,10 @@ function init(): void {
               'TRON transaction info carries no "confirmations" number, so finality cannot be judged. Add "confirmations": <count> next to "id".',
           };
     }
-    if (shape === 'xmr') {
+    if (family === 'xmr' && !isSampleEvidence(parsed as ChainEvidence)) {
       // Monero hides recipient and amount on chain, and a check_tx_proof result does not name the address it was checked
       // against. Nothing here can be verified without the recipient's view key or the payer's proof, neither of which
-      // GhosTip ever handles, so this path never produces a verified result.
+      // GhosTip ever handles, so whatever is pasted never produces a verified result (only the marked SAMPLE does).
       return {
         txHash: typeof parsed.txHash === 'string' ? parsed.txHash : undefined,
         networkId: intent.networkId,
@@ -3105,6 +3106,7 @@ function init(): void {
           'Monero payments cannot be verified inside GhosTip: the chain hides recipient and amount, and a check_tx_proof result does not say which address it was checked against. GhosTip never handles view keys or tx keys. Check the payment in your own wallet.',
       };
     }
+    delete parsed.caveat; // only parsers may set a caveat: a pasted one would become the receipt note
     return parsed as ChainEvidence;
   };
 
@@ -3113,13 +3115,13 @@ function init(): void {
     const out = $('evidence-output');
     const showOut = (v: unknown) => { out.textContent = pretty(v); hide(out, false); };
     try {
-      const intent = state.intent ?? sampleIntent;
-      if (!intent) throw new Error('Prepare a payment request (or load deterministic fixture) first.');
+      if (!state.intent && !sampleIntent) throw new Error(NEED_REQUEST);
       const parsed = parseSafeJson($<HTMLTextAreaElement>('evidence-json').value, 'chain evidence');
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new Error('Chain evidence JSON must be a plain object.');
-      }
-      const evidence = normalizeEvidenceInput(parsed as Record<string, unknown>, intent);
+      if (!isPlainObj(parsed)) throw new Error('Chain evidence JSON must be a plain object.');
+      // The hidden sample intent only judges evidence that names its own (Sepolia) network, i.e. the sample and edits of it.
+      const intent = state.intent ?? (parsed.networkId === sampleIntent?.networkId ? sampleIntent : null);
+      if (!intent) throw new Error(NEED_REQUEST);
+      const evidence = normalizeEvidenceInput(parsed, intent);
       const unverifiable = typeof evidence.unverifiableReason === 'string' ? evidence.unverifiableReason.trim() : '';
       const res = verifyChainEvidence(intent, evidence);
       if (!res.verified) {
@@ -3147,24 +3149,28 @@ function init(): void {
         showOut({ verified: false, status: 'replayed', txKey: key });
         return;
       }
-      const existing = state.receipts.find((r) => r.intentId === intent.intentId && canonicalTxKey(r.networkId, r.txHash) === key);
-      if (existing) {
+      // One record per intent + transaction. Better evidence replaces it in place (real over SAMPLE, bound over caveated), never the reverse.
+      const note = isSample ? SAMPLE_RECEIPT_NOTE : res.caveat;
+      const rank = (n?: string) => (isSampleReceipt({ note: n }) ? 0 : n ? 1 : 2);
+      const at = state.receipts.findIndex((r) => r.intentId === intent.intentId && canonicalTxKey(r.networkId, r.txHash) === key);
+      const existing = state.receipts[at];
+      if (existing && rank(note) <= rank(existing.note)) {
         setStatus(status, 'info', `Already recorded as ${existing.receiptId}${isSampleReceipt(existing) ? ' (SAMPLE)' : ''}; no duplicate receipt was added.`);
         showOut({ verified: true, alreadyRecorded: true, receipt: existing });
         return;
       }
-      const note = isSample ? SAMPLE_RECEIPT_NOTE : res.caveat;
       const receipt: ReceiptRecord = { ...createReceipt(intent, res), ...(note ? { note } : {}) };
-      state.receipts.push(receipt);
+      if (existing) state.receipts[at] = receipt;
+      else state.receipts.push(receipt);
       renderAccountingTable();
       setStatus(
         status,
         isSample ? 'info' : 'ok',
         isSample
           ? `SAMPLE ONLY: receipt ${receipt.receiptId} verified & recorded as a fixture (${receipt.status}, ${receipt.confirmations} confirmations). ` +
-              'It is not a real transaction, no chain was consulted, and it is never counted in totals or exports.'
+              'It is not a real transaction, no chain was consulted, and it is not counted in totals or CSV/JSON exports (the vault and encrypted backup do keep it, flagged SAMPLE).'
           : `Receipt ${receipt.receiptId} verified & recorded (${receipt.status}, ${receipt.confirmations} confirmations) ` +
-              `from the evidence you pasted; GhosTip did not contact any chain.${res.caveat ? ` Note: ${res.caveat}` : ''}`
+              `from the evidence you pasted; GhosTip did not contact any chain.${res.caveat ? ` Note: ${res.caveat}` : ''}${existing ? ' It replaced the earlier record of this transaction.' : ''}`
       );
       showOut({ verified: true, ...(isSample ? { sample: true } : {}), ...(res.caveat ? { caveat: res.caveat } : {}), receipt });
     } catch (err) {

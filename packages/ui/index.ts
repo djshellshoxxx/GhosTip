@@ -265,7 +265,10 @@ export interface CoinAccountingSummary {
 /** Note prefix that marks a receipt as a fixture: its hash is made up and no chain was consulted. */
 export const SAMPLE_RECEIPT_NOTE = 'SAMPLE FIXTURE - not a real transaction (no chain was consulted)';
 
-/** True for receipts created from the built-in sample evidence. They are never money: no totals, exports or backups. */
+/**
+ * True for receipts created from the built-in sample evidence. They are never money: no totals, CSV or JSON exports.
+ * The vault and the encrypted backup still carry them (flagged), so a restore shows the dry run again.
+ */
 export function isSampleReceipt(r: Pick<ReceiptRecord, 'note'>): boolean {
   return typeof r.note === 'string' && r.note.startsWith('SAMPLE FIXTURE');
 }
