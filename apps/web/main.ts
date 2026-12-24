@@ -29,6 +29,7 @@ import {
   executeSolanaWalletPayment,
   executeTronLinkPayment,
   getAdapter,
+  memoNotCarriedWarning,
   networkCarriesMemo,
   parsePaymentUri,
   toSafeUriLabel,
@@ -802,6 +803,15 @@ function clearGeneratedOutputs(why = 'You changed the form'): void {
   );
 }
 
+/** The payment request link describes the form as it was when it was made: any change to what feeds it (typed or loaded) withdraws it, never a stale payee on screen. */
+function withdrawRequestLink(): void {
+  const field = $<HTMLInputElement>('request-link-output');
+  if (!field.value) return;
+  field.value = '';
+  hide(field);
+  setStatus($('request-link-status'), 'info', 'You changed the form, so the link from before was cleared. Press "Copy Payment Request Link" again.');
+}
+
 class FormProblem extends Error {
   constructor(
     message: string,
@@ -905,14 +915,8 @@ function handleGenerateWidget(): void {
       embeds.destinationTag
     );
     warningsEl.replaceChildren();
-    const embedWarnings = [...embeds.warnings];
-    if (primaryMemo && !embeds.memo) {
-      // Say so loudly instead of silently dropping it: the donor would never learn that the creator expects a memo.
-      embedWarnings.push(
-        `This payee has the memo "${primaryMemo}", but ${embeds.networkName} payment requests cannot carry a memo, so none of the generated formats include it. Tell supporters about it another way.`
-      );
-    }
-    for (const w of embedWarnings) {
+    // A memo the network cannot carry is already named by the adapter's own warning in embeds.warnings: say it once.
+    for (const w of embeds.warnings) {
       const p = document.createElement('p');
       p.textContent = `• ${w}`;
       warningsEl.appendChild(p);
@@ -1778,6 +1782,7 @@ function applyLocale(locale: string): void {
 }
 
 function applyImportedProfile(prof: CreatorProfile, verified: boolean): void {
+  withdrawRequestLink();
   $<HTMLInputElement>('studio-name').value = cleanDisplayText(prof.name, 80);
   $<HTMLTextAreaElement>('studio-bio').value = cleanDisplayText(prof.bio, 280);
   validateStudioTextFields();
@@ -1999,6 +2004,7 @@ function hydrateFromUrl(changed = false): void {
         const linkName = cleanDisplayText(qName, 80);
         if (linkName) $<HTMLInputElement>('studio-name').value = linkName;
         clearGeneratedOutputs();
+        withdrawRequestLink();
         if (qAmount) $<HTMLInputElement>('donate-amount').value = qAmount;
         updateStudioContractInfo();
         if (qAsset === 'XRP') $<HTMLInputElement>('studio-require-tag').checked = qRequireTag;
@@ -2410,7 +2416,8 @@ function init(): void {
       name,
       bio
     );
-    loadPayee({ assetId, networkId, address: check.normalizedAddress, destinationTag, requireDestinationTag: requireTag }, name, bio, verified);
+    const memo = profileMemoFor(assetId, networkId, check.normalizedAddress, destinationTag);
+    loadPayee({ assetId, networkId, address: check.normalizedAddress, destinationTag, requireDestinationTag: requireTag, memo }, name, bio, verified);
     handleBuildPaymentRequest();
   });
 
@@ -2753,6 +2760,10 @@ function init(): void {
       const assetId = studioAsset.value as AssetId;
       const amount = $<HTMLInputElement>('studio-default-amount').value.trim();
       const origin = donorLinkOrigin();
+      // The profile target's memo travels with its payee, but only where the network carries one; elsewhere the creator is told it was left out.
+      const netName = getNetwork(studioNetwork.value)?.name ?? studioNetwork.value;
+      const memo = profileMemoFor(assetId, studioNetwork.value, check.normalizedAddress, check.destinationTag?.toString());
+      const memoLeftOut = networkCarriesMemo(studioNetwork.value) ? undefined : memoNotCarriedWarning(netName, memo);
       const url = buildCheckoutLink(origin, {
         asset: assetId,
         network: studioNetwork.value,
@@ -2760,6 +2771,7 @@ function init(): void {
         tag: check.destinationTag,
         requireTag: studioRequireTag(assetId),
         amount,
+        ...(memo && !memoLeftOut ? { memo } : {}),
         name: cleanDisplayText($<HTMLInputElement>('studio-name').value, 80),
       });
       field.value = url;
@@ -2770,9 +2782,10 @@ function init(): void {
         status,
         `${origin ? 'Payment request link' : 'Payment request link without an address'} ready and copied (${url.length} characters). It is also shown in the field below.`,
         'payment request link',
-        `It asks for ${amount ? `${amount} ${assetId}` : 'an amount the donor chooses'} on ${getNetwork(studioNetwork.value)?.name ?? studioNetwork.value} to ${shortAddress(check.normalizedAddress)}. ` +
+        `It asks for ${amount ? `${amount} ${assetId}` : 'an amount the donor chooses'} on ${netName} to ${shortAddress(check.normalizedAddress)}. ` +
           'It is not signed: anyone could swap the address in a copy, so donors should confirm it with you another way. ' +
-          (origin ? `Donors open it at ${origin}.` : BARE_LINK_NOTE)
+          (origin ? `Donors open it at ${origin}.` : BARE_LINK_NOTE) +
+          (memoLeftOut ? ` ${memoLeftOut}` : '')
       );
     } catch (err) {
       clearStale();
@@ -2780,14 +2793,6 @@ function init(): void {
       setStatus(status, 'err', errMsg(err, 'Could not create the payment request link.'));
     }
   });
-  // The link describes the form as it was when it was made: any change to what feeds it withdraws it (never a stale payee on screen).
-  const withdrawRequestLink = () => {
-    const field = $<HTMLInputElement>('request-link-output');
-    if (!field.value) return;
-    field.value = '';
-    hide(field);
-    setStatus($('request-link-status'), 'info', 'You changed the form, so the link from before was cleared. Press "Copy Payment Request Link" again.');
-  };
   for (const id of ['studio-asset', 'studio-network', 'studio-address', 'studio-tag', 'studio-require-tag', 'studio-name', 'studio-default-amount', 'studio-origin']) {
     on($(id), 'input', withdrawRequestLink);
     on($(id), 'change', withdrawRequestLink);
