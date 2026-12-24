@@ -594,6 +594,15 @@ function studioSuggestedAmount(): string {
 let newIdentityAck = '';
 
 /**
+ * The last profile THIS tab signed or rotated, and the only source of a rotation chain: certificates are signed by the OLD key
+ * alone and sit outside the profile signature, so anyone can add one to a copy of a creator's profile. A chain found in an
+ * imported or linked copy is therefore never carried into a new signature, whoever's key is loaded.
+ */
+let ownSigned: SignedCreatorProfile | null = null;
+const ownChain = (): SignedCreatorProfile['rotations'] =>
+  ownSigned && ownSigned.publicKeyHex === state.keys?.publicKeyHex ? ownSigned.rotations : [];
+
+/**
  * The receiving target the Studio form describes. The form has no memo field: a memo only exists on a target that came
  * from a link or profile. While the form still shows exactly that payee, the memo travels with it into every generated
  * format, link, checkout and signed profile. A different payee never inherits a memo.
@@ -2077,9 +2086,12 @@ function restoreVaultPayload(raw: unknown): string[] {
   const warnings = [...validated.warnings];
   state.receipts = validated.receipts;
   renderAccountingTable();
-  if (validated.replayClaims.length > 0) {
-    state.replayGuard.importEntries(validated.replayClaims);
-  }
+  // The guard mirrors the receipts that are now in memory: a transaction whose receipt this restore removed (or that failed
+  // validation) is free to be recorded again, instead of staying claimed with no receipt to show for it.
+  state.replayGuard = new ReplayGuard();
+  state.replayGuard.importEntries(
+    state.receipts.filter((r) => !isSampleReceipt(r)).map((r): [string, string] => [canonicalTxKey(r.networkId, r.txHash), r.intentId])
+  );
   let appliedSigned = false;
   if (validated.signedProfile && (validated.signedProfile as { schema?: unknown }).schema === 'ghostip.signed-profile.v1') {
     const sp = validated.signedProfile as SignedCreatorProfile;
@@ -2533,8 +2545,10 @@ function init(): void {
         theme: $<HTMLSelectElement>('theme-select').value,
         updatedAtIso: dayStampIso(),
       };
-      // Signing with the key that already signed this profile continues its rotation chain; a different (new) key cannot.
-      state.signed = signCreatorProfile(profile, state.keys.privateKeyHex, previousSigner ? [] : state.signed?.rotations);
+      // Signing again with the key this tab signed with continues the chain this tab made (never one found in an opened copy).
+      const chain = ownChain();
+      const foreignChain = state.signed && JSON.stringify(state.signed.rotations) !== JSON.stringify(chain);
+      state.signed = ownSigned = signCreatorProfile(profile, state.keys.privateKeyHex, chain);
       source = { name: profile.name, bio: profile.bio, targets: mergedTargets, amount: profile.defaultAmountDecimal };
       const verification = verifySignedProfile(state.signed);
       downloadTextFile('ghostip-signed-profile.v1.json', pretty(state.signed), 'application/json');
@@ -2544,6 +2558,7 @@ function init(): void {
         `Profile signed with your key ${keyFingerprint(state.signed.publicKeyHex)} (${mergedTargets.length} target(s), digest ${verification.profileDigestHex?.slice(0, 16)}...). Downloaded public signed JSON. Share this key through a second channel so supporters can check it.` +
           (previousSigner ? ` This is a NEW identity: the previous key ${previousSigner} is not linked to it.` : '') +
           (state.signed.rotations.length > 0 ? ` The chain from your first key (${state.signed.rotations.length} rotation(s)) is kept.` : '') +
+          (foreignChain ? ' The open profile\'s rotation chain differs from the one this tab made; only the latter was used.' : '') +
           ' The private key stays in this tab only and is lost on reload.'
       );
     } catch (err) {
@@ -2569,8 +2584,8 @@ function init(): void {
     }
     try {
       const nextKp = generateCreatorKeypair();
-      state.signed = rotateCreatorKey(
-        state.signed,
+      state.signed = ownSigned = rotateCreatorKey(
+        { ...state.signed, rotations: ownChain() },
         state.keys.privateKeyHex,
         nextKp.publicKeyHex,
         nextKp.privateKeyHex,
@@ -3065,24 +3080,39 @@ function init(): void {
       // replay key and is stored with a SAMPLE note that keeps it out of every total and export.
       const isSample = intent === sampleIntent || isSampleEvidence(evidence);
       const key = canonicalTxKey(intent.networkId, res.txHash!);
-      if (!isSample && !state.replayGuard.claim(key, intent.intentId)) {
+      const note = isSample ? SAMPLE_RECEIPT_NOTE : res.caveat;
+      const receipt: ReceiptRecord = { ...createReceipt(intent, res), ...(note ? { note } : {}) };
+      // One record per transaction, replaced in place only by (1) a real record over a SAMPLE, or (2) chain-bound evidence a PARSER
+      // produced for the very same payment (recipient, token, requested and recorded amount) over its caveated record, even after
+      // Prepare was pressed again or a backup was restored. Typed-in ChainEvidence is never parsed (normalizeEvidenceInput hands it
+      // back as is), so it never replaces a parsed record.
+      const at = state.receipts.findIndex(
+        (r) => canonicalTxKey(r.networkId, r.txHash) === key && (r.intentId === intent.intentId || (!isSample && !isSampleReceipt(r)))
+      );
+      const old = state.receipts[at];
+      const sampleOld = old && isSampleReceipt(old);
+      const better =
+        old &&
+        (sampleOld
+          ? !isSample
+          : old.note &&
+            !note &&
+            evidence !== parsed &&
+            (['recipient', 'contractOrMint', 'expectedAmountAtomic', 'verifiedAmountAtomic'] as const).every((k) => old[k] === receipt[k]));
+      if (!isSample && !(better && !sampleOld) && !state.replayGuard.claim(key, intent.intentId)) {
         setStatus(status, 'err', 'Replay blocked: this transaction hash was already claimed by another intent.');
         showOut({ verified: false, status: 'replayed', txKey: key });
         return;
       }
-      // One record per intent + transaction. Better evidence replaces it in place (real over SAMPLE, bound over caveated), never the reverse.
-      const note = isSample ? SAMPLE_RECEIPT_NOTE : res.caveat;
-      const rank = (n?: string) => (isSampleReceipt({ note: n }) ? 0 : n ? 1 : 2);
-      const at = state.receipts.findIndex((r) => r.intentId === intent.intentId && canonicalTxKey(r.networkId, r.txHash) === key);
-      const existing = state.receipts[at];
-      if (existing && rank(note) <= rank(existing.note)) {
-        setStatus(status, 'info', `Already recorded as ${existing.receiptId}${isSampleReceipt(existing) ? ' (SAMPLE)' : ''}; no duplicate receipt was added.`);
-        showOut({ verified: true, alreadyRecorded: true, receipt: existing });
+      if (old && !better) {
+        setStatus(status, 'info', `Already recorded as ${old.receiptId}${sampleOld ? ' (SAMPLE)' : ''}; no duplicate receipt was added.`);
+        showOut({ verified: true, alreadyRecorded: true, receipt: old });
         return;
       }
-      const receipt: ReceiptRecord = { ...createReceipt(intent, res), ...(note ? { note } : {}) };
-      if (existing) state.receipts[at] = receipt;
-      else state.receipts.push(receipt);
+      if (old) {
+        receipt.intentId = old.intentId; // the claim stays with the intent that holds it
+        state.receipts[at] = receipt;
+      } else state.receipts.push(receipt);
       renderAccountingTable();
       setStatus(
         status,
@@ -3091,7 +3121,7 @@ function init(): void {
           ? `SAMPLE ONLY: receipt ${receipt.receiptId} verified & recorded as a fixture (${receipt.status}, ${receipt.confirmations} confirmations). ` +
               'It is not a real transaction, no chain was consulted, and it is not counted in totals or CSV/JSON exports (the vault and encrypted backup do keep it, flagged SAMPLE).'
           : `Receipt ${receipt.receiptId} verified & recorded (${receipt.status}, ${receipt.confirmations} confirmations) ` +
-              `from the evidence you pasted; GhosTip did not contact any chain.${res.caveat ? ` Note: ${res.caveat}` : ''}${existing ? ' It replaced the earlier record of this transaction.' : ''}`
+              `from the evidence you pasted; GhosTip did not contact any chain.${res.caveat ? ` Note: ${res.caveat}` : ''}${old ? ' It replaced the earlier record of this transaction.' : ''}`
       );
       showOut({ verified: true, ...(isSample ? { sample: true } : {}), ...(res.caveat ? { caveat: res.caveat } : {}), receipt });
     } catch (err) {

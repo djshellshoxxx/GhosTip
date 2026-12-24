@@ -8,6 +8,7 @@
        unsigned BTC, XRP (tag) and USDC profiles, and for signed BTC, Ethereum USDC, XRP with tag and memo, and Solana USDC with memo (tallest).
   #29  The wallet-handoff network warning is visible in the widget without JavaScript-built text.
   #30  Touch devices (pointer: coarse) get 16px form controls (iOS Safari zooms the page below that); no 320px overflow.
+  r3   The Studio's token contract/mint line (USDC on Solana, DAI, USDC on Ethereum) wraps: no sideways scroll at 320px.
 
 Usage (needs `npm run build` first and Playwright for Python, like run_ui_flows.py; this file reuses its helpers):
     GHOSTIP_FLOW_BROWSERS=chromium python3 tests/e2e/run_w10_clipboard_ux.py
@@ -230,6 +231,21 @@ def run_browser(p, name, base, rep):
         ok("touch index.html: every visible text control is at least 16px", not small, str(small))
         ok("touch index.html at 320px: no horizontal overflow", page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"))
         ctx.close()
+    # ---------------------------------------------------------------- round 3: a long token contract/mint never widens the page at 320px
+    ctx, page, errors = new_page(viewport={"width": 320, "height": 700})
+    page.goto(f"{base}/index.html", wait_until="networkidle")
+    page.evaluate("document.querySelectorAll('details').forEach(d => { d.open = true; })")
+    for coin, net in (("USDC", SOL_NET), ("DAI", "eip155:1"), ("USDC", "eip155:1")):
+        page.select_option("#studio-asset", coin)
+        page.select_option("#studio-network", net)
+        info = page.text_content("#studio-contract-info") or ""
+        wide = page.evaluate("[document.documentElement.scrollWidth, document.documentElement.clientWidth]")
+        ok(f"studio {coin} on {net.split(':')[0]} at 320px: the contract/mint line is shown and the page does not scroll sideways", len(info) > 40 and wide[0] <= wide[1], f"{wide} {info[:60]}")
+    page.goto(f"{base}/index.html#asset=USDC&network=eip155:1&to={ETH}", wait_until="networkidle")
+    page.click("#build-request-btn")
+    wide = page.evaluate("[document.documentElement.scrollWidth, document.documentElement.clientWidth]")
+    ok("USDC checkout link at 320px: no horizontal scroll before or after Prepare", wide[0] <= wide[1], str(wide))
+    ctx.close()
     ctx, page, errors = new_page(viewport={"width": 1280, "height": 800})
     page.goto(f"{base}/widget.html#profile={PROFILES['btc']}", wait_until="networkidle")
     ok("desktop (fine pointer) keeps the compact 14px amount field", page.evaluate(FONT_SIZE, "#w-amount") == 14.0)

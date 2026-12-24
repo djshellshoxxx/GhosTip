@@ -341,7 +341,7 @@ label .hint { display: block; margin: 2px 0 0; }
 .muted { color: var(--muted); font-size: 13px; margin: 4px 0; }
 .small-text { font-size: 12px; }
 /* A 42-character token contract is one unbreakable word: wrap it (and the warnings that quote it) instead of widening the page at 320px. */
-#w-contract, #w-tag, #w-warnings, #checkout-contract-display, #checkout-tag-display, #checkout-warnings { overflow-wrap: anywhere; }
+#w-contract, #w-tag, #w-warnings, #checkout-contract-display, #studio-contract-info, #checkout-tag-display, #checkout-warnings { overflow-wrap: anywhere; }
 .mono-box {
   background: var(--input-bg);
   border: 1px solid var(--control-border);

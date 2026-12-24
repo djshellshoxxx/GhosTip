@@ -617,7 +617,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
           extraWarnings.push(
             signedAmount === undefined
               ? `The signed profile carries no suggested amount, so the hosted iframe widget opens with its own built-in default instead of ${amountDecimal} ${asset.id}. Sign the profile again to include it.`
-              : `The signed profile carries a suggested amount of ${signedAmount} ${asset.id}, so the hosted iframe widget shows that instead of ${amountDecimal} ${asset.id}. Sign the profile again to change it.`
+              : `The signed profile carries a suggested amount of ${signedAmount} ${asset.id}, so the hosted iframe widget shows that instead of ${chosenAmount ? `${chosenAmount} ${asset.id}` : 'its own default (no amount chosen)'}. Sign the profile again to change it.`
           );
         }
       }
