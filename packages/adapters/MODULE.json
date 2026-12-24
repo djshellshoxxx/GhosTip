@@ -6,6 +6,7 @@
   "exports": [
     "URI_TEXT_FORBIDDEN",
     "WALLET_HANDOFF_NETWORK_NOTE",
+    "buildPaymentRequest",
     "cleanUriText",
     "createMaintainerPaymentRequest",
     "createPaymentRequest",

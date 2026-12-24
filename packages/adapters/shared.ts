@@ -218,6 +218,33 @@ export function memoNotCarriedWarning(networkName: string, memo: string | undefi
   );
 }
 
+/**
+ * The wallet request every adapter returns. The fields that read the same on every chain are filled here; each adapter
+ * passes only what is specific to its chain (`extra`: contract, memo, URI, copy-fallback flag) and its wallet action.
+ */
+export function buildPaymentRequest(
+  params: CreateRequestParams,
+  ctx: { net: { name: string }; recipient: string; amountDecimal: string },
+  extra: Partial<PaymentRequest> & Pick<PaymentRequest, 'copyFallbackRequired'>,
+  walletAction: WalletAction,
+  warnings: string[],
+  privacyLimits: string[]
+): PaymentRequest {
+  return {
+    schema: 'ghostip.wallet-request.v1',
+    assetId: params.assetId,
+    networkId: params.networkId,
+    networkName: ctx.net.name,
+    recipient: ctx.recipient,
+    amountAtomic: params.amountAtomic.toString(),
+    amountDecimal: ctx.amountDecimal,
+    ...extra,
+    walletAction,
+    warnings,
+    privacyLimits,
+  };
+}
+
 export function requireValidPairAndTarget(params: CreateRequestParams) {
   const pair = getSupportedPair(params.assetId, params.networkId);
   const net = getNetwork(params.networkId);
