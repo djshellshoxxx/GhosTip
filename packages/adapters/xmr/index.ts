@@ -3,6 +3,7 @@ import type { AssetId, ReceivingTarget, ValidationResult } from '../../registry/
 import {
   cleanUriText,
   encodeQueryParams,
+  memoNotCarriedWarning,
   requireValidPairAndTarget,
   type ChainAdapter,
   type CreateRequestParams,
@@ -31,6 +32,8 @@ export const xmrAdapter: ChainAdapter = {
       'Monero hides amounts and destination outputs on-chain, so public block explorers cannot confirm payment without a tx private key proof (check_tx_proof) or creator view key.',
       'Wait for 10 confirmations (~20 minutes) for spendable finality.',
     ];
+    const memoWarning = memoNotCarriedWarning(net.name, params.target.memo);
+    if (memoWarning) warnings.push(memoWarning);
 
     return {
       schema: 'ghostip.wallet-request.v1',

@@ -1,6 +1,7 @@
 import { SUPPORTED_PAIRS, validateAddressForPair, validateEvmAddress } from '../../registry/index.ts';
 import type { AssetId, ReceivingTarget, ValidationResult } from '../../registry/index.ts';
 import {
+  memoNotCarriedWarning,
   requireValidPairAndTarget,
   type ChainAdapter,
   type CreateRequestParams,
@@ -199,6 +200,8 @@ export const evmAdapter: ChainAdapter = {
       };
     }
 
+    const memoWarning = memoNotCarriedWarning(net.name, params.target.memo);
+    if (memoWarning) warnings.push(memoWarning);
     warnings.push(`Verify network (${net.name}, chainId ${chainId}) and recipient in your wallet before signing.`);
 
     return {

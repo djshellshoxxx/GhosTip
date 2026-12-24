@@ -3,6 +3,7 @@ import type { AssetId, ReceivingTarget, ValidationResult } from '../../registry/
 import {
   cleanUriText,
   encodeQueryParams,
+  memoNotCarriedWarning,
   requireValidPairAndTarget,
   type ChainAdapter,
   type CreateRequestParams,
@@ -41,6 +42,8 @@ export const utxoAdapter: ChainAdapter = {
         ? 'Dogecoin transactions are publicly visible on-chain. Wait for at least 6 confirmations for finality.'
         : 'Bitcoin supports RBF (Replace-By-Fee); unconfirmed 0-conf transactions can be replaced or double-spent. Wait for confirmations.',
     ];
+    const memoWarning = memoNotCarriedWarning(net.name, params.target.memo);
+    if (memoWarning) warnings.push(memoWarning);
 
     return {
       schema: 'ghostip.wallet-request.v1',

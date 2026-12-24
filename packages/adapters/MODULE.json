@@ -18,6 +18,8 @@
     "executeSolanaWalletPayment",
     "executeTronLinkPayment",
     "getAdapter",
+    "memoNotCarriedWarning",
+    "networkCarriesMemo",
     "parsePaymentUri",
     "requireValidPairAndTarget",
     "solanaAdapter",
