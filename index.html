@@ -378,8 +378,9 @@
                 <li><strong>XRP Ledger:</strong> a validated tx result with Destination, DestinationTag, ledger_index and meta.delivered_amount. Add "currentValidatedLedger" to count confirmations.</li>
                 <li><strong>Solana:</strong> the getTransaction result (or the whole JSON-RPC response), plus a top-level "confirmationStatus" from getSignatureStatuses.</li>
                 <li><strong>TRON:</strong> transaction info with id, "confirmations", receipt.result (or ret[0].contractRet) and, for TRC-20, trc20TransferInfo entries (contract_address, to_address, amount_str) or, for TRX, to_address and amount. GhosTip reads only these keys and does not translate other formats.</li>
+                <li><strong>Solana, TRON, XRP Ledger:</strong> native transfers look identical on mainnet and testnet and these results name no network, so the receipt carries a note that the network was not checked.</li>
                 <li><strong>Monero:</strong> cannot be verified here. Nothing public shows recipient or amount, and GhosTip never handles view keys or tx keys. Check in your own wallet.</li>
-                <li><strong>Any chain:</strong> hand-written evidence in the shape of the example below is recorded as you wrote it.</li>
+                <li><strong>Any other chain:</strong> hand-written evidence in the shape of the example below is recorded as you wrote it (except Monero, which is never verified here). A "caveat" field in pasted JSON is ignored.</li>
               </ul>
             </div>
           </details>
