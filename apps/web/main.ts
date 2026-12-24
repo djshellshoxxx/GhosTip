@@ -29,6 +29,7 @@ import {
   executeSolanaWalletPayment,
   executeTronLinkPayment,
   getAdapter,
+  networkCarriesMemo,
   parsePaymentUri,
   toSafeUriLabel,
   validateDestination,
@@ -498,6 +499,17 @@ const state: AppState = {
   replayGuard: new ReplayGuard(),
 };
 
+/**
+ * A number only means something for the coin it was typed for, so switching coin re-derives the default instead of
+ * carrying "100" (USDC) over to "100 ETH" (the widget does the same on a target change). The Studio field remembers
+ * which coin its text belongs to because imports and links change the coin without a change event.
+ */
+let studioAmountCoin: AssetId = 'BTC';
+
+function defaultDonateAmount(assetId: AssetId): string {
+  return getAsset(assetId)?.isStablecoin ? '10' : (assetId === 'DOGE' || assetId === 'XRP' || assetId === 'TRX') ? '5' : '0.01';
+}
+
 function isTargetSignedVerified(
   target: { assetId: AssetId; networkId: string; address: string; destinationTag?: string; requireDestinationTag?: boolean },
   name?: string,
@@ -589,6 +601,10 @@ function updateStudioContractInfo(): void {
   renderNetworkBadge($('studio-net-name'), $('studio-network-badge'), networkId);
 
   const amtInput = $<HTMLInputElement>('studio-default-amount');
+  if (studioAmountCoin !== assetId) {
+    studioAmountCoin = assetId;
+    delete amtInput.dataset.userEdited;
+  }
   if (amtInput.dataset.userEdited !== '1') {
     amtInput.value = getAsset(assetId)?.isStablecoin ? '10' : '0.01';
   }
@@ -1096,7 +1112,16 @@ function updateCheckoutReview(): void {
     code: Boolean(recipient.address),
   });
   if (recipient.destinationTag) rows.push({ label: 'Destination tag', value: recipient.destinationTag });
-  if (recipient.memo) rows.push({ label: 'Memo', value: recipient.memo });
+  // A memo the network cannot carry is shown as such in the draft and the locked review alike, never as if it were sent
+  // (the locked request has no memo for those networks, so the intent still remembers the one the target listed).
+  const carriesMemo = networkCarriesMemo(networkId);
+  const memoText = (carriesMemo || !locked) ? recipient.memo : lockedIntent?.creatorRecipient.memo;
+  if (memoText) {
+    rows.push({
+      label: 'Memo',
+      value: carriesMemo ? memoText : `Not included (${net.name} payments cannot carry a memo)`,
+    });
+  }
   if (pair.contractOrMint) rows.push({ label: 'Token contract', value: pair.contractOrMint, code: true });
   if (locked) {
     rows.push({
@@ -1178,6 +1203,33 @@ function setCheckoutContractDisplay(assetId: AssetId, networkId: string): void {
   hide(el, !pair?.contractOrMint);
 }
 
+/**
+ * A profile may list several different addresses for one coin and network, but the checkout pays exactly one. Say so
+ * (and name the others) instead of silently using the first, so the donor can ask the creator which one is meant.
+ */
+function updateCheckoutTargetNote(opts: { assetId: AssetId; networkId: string; address: string; destinationTag?: string } | undefined): void {
+  const noteEl = $('checkout-target-note');
+  const same = opts
+    ? state.profileTargets.filter((t) => t.assetId === opts.assetId && t.networkId === opts.networkId)
+    : [];
+  const isCurrent = (t: { address: string; destinationTag?: string }) =>
+    opts !== undefined && t.address === opts.address && (t.destinationTag ?? '') === (opts.destinationTag ?? '');
+  const others = same.some(isCurrent) ? same.filter((t) => !isCurrent(t)) : [];
+  if (!opts || others.length === 0) {
+    noteEl.textContent = '';
+    hide(noteEl);
+    return;
+  }
+  const label = (t: { address: string; destinationTag?: string }) =>
+    shortAddress(t.address) + (t.destinationTag ? ` (tag ${t.destinationTag})` : '');
+  const distinct = Array.from(new Set(others.map(label)));
+  noteEl.textContent =
+    `This profile lists ${distinct.length + 1} different ${opts.assetId} receiving addresses on ${getNetwork(opts.networkId)?.name ?? opts.networkId}. ` +
+    `This checkout uses ${label(opts)}; the profile also lists ${distinct.join(', ')}. ` +
+    'Ask the creator which address is the right one before you send.';
+  hide(noteEl, false);
+}
+
 function syncCheckoutTargetFromDropdown(): void {
   const assetId = $<HTMLSelectElement>('donate-asset').value as AssetId;
   const networkId = $<HTMLSelectElement>('donate-network').value;
@@ -1211,6 +1263,11 @@ function syncCheckoutTargetFromDropdown(): void {
     clearCheckoutPaymentState();
     $('checkout-sig-pill').textContent = 'UNSIGNED PREVIEW';
     $('checkout-sig-status').textContent = 'No validated target loaded for this asset/network yet.';
+    // The signer key vouches for the profile target that was just replaced, never for the unsigned fallback address.
+    $<HTMLInputElement>('checkout-sig-key').value = '';
+    hide($('checkout-sig-key-wrap'));
+    $('checkout-sig-key-status').textContent = '';
+    updateCheckoutTargetNote(undefined);
     $('checkout-address-display').textContent = `Enter a validated ${assetId} address in Creator Studio or load a creator profile containing ${assetId}.`;
     setCheckoutContractDisplay(assetId, networkId);
     updateCheckoutTagDisplay(undefined);
@@ -1245,6 +1302,7 @@ function loadCheckoutTarget(opts: AppState['activeCheckoutTarget']): void {
   $<HTMLSelectElement>('donate-network').value = opts.networkId;
 
   $('checkout-address-display').textContent = opts.address || 'No validated address loaded yet.';
+  updateCheckoutTargetNote(opts);
   setCheckoutContractDisplay(opts.assetId, opts.networkId);
   const tagVal = opts.address
     ? validateDestination(opts.assetId, opts.networkId, {
@@ -1325,6 +1383,9 @@ function renderMaintainerPaymentPanel(
   if (maintReq.destinationTag !== undefined) {
     panel.appendChild(mk('div', 'notice small-text', `Required Maintainer XRP Destination Tag: ${maintReq.destinationTag}`));
   }
+  if (maintReq.memo) {
+    panel.appendChild(mk('div', 'notice small-text', `Maintainer payment memo: ${maintReq.memo}`));
+  }
 
   const econ = getMaintainerEconomicAssessment(intent.assetId, intent.networkId);
   const notes = Array.from(
@@ -1338,15 +1399,28 @@ function renderMaintainerPaymentPanel(
   );
   for (const note of notes) panel.appendChild(mk('p', 'muted small-text', `• ${note}`));
 
-  const qrWrap = mk('div', 'qr-wrap');
-  mountSafeSvg(
-    qrWrap,
-    generateQrSvg(
-      maintReq.uri ?? maintReq.recipient,
-      `Maintainer support ${intent.assetId} QR for ${maintReq.networkName}`
-    )
+  // Same QR rule as the creator payment: a bare address never stands in for a payment that needs a tag, a memo or a
+  // mainnet wallet link, and an address-only QR is always captioned as such.
+  const qrChoice = selectQrPayload(maintReq);
+  const qrPlan = planQr(
+    !qrChoice.addressOnly,
+    getNetwork(intent.networkId)?.testnet === true,
+    maintReq.destinationTag,
+    maintReq.networkName,
+    maintReq.memo
   );
+  const qrWrap = mk('div', 'qr-wrap');
+  const qrCaption = mk('div', 'muted small-text');
+  qrCaption.id = 'maintainer-qr-caption';
+  if (qrPlan.kind === 'none') {
+    showNoQr(qrWrap, qrCaption, qrPlan.reason);
+  } else {
+    mountSafeSvg(qrWrap, generateQrSvg(qrChoice.payload, `Maintainer support ${intent.assetId} QR for ${maintReq.networkName}`));
+    qrWrap.querySelector('svg')?.setAttribute('aria-describedby', 'maintainer-qr-caption');
+    setQrCaption(qrCaption, qrChoice.payload, { addressOnly: qrChoice.addressOnly, destinationTag: maintReq.destinationTag });
+  }
   panel.appendChild(qrWrap);
+  panel.appendChild(qrCaption);
 
   const maintStatus = mk('p', 'muted small-text');
   maintStatus.setAttribute('role', 'status');
@@ -1366,6 +1440,22 @@ function renderMaintainerPaymentPanel(
     );
   });
   actions.appendChild(copyBtn);
+
+  // Everything the wallet needs besides the address gets its own copy button, like the creator payment above.
+  const extraCopies: Array<[string | undefined, string, string, string]> = [
+    [maintReq.destinationTag !== undefined ? String(maintReq.destinationTag) : undefined, 'Copy Maintainer Destination Tag', 'Maintainer destination tag copied. Enter it in the tag field of your wallet, exactly as shown.', 'maintainer destination tag'],
+    [maintReq.memo, 'Copy Maintainer Memo', 'Maintainer payment memo copied. Enter it in your wallet.', 'maintainer memo'],
+    [maintReq.amountDecimal, `Copy Maintainer Exact Amount (${maintReq.amountDecimal} ${maintReq.assetId})`, `Maintainer exact amount (${maintReq.amountDecimal} ${maintReq.assetId}) copied.`, 'maintainer exact amount'],
+  ];
+  for (const [value, label, okMsg, subject] of extraCopies) {
+    if (!value) continue;
+    const btn = mk('button', 'button small', label);
+    btn.type = 'button';
+    onClick(btn, async () => {
+      await copyWithFeedback(value, addrWrap, maintStatus, okMsg, subject);
+    });
+    actions.appendChild(btn);
+  }
 
   if (maintReq.uri && !maintReq.copyFallbackRequired) {
     const uriLink = mk('a', 'button small', 'Open Maintainer URI in Wallet');
@@ -2100,6 +2190,7 @@ function init(): void {
   on($('studio-require-tag'), 'change', validateStudioAddressLive);
   on($('studio-default-amount'), 'input', (e) => {
     (e.target as HTMLInputElement).dataset.userEdited = '1';
+    studioAmountCoin = studioAsset.value as AssetId;
     validateStudioAmountLive();
   });
   on($('studio-presets'), 'input', validateStudioPresetsLive);
@@ -2138,6 +2229,9 @@ function init(): void {
     const existing = state.profileTargets.find(
       (t) => t.assetId === assetId && t.networkId === networkId && t.address === check.normalizedAddress && t.destinationTag === tagStr
     );
+    const sameCoinOtherAddress = state.profileTargets.some(
+      (t) => t.assetId === assetId && t.networkId === networkId && (t.address !== check.normalizedAddress || t.destinationTag !== tagStr)
+    );
     if (!existing) {
       state.profileTargets.push({
         assetId,
@@ -2154,7 +2248,14 @@ function init(): void {
       renderStudioTargetsList();
       clearGeneratedOutputs();
     }
-    setStatus($('profile-crypto-status'), 'ok', `Multi-asset profile now has ${state.profileTargets.length} validated receiving address(es).`);
+    setStatus(
+      $('profile-crypto-status'),
+      sameCoinOtherAddress ? 'info' : 'ok',
+      `Multi-asset profile now has ${state.profileTargets.length} validated receiving address(es).` +
+        (sameCoinOtherAddress
+          ? ` Warning: it now lists more than one ${assetId} address on ${getNetwork(networkId)?.name ?? networkId}. Donors cannot tell them apart by name, and the checkout on this page uses only one of them. Keep one address per coin and network unless you have a reason.`
+          : '')
+    );
   });
 
   onClick($('generate-widget-btn'), handleGenerateWidget);
@@ -2519,6 +2620,10 @@ function init(): void {
   // Checkout listeners
   on(donateAsset, 'change', () => {
     populateNetworksForAsset(donateAsset.value as AssetId, donateNetwork);
+    // The amount in the field was typed (or picked from a preset) for the previous coin: never carry it over.
+    const amountInput = $<HTMLInputElement>('donate-amount');
+    amountInput.value = defaultDonateAmount(donateAsset.value as AssetId);
+    amountInput.removeAttribute('aria-invalid');
     syncCheckoutTargetFromDropdown();
   });
   on(donateNetwork, 'change', syncCheckoutTargetFromDropdown);
