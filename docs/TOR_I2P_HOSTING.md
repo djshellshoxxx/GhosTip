@@ -107,7 +107,7 @@ Browsers expose `crypto.subtle`, `navigator.clipboard` and `crypto.randomUUID` o
 | Ed25519 signing, key rotation, profile import/export, ZK proofs | works (pure JS, needs only `getRandomValues`) | works |
 | Copy buttons | clipboard API | text is selected with the message "Clipboard blocked; ... Ctrl+C / Cmd+C" (verified in Chromium, `tests/privacy/browser.test.mjs`) |
 | Encrypted IndexedDB vault, encrypted backup, supporter-message encryption | works | **fails closed**: nothing is written, nothing is downloaded, and the on-screen message names the cause (secure context required). Use the Standalone export, or run the Studio from `localhost` or https to create backups. |
-| "Copy Signed Share Link" | clipboard API | the link is displayed and selected so it can be copied by hand (verified in Chromium, `tests/privacy/browser.test.mjs`) |
+| "Copy Share Link" | clipboard API | the link is displayed and selected so it can be copied by hand (verified in Chromium, `tests/privacy/browser.test.mjs`) |
 
 `packages/privacy` ships a read-only probe for the UI: `probeCapabilities()`, `describeDegradation()`, `requireSubtleCrypto()`, `explainVaultError()`. It never writes any storage.
 

@@ -52,6 +52,10 @@ function notifyParentHeight(): void {
 
 function initWidget(): void {
   watchStatusRegions();
+  // The address bar can change without a page load (a pasted `#profile=` for someone else). Reload so the widget never
+  // keeps showing the previous creator's address next to a URL that names another: the new fragment goes through the
+  // same checks as a first visit. Registered first so the "no profile" and "rejected" states follow the URL too.
+  window.addEventListener('hashchange', () => location.reload());
   registerClipboard({
     available: () => typeof navigator.clipboard?.writeText === 'function',
     write: (text) => navigator.clipboard.writeText(text),

@@ -7,6 +7,7 @@
     "NO_URI_NOTE",
     "QR_ADDRESS_ONLY_CAPTION",
     "QR_QUIET_ZONE_MODULES",
+    "buildCheckoutLink",
     "escapeHtml",
     "escapeHtmlText",
     "escapeMarkdown",
@@ -20,6 +21,7 @@
     "selectQrPayload"
   ],
   "typeExports": [
+    "CheckoutLinkParts",
     "EmbedGeneratorInput",
     "GeneratedEmbeds",
     "QrPlan"
@@ -64,6 +66,7 @@
     "tests/privacy/markdown-render.test.mjs",
     "tests/unit/profile-embed.test.mjs",
     "tests/unit/qr-roundtrip.test.mjs",
+    "tests/unit/w10-share-links-embed.test.mjs",
     "tests/unit/w2-embed-hardening.test.mjs",
     "tests/unit/w2-qr-decode.test.mjs",
     "tests/unit/w2-qr-plan.test.mjs",

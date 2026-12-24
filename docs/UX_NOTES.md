@@ -126,9 +126,18 @@ clears the QR preview, not just the code box. Signing a profile does not withdra
 
 ## Share link
 
-"Copy Signed Share Link" never hands out a signed profile that no longer matches the form. If the address, tag, name or
+"Copy Share Link" never hands out a signed profile that no longer matches the form. If the address, tag, name or
 description changed since signing, it refuses and asks for "Sign & Download Profile JSON" again. Success text lists the addresses
 inside the link, even when the clipboard is blocked.
+
+The link starts with the Hosted Origin field, never with the address of the page the Studio runs on (a `file://` path or a LAN
+host would leak and could not work for donors). When that field is `.` (the page is not on https, `.onion` or `.i2p`), the
+link is only the `#...` part and the status says so.
+
+"Copy Payment Request Link" (Step 1, next to "Generate Widget") makes a plain, unsigned `#asset=...&network=...&to=...&amount=...`
+link. The donor's page shows who, which coin, which network and how much in "Review before you send", and the usual wallet
+link and copy buttons follow. The "payment link opened" banner says "NOT signed" for unsigned links and names the key for
+signed profile links. A link with an invalid amount or memo is refused, never half-loaded.
 
 ## Vault and storage errors
 

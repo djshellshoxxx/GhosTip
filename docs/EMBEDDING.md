@@ -68,7 +68,7 @@ One policy, `packages/profile/display-text.ts`, is used by the card, the hosted/
 
 ## Hosted-checkout link (fragment form)
 
-Links to the Studio-hosted checkout look like `<hostedOrigin>/#asset=XRP&network=xrpl%3Amainnet&to=<address>[&tag=<destination tag>]&amount=<amount>&name=<creator name>`. Everything after `#` stays in the visitor's browser, so the web server (GitHub Pages, an onion service or eepsite operator) sees only the request for the page. Links that were generated earlier in the query form (`?asset=...`) still work but are visible to the server. The fragment is still stored in the visitor's browser history.
+Links to the Studio-hosted checkout look like `<hostedOrigin>/#asset=XRP&network=xrpl%3Amainnet&to=<address>[&tag=<destination tag>][&requireTag=1][&amount=<amount>][&memo=<memo>][&name=<creator name>]`. Everything after `#` stays in the visitor's browser, so the web server (GitHub Pages, an onion service or eepsite operator) sees only the request for the page. Links that were generated earlier in the query form (`?asset=...`) still work but are visible to the server. The fragment is still stored in the visitor's browser history.
 
 ## QR codes
 
