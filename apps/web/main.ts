@@ -540,8 +540,11 @@ const state: AppState = {
  */
 let studioAmountCoin: AssetId = 'BTC';
 
-function defaultDonateAmount(assetId: AssetId): string {
-  return getAsset(assetId)?.isStablecoin ? '10' : (assetId === 'DOGE' || assetId === 'XRP' || assetId === 'TRX') ? '5' : '0.01';
+/** The checkout amount belongs to one coin: a different coin gets its own default, so "100" meant for USDC is never read as 100 ETH. */
+function resetDonateAmount(assetId: AssetId): void {
+  const el = $<HTMLInputElement>('donate-amount');
+  el.value = getAsset(assetId)?.isStablecoin ? '10' : (assetId === 'DOGE' || assetId === 'XRP' || assetId === 'TRX') ? '5' : '0.01';
+  setInvalid(el, false);
 }
 
 function isTargetSignedVerified(
@@ -1353,10 +1356,13 @@ function loadPayee(
   });
 }
 
-function loadCheckoutTarget(opts: AppState['payee']): void {
+function loadCheckoutTarget(opts: AppState['payee'], linkAmount?: string | null): void {
   clearCheckoutPaymentState();
   // Names and bios arrive from links, imported files and signed profiles: clean them once, here, before anything is shown.
   opts = { ...opts, name: cleanDisplayText(opts.name, 80) || 'Creator', bio: cleanDisplayText(opts.bio, 280) };
+  // Every way of loading a target ends here, so the amount follows the coin here: another coin resets it, then the link's amount (if any) wins.
+  if (opts.assetId !== state.payee.assetId) resetDonateAmount(opts.assetId);
+  if (linkAmount) $<HTMLInputElement>('donate-amount').value = linkAmount;
   state.payee = opts;
   $('checkout-creator-name').textContent = opts.name;
   $('checkout-creator-bio').textContent = opts.bio;
@@ -2041,7 +2047,6 @@ function hydrateFromUrl(changed = false): void {
         if (linkName) $<HTMLInputElement>('studio-name').value = linkName;
         clearGeneratedOutputs();
         withdrawRequestLink();
-        if (qAmount) $<HTMLInputElement>('donate-amount').value = qAmount;
         updateStudioContractInfo();
         if (qAsset === 'XRP') $<HTMLInputElement>('studio-require-tag').checked = qRequireTag;
         validateStudioAddressLive();
@@ -2055,7 +2060,7 @@ function hydrateFromUrl(changed = false): void {
           ...(qRequireTag ? { requireDestinationTag: true } : {}),
           ...(memo ? { memo } : {}),
           signedVerified: false,
-        });
+        }, qAmount);
         showLinkLoaded(linkName || 'Creator', qAsset, qNetwork, {
           ignoredTag,
           changed,
@@ -2885,9 +2890,7 @@ function init(): void {
   on(donateAsset, 'change', () => {
     populateNetworksForAsset(donateAsset.value as AssetId, donateNetwork);
     // The amount in the field was typed (or picked from a preset) for the previous coin: never carry it over.
-    const amountInput = $<HTMLInputElement>('donate-amount');
-    amountInput.value = defaultDonateAmount(donateAsset.value as AssetId);
-    setInvalid(amountInput, false);
+    resetDonateAmount(donateAsset.value as AssetId);
     syncCheckoutTargetFromDropdown();
   });
   on(donateNetwork, 'change', syncCheckoutTargetFromDropdown);

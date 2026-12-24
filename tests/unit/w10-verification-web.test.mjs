@@ -152,13 +152,13 @@ test('Solana JSON without any commitment info says how to add it instead of clai
 
 test('TRON transaction info (native TRX) goes through the TRON parser, not the EVM one', () => {
   const h = prepared('TRX', TRX_NET, TRX_ADDR);
-  verify(h, { id: 'd'.repeat(64), confirmations: 25, receipt: { result: 'SUCCESS' }, to_address: TRX_ADDR, amount: '10000' });
+  verify(h, { id: 'd'.repeat(64), confirmations: 25, receipt: { result: 'SUCCESS' }, to_address: TRX_ADDR, amount: '5000000' });
   assert.ok(!isErr(h), statusText(h));
   assert.match(statusText(h), /verified & recorded/);
-  assert.match(h.el('accounting-tbody').textContent, /0\.01 TRX \(1\)/);
+  assert.match(h.el('accounting-tbody').textContent, /5 TRX \(1\)/);
 
   const h2 = prepared('TRX', TRX_NET, TRX_ADDR);
-  verify(h2, { id: 'd'.repeat(64), receipt: { result: 'SUCCESS' }, to_address: TRX_ADDR, amount: '10000' });
+  verify(h2, { id: 'd'.repeat(64), receipt: { result: 'SUCCESS' }, to_address: TRX_ADDR, amount: '5000000' });
   assert.ok(isErr(h2));
   assert.match(statusText(h2), /confirmations/);
   assert.doesNotMatch(statusText(h2), /Missing or malformed transaction hash/);
