@@ -34,6 +34,8 @@ Full export lists (values and types) are in each `MODULE.json`; the tables show 
 | `ui` | Five-locale i18n, themes, accounting summaries and CSV exports, encrypted dashboard backup, `EncryptedLocalVault` (memory or IndexedDB) | `t`, `summarizeAccounting`, `exportReceiptsCsv`, `encryptDashboardState`, `EncryptedLocalVault`, `createIndexedDbVaultStorage` | core, registry, receipts | clock, random | `tests/unit/accounting-i18n.test.mjs` |
 | `zk` | secp256k1 Pedersen commitments, Schnorr opening/conservation proofs, tier/balance/reputation threshold proofs, LSAG anonymous voting, Merkle root, unqualified FHE gate | `createPedersenCommitment`, `prove*`/`verify*`, `proveAnonymousVote`, `buildMerkleRoot` | none (leaf) | random | `tests/unit/privacy-zk.test.mjs`, `tests/security/adversarial.test.mjs` |
 
+Studio verifier scope (Wave 10): the paste-evidence UI wires EVM, UTXO (BTC/DOGE), XRPL, Solana and TRON; Monero is never verified in the UI. All pasted evidence is self-attested and GhosTip contacts no chain.
+
 "Determinism" is the checker-verified set of nondeterminism sources a module reads: `clock` (`Date.now()` / `new Date()`) and `random` (WebCrypto `getRandomValues`, `randomUUID`, or noble key generation). "pure" means neither. Anything with `clock` or `random` accepts an injectable `nowMs` or explicit key material on its main entry points, but not on every function: see the individual `MODULE.json` `errors` and source before relying on reproducibility.
 
 ### 2.1 Inputs, outputs and error conditions
