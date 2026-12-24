@@ -30,6 +30,12 @@ export interface CreatorProfile {
   targets: CreatorTarget[];
   preferredAsset?: AssetId;
   presets?: string[];
+  /**
+   * The creator's suggested amount, in whole coin units of the preferred (first) target, e.g. "20". A display default only:
+   * the donor always sees and can change it. Optional and omitted when absent, which keeps profiles signed before this
+   * field existed byte-identical (same canonical JSON, same digest, same signature).
+   */
+  defaultAmountDecimal?: string;
   theme?: string;
   accentColor?: string;
   customDomain?: string;
@@ -221,6 +227,8 @@ export function sanitizePublicProfile(raw: Record<string, unknown>): CreatorProf
     customDomain = domStr;
   }
 
+  const amountRaw = typeof raw.defaultAmountDecimal === 'string' ? raw.defaultAmountDecimal.trim() : '';
+  const defaultAmountDecimal = amountRaw.length <= 40 && /^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(amountRaw) ? amountRaw : undefined;
   const themeClean = cleanDisplayTextStrict(raw.theme, 'theme', 32) || undefined;
   const privacyNoticeClean = cleanDisplayTextStrict(raw.privacyNotice, 'privacy notice', 280) || undefined;
   const accentClean = cleanText(raw.accentColor, 16);
@@ -235,6 +243,7 @@ export function sanitizePublicProfile(raw: Record<string, unknown>): CreatorProf
     presets: Array.isArray(raw.presets)
       ? raw.presets.filter((x): x is string => typeof x === 'string' && /^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(x.trim())).slice(0, 6)
       : undefined,
+    defaultAmountDecimal,
     theme: themeClean,
     accentColor: /^#[0-9a-fA-F]{6}$/.test(accentClean) ? accentClean : undefined,
     customDomain,

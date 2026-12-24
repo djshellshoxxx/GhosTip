@@ -33,6 +33,7 @@ export interface I18nStrings {
   preparePaymentBtn: string;
   copyAddressBtn: string;
   copyTagBtn: string;
+  partialTranslation: string;
 }
 
 const I18N_KEYS: readonly (keyof I18nStrings)[] = [
@@ -40,7 +41,7 @@ const I18N_KEYS: readonly (keyof I18nStrings)[] = [
   'privacyHeading', 'generateWidget', 'copyCode', 'downloadStandalone', 'maintainerNote',
   'nonCustodialNotice', 'verifyWalletWarning', 'supportCreator', 'addressValid', 'addressInvalid',
   'studioStep1', 'studioStep2', 'loadCheckout', 'preparePaymentHeading', 'reviewBeforeSend',
-  'preparePaymentBtn', 'copyAddressBtn', 'copyTagBtn',
+  'preparePaymentBtn', 'copyAddressBtn', 'copyTagBtn', 'partialTranslation',
 ];
 
 const I18N_ROWS: Readonly<Record<Locale, readonly string[]>> = {
@@ -69,6 +70,7 @@ const I18N_ROWS: Readonly<Record<Locale, readonly string[]>> = {
     'Prepare Verified Payment Request',
     'Copy Verified Public Address',
     'Copy Destination Tag',
+    'Only part of this page is translated: the section headings, the main buttons and the safety notices below. Everything else stays in English.',
   ],
   es: [
     'Apoya a creadores. Sin intermediarios.',
@@ -95,6 +97,7 @@ const I18N_ROWS: Readonly<Record<Locale, readonly string[]>> = {
     'Preparar solicitud verificada',
     'Copiar dirección pública verificada',
     'Copiar etiqueta de destino',
+    'Solo una parte de esta página está traducida: los títulos de sección, los botones principales y los avisos de seguridad de abajo. El resto sigue en inglés.',
   ],
   fr: [
     'Soutenez les créateurs. Pas les intermédiaires.',
@@ -121,6 +124,7 @@ const I18N_ROWS: Readonly<Record<Locale, readonly string[]>> = {
     'Préparer la demande vérifiée',
     'Copier l’adresse publique vérifiée',
     'Copier le tag de destination',
+    'Seule une partie de cette page est traduite : les titres de section, les boutons principaux et les avis de sécurité ci-dessous. Le reste reste en anglais.',
   ],
   de: [
     'Unterstütze Kreative. Keine Gatekeeper.',
@@ -147,6 +151,7 @@ const I18N_ROWS: Readonly<Record<Locale, readonly string[]>> = {
     'Geprüfte Zahlungsanfrage erstellen',
     'Geprüfte öffentliche Adresse kopieren',
     'Destination-Tag kopieren',
+    'Nur ein Teil dieser Seite ist übersetzt: die Abschnittsüberschriften, die wichtigsten Schaltflächen und die Sicherheitshinweise unten. Alles andere bleibt Englisch.',
   ],
   ja: [
     'クリエイターを直接支援。仲介者なし。',
@@ -173,6 +178,7 @@ const I18N_ROWS: Readonly<Record<Locale, readonly string[]>> = {
     '検証済み支払いリクエストを作成',
     '検証済み公開アドレスをコピー',
     '宛先タグをコピー',
+    'このページは一部のみ翻訳されています：セクション見出し、主なボタン、下の安全上の注意。それ以外は英語のままです。',
   ],
 };
 

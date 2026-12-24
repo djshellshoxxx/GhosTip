@@ -41,6 +41,8 @@ export interface GeneratedEmbeds {
   normalizedAddress: string;
   contractOrMint?: string;
   destinationTag?: number;
+  /** The memo every format carries (card, Markdown, standalone, poster, hosted link, iframe profile); absent when the target has none or its network cannot carry one. */
+  memo?: string;
   walletUri?: string;
   qrSvg: string;
   /**
@@ -310,12 +312,19 @@ export function generateQrSvg(payload: string, ariaLabel = 'Cryptocurrency payme
   );
 }
 
+/**
+ * A creator badge as a plain picture. It carries NO signature of its own: anyone can edit the text of an SVG, so it proves
+ * nothing by itself. For a verified-signed profile it prints the signer key fingerprint so a reader can compare it with the
+ * key the creator publishes elsewhere (`keyFingerprint`, e.g. "ab12cd34…ef56ab78"); without a fingerprint nothing is printed
+ * that the image could not back up beyond the existing label.
+ */
 export function generateSignedBadgeSvg(input: {
   creatorName: string;
   assetId: AssetId;
   networkName: string;
   verifiedSigned: boolean;
   accentColor?: string;
+  keyFingerprint?: string;
 }): string {
   refuseSecretText(input.creatorName, 'creator name');
   const name = escapeHtmlText(Array.from(normalizeInlineText(input.creatorName ?? 'Creator')).slice(0, 36).join(''));
@@ -324,10 +333,12 @@ export function generateSignedBadgeSvg(input: {
   const accent = sanitizeHexColor(input.accentColor, '#88ebbf');
   const badgeInk = pickContrastInk(accent);
   const statusColor = contrastRatio(accent, '#0d1c22') >= 4.5 ? accent : '#88ebbf';
-  const statusLabel = input.verifiedSigned ? 'ED25519 SIGNED CREATOR' : 'CRYPTO SUPPORT TARGET';
-  const aria = `${name} — ${asset} on ${network} (${statusLabel})`;
+  const fingerprint = input.verifiedSigned && /^[0-9a-f]{4,20}(?:…[0-9a-f]{4,20})?$/.test(input.keyFingerprint ?? '') ? input.keyFingerprint : undefined;
+  const statusLabel = (input.verifiedSigned ? 'ED25519 SIGNED CREATOR' : 'CRYPTO SUPPORT TARGET') + (fingerprint ? ` · KEY ${fingerprint}` : '');
+  const aria = `${name} — ${asset} on ${network} (${statusLabel}). Picture only, not verifiable by itself.`;
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="380" height="72" viewBox="0 0 380 72" role="img" aria-label="${aria}">` +
+    `<desc>This picture carries no signature and can be edited by anyone. Check the key fingerprint against the creator's signed profile.</desc>` +
     `<rect x="1" y="1" width="378" height="70" rx="12" fill="#0d1c22" stroke="${accent}" stroke-width="2"/>` +
     `<rect x="14" y="16" width="40" height="40" rx="10" fill="${accent}"/>` +
     `<text x="34" y="43" text-anchor="middle" font-family="system-ui,sans-serif" font-size="22" font-weight="900" fill="${badgeInk}">G</text>` +
@@ -412,6 +423,9 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
     `to=${encodeRfc3986(normalizedAddress)}`,
   ];
   if (destinationTag !== undefined) queryParts.push(`tag=${encodeRfc3986(String(destinationTag))}`);
+  // The hosted checkout link is the only wallet handoff on networks without a payment URI (XRP, TRON), exactly where a memo
+  // matters, so it must carry the memo the card shows. The app validates it again when the link is opened.
+  if (renderedMemo) queryParts.push(`memo=${encodeRfc3986(renderedMemo)}`);
   if (amountDecimal) queryParts.push(`amount=${encodeRfc3986(amountDecimal)}`);
   queryParts.push(`name=${encodeRfc3986(creatorName)}`);
   // Fragment form: a `#...` fragment is never sent in the HTTP request line, so the receiving address, amount and name
@@ -521,6 +535,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
     return tv.embeddedDestinationTag !== undefined ? String(tv.embeddedDestinationTag) : t.destinationTag;
   };
   let profilePayloadForHash: Record<string, unknown>;
+  const extraWarnings: string[] = [];
   if (input.signedProfile) {
     const check = verifySignedProfile(input.signedProfile);
     if (!check.valid) {
@@ -535,6 +550,24 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
     );
     if (matchesPrimary) {
       profilePayloadForHash = input.signedProfile as unknown as Record<string, unknown>;
+      // A signed profile is frozen: the hosted widget shows the amount that was signed (or its own default when none was), not the form's.
+      const signedProfileBody = input.signedProfile.profile;
+      if ((signedProfileBody.preferredAsset ?? signedProfileBody.targets[0]?.assetId) === asset.id) {
+        const signedAmount = signedProfileBody.defaultAmountDecimal;
+        let sameAmount = false;
+        try {
+          sameAmount = signedAmount !== undefined && parseDecimalToAtomic(signedAmount, pair.decimals) === amountAtomic;
+        } catch {
+          sameAmount = false;
+        }
+        if (!sameAmount) {
+          extraWarnings.push(
+            signedAmount === undefined
+              ? `The signed profile carries no suggested amount, so the hosted iframe widget opens with its own built-in default instead of ${amountDecimal} ${asset.id}. Sign the profile again to include it.`
+              : `The signed profile carries a suggested amount of ${signedAmount} ${asset.id}, so the hosted iframe widget shows that instead of ${amountDecimal} ${asset.id}. Sign the profile again to change it.`
+          );
+        }
+      }
     } else {
       throw new Error('Supplied signedProfile does not contain the currently validated receiving address.');
     }
@@ -582,6 +615,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
       targets,
       preferredAsset: asset.id,
       presets: input.presets,
+      defaultAmountDecimal: amountDecimal,
       accentColor,
       theme: input.theme,
       updatedAtIso: input.updatedAtIso ?? '2026-12-09T00:00:00Z',
@@ -776,11 +810,12 @@ code{display:block;padding:12px;background:#f3f5f5;border:1px solid #bbb;border-
     normalizedAddress,
     contractOrMint: pair.contractOrMint,
     destinationTag,
+    memo: renderedMemo || undefined,
     walletUri: paymentReq.uri,
     qrSvg,
     qrAddressOnly: qrPlan.kind !== 'payload',
     qrPlan,
-    warnings: paymentReq.warnings,
+    warnings: [...paymentReq.warnings, ...extraWarnings],
     plainHtmlButton,
     styledHtmlCard,
     wordpressBlock,

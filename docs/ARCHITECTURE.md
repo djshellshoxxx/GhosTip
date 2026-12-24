@@ -27,7 +27,7 @@ flowchart TD
 apps/web/                   creator studio, multi-asset signed widget, donor checkout (#maintainer-payment-panel, send locks), URI inspector, IDB vault UI
 packages/core/              typed domain, state machines, pure-BigInt atomic & informational FX arithmetic, below-dust maintainer fail-closed guard
 packages/profile/           signed portable profiles, strict canonicalJson equality check, key rotation chains (<= 32), prototype-safe URL hash codec
-packages/embed/             all 7 copy-paste embed modes, RFC 3986 escaping, WCAG pickContrastInk, offline SVG QR, poster HTML, signed SVG badge
+packages/embed/             all 7 copy-paste embed modes, RFC 3986 escaping, WCAG pickContrastInk, offline SVG QR, poster HTML, creator SVG badge (a plain picture, no signature of its own)
 packages/registry/          CAIP-2-style chains (xrpl:/monero:/tron: namespaces are GhosTip-defined), stablecoin allowlists, ASSET_DUST_MIN_ATOMIC, getMaintainerEconomicAssessment, decodeXrpCanonicalAccount, xpub curve checks
 packages/adapters/          UTXO (BTC/DOGE), EVM (ETH/BNB/ERC20), XMR, SOL/SPL, XRP, TRX/TRC20, strict URI parser (BIP70 r= & MAX_UINT256 guards)
 packages/receipts/          6 read-only RPC parsers (Solana v0 loadedAddresses, TRON ret[0], EVM tx.hash, XRPL Payment/delivered_amount), ReplayGuard, AES-GCM

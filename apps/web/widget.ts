@@ -289,11 +289,26 @@ function initWidget(): void {
       copyTagBtn.classList.add('hidden');
     }
 
-    const defaultDec = asset?.isStablecoin
+    const isPrimaryOrPreferred = profile.preferredAsset
+      ? target.assetId === profile.preferredAsset
+      : (Number(selectEl.value) || 0) === 0;
+    const dustFloor = ASSET_DUST_MIN_ATOMIC[target.assetId] ?? 0n;
+    // The creator's suggested amount (when the profile carries one) applies to the preferred coin only, like the presets.
+    let creatorAmount: string | undefined;
+    if (isPrimaryOrPreferred && profile.defaultAmountDecimal) {
+      try {
+        if (parseAmountAtomic(profile.defaultAmountDecimal, pair.decimals, target.assetId, target.networkId) >= dustFloor) {
+          creatorAmount = profile.defaultAmountDecimal;
+        }
+      } catch {
+        creatorAmount = undefined;
+      }
+    }
+    const defaultDec = creatorAmount ?? (asset?.isStablecoin
       ? '10'
       : (target.assetId === 'DOGE' || target.assetId === 'XRP' || target.assetId === 'TRX')
         ? '5'
-        : '0.01';
+        : '0.01');
     if (resetAmount || amountInput.dataset.userEdited !== '1') {
       amountInput.value = defaultDec;
     }
@@ -304,10 +319,6 @@ function initWidget(): void {
       : (target.assetId === 'DOGE' || target.assetId === 'XRP' || target.assetId === 'TRX')
         ? ['1', '5', '25', '100']
         : ['0.005', '0.01', '0.05', '0.1'];
-    const isPrimaryOrPreferred = profile.preferredAsset
-      ? target.assetId === profile.preferredAsset
-      : (Number(selectEl.value) || 0) === 0;
-    const dustFloor = ASSET_DUST_MIN_ATOMIC[target.assetId] ?? 0n;
     const validProfilePresets = (profile.presets ?? []).filter((p) => {
       try {
         return parseAmountAtomic(p, pair.decimals, target.assetId, target.networkId) >= dustFloor;
