@@ -28,6 +28,9 @@ export function bundle(entryRel) {
   return cache.get(entryRel);
 }
 
+/** The seven Studio code tabs; a test switches with h.click(`tab-${id}`) after "Generate Widget", as a person does. */
+export const EMBED_TABS = ['styledHtmlCard', 'plainHtmlButton', 'wordpressBlock', 'markdownReadme', 'hugoJekyllSnippet', 'iframeWidget', 'standaloneHtmlFile'];
+
 export const appSource = () => bundle('apps/web/main.ts');
 export const widgetSource = () => bundle('apps/web/widget.ts');
 
@@ -167,7 +170,11 @@ export function createHarness(
   const document = {
     getElementById: (id) => el(id),
     querySelector: () => null,
-    querySelectorAll: () => [],
+    querySelectorAll: (sel) => (sel === '[data-embed-tab]' ? EMBED_TABS.map((tab) => {
+      const tabEl = el(`tab-${tab}`);
+      tabEl.dataset.embedTab = tab;
+      return tabEl;
+    }) : []),
     createElement: (tag) => makeEl(`<${tag}:${++anonSeq}>`),
     createTextNode: (t) => ({ textContent: String(t) }),
     createElementNS: () => makeEl(`<ns:${++anonSeq}>`),

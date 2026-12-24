@@ -113,12 +113,17 @@ test('a memo that was not signed is never shown as verified', () => {
     assert.equal(checkout(h).verified, true, 'the signed target itself stays verified when loaded from the form');
     h.setHash(hashFor(alice([{ ...T.SOL, memo: 'EVIL-999' }, T.BTC])));
     assert.equal(checkout(h).verified, false);
-    h.click('apply-checkout-btn');
-    assert.match(uri(h), /EVIL-999/);
-    assert.equal(checkout(h).verified, false, 'Load into Donor Checkout');
     pickCoin(h, 'BTC');
+    assert.equal(checkout(h).verified, false, 'an unsigned link is never covered by the signature opened before');
     pickCoin(h, 'SOL');
     assert.equal(checkout(h).verified, false, 'coin menu round trip');
+    assert.match(prepare(h), /prepared/);
+    assert.match(uri(h), /EVIL-999/);
+    // Loaded from the Studio it is the listed target with the memo that was signed.
+    h.click('apply-checkout-btn');
+    assert.doesNotMatch(uri(h), /EVIL-999/);
+    assert.equal(/memo=alice-1/.test(uri(h)), memo !== undefined);
+    assert.equal(checkout(h).verified, true, 'Load into Donor Checkout');
   }
 });
 

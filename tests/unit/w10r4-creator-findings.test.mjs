@@ -102,6 +102,10 @@ test('I1: a memo that only a link carried is not signed until the creator adds t
   h.click('sign-profile-btn');
   assert.equal(signed(h).profile.targets[0].memo, undefined);
   assert.match(text(h, 'profile-crypto-status'), /memo "EVIL-999" is not in your target list, so it was NOT signed/);
+  // The address is in the creator's list now, without a memo: that entry stands until the creator removes it.
+  h.click('add-target-btn');
+  assert.doesNotMatch(chips(h)[0], /EVIL-999/);
+  removeChip(h, 0);
   h.click('add-target-btn');
   assert.match(chips(h)[0], /\[Memo EVIL-999\]/);
   assert.equal(chips(h).length, 1);

@@ -499,6 +499,8 @@ interface AppState {
     destinationTag?: string;
     requireDestinationTag?: boolean;
     memo?: string;
+    /** See `source`. */
+    link?: SignedCreatorProfile | null | undefined;
   };
   intent: DonationIntent | null;
   lastReq: PaymentRequest | null;
@@ -566,33 +568,38 @@ const payeeTag = (t: CreatorTarget): string =>
  * list, first match first. It is transient: what the creator owns is state.targets and state.signed, and those two alone
  * are published, signed and saved. A payment link somebody sent fills this list (and the form) but never those two.
  * No name means "added by hand": the target belongs to whatever name the form shows.
+ * `link` is set only for what an opened link brought without it becoming the creator's: the signed profile the link carried,
+ * or null for an unsigned one. The checkout judges such a payee by the link's own signature, never by the creator's.
  */
-let source: Array<{ t: CreatorTarget; name?: string; bio?: string; amount?: string | undefined }> = [];
-const sourceTargets = (): CreatorTarget[] => source.map((o) => o.t);
-const sourceFrom = (targets: readonly CreatorTarget[], name: string, bio: string, amount?: string): typeof source =>
-  targets.map((t, i) => ({ t, name, bio, amount: i ? undefined : amount }));
+let source: Array<{ t: CreatorTarget; name?: string; bio?: string; amount?: string | undefined; link?: SignedCreatorProfile | null | undefined }> = [];
+const sourceFrom = (targets: readonly CreatorTarget[], name: string, bio: string, amount?: string, link?: SignedCreatorProfile | null): typeof source =>
+  targets.map((t, i) => ({ t, name, bio, amount: i ? undefined : amount, link }));
 
-/** True only when the signed profile covers everything shown: name, description, address, tag and memo. */
-function isTargetSignedVerified(target: CreatorTarget, name: string, bio: string): boolean {
-  const signed = state.signed;
+/**
+ * The payee an opened link put into the form, kept for its memo alone. It ends when the form shows another payee at any
+ * creator action, and when the creator removes a target that holds a memo for it.
+ */
+let linkForm: CreatorTarget | null = null;
+
+const sameTagRule = (a: CreatorTarget, b: CreatorTarget): boolean => !a.requireDestinationTag === !b.requireDestinationTag;
+/** Same payee, memo and require-tag rule: nothing a donor would be told differs. */
+const sameTarget = (a: CreatorTarget, b: CreatorTarget): boolean => samePayee(a, b) && (a.memo ?? '') === (b.memo ?? '') && sameTagRule(a, b);
+
+/** True only when the signed profile covers everything shown: name, description, address, tag, tag rule and memo. */
+function isTargetSignedVerified(target: CreatorTarget, name: string, bio: string, signed = state.signed): boolean {
   return (
     !!signed &&
     cleanDisplayText(signed.profile.name, 80) === cleanDisplayText(name, 80) &&
     cleanDisplayText(signed.profile.bio, 280) === cleanDisplayText(bio, 280) &&
-    signed.profile.targets.some(
-      (t) =>
-        samePayee(t, target) &&
-        (t.memo ?? '') === (target.memo ?? '') &&
-        (target.requireDestinationTag === undefined || Boolean(t.requireDestinationTag) === target.requireDestinationTag)
-    ) &&
+    signed.profile.targets.some((t) => sameTarget(t, target)) &&
     verifySignedProfile(signed).valid // last: it is by far the slowest check
   );
 }
 
-/** False once a target was added to or removed from the creator's list after signing: the signed copy is then an older list. */
+/** False once a target was added to, changed in or removed from the creator's list after signing: the signed copy is then an older list. */
 const signedListCurrent = (): boolean => {
   const listed = state.signed?.profile.targets ?? [];
-  return listed.length === state.targets.length && listed.every((t) => state.targets.some((o) => samePayee(o, t) && (o.memo ?? '') === (t.memo ?? '')));
+  return listed.length === state.targets.length && listed.every((t) => state.targets.some((o) => sameTarget(o, t)));
 };
 
 /** What the Studio pre-fills in the suggested-amount field for a coin. It is a placeholder, not a choice the creator made. */
@@ -622,14 +629,11 @@ const ownChain = (): SignedCreatorProfile['rotations'] =>
   ownSigned && ownSigned.publicKeyHex === state.keys?.publicKeyHex ? ownSigned.rotations : [];
 
 /**
- * The receiving target the Studio form describes. The form has no memo field: a memo only exists on a target that came
- * from a link or profile, and travels while the form still shows exactly that payee. `from` says who is asked for it, in
- * order: by default the creator's own list, then the opened link. Signing asks the creator's own list alone.
+ * The receiving target the Studio form describes, for everything the creator makes from it. The form has no memo field: when the
+ * creator's own list holds this payee, its memo there counts, also when there is none. Only for a payee the list does not hold does
+ * the memo of the opened link come along (signing leaves even that one out, see there).
  */
-function studioTarget(
-  check: { normalizedAddress: string; destinationTag?: number | undefined },
-  from = [...state.targets, ...sourceTargets()]
-): CreatorTarget {
+function studioTarget(check: { normalizedAddress: string; destinationTag?: number | undefined }): CreatorTarget {
   const assetId = $<HTMLSelectElement>('studio-asset').value as AssetId;
   const target: CreatorTarget = {
     assetId,
@@ -638,12 +642,17 @@ function studioTarget(
     destinationTag: check.destinationTag?.toString(),
     ...reqTag(studioRequireTag(assetId)),
   };
-  const memo = from.find((t) => samePayee(t, target))?.memo;
+  if (linkForm && !samePayee(linkForm, target)) linkForm = null;
+  const memo = (ownEntry(target) ?? linkForm)?.memo;
   return memo ? { ...target, memo } : target;
 }
+const ownEntry = (target: CreatorTarget): CreatorTarget | undefined => state.targets.find((t) => samePayee(t, target));
 
-/** For the checkout, the request link and "Add target": the payee as opened, so a link's memo comes along. */
-const openedTarget = (check: Parameters<typeof studioTarget>[0]): CreatorTarget => studioTarget(check, [...sourceTargets().filter((t) => t.memo), ...state.targets]);
+/** Says that the opened link's memo was not used for `target`, and which one was; '' when there is nothing to say. */
+const memoNote = (target: CreatorTarget): string =>
+  linkForm?.memo && samePayee(linkForm, target) && linkForm.memo !== target.memo
+    ? ` The opened link's memo "${linkForm.memo}" was ignored: ${target.memo ? `your own memo "${target.memo}" is used.` : 'your own target list has this address without a memo, so none is used.'}`
+    : '';
 
 const describeTarget = (t: CreatorTarget): string =>
   `${t.assetId} (${netNameOf(t.networkId)}): ${t.address}` +
@@ -672,7 +681,9 @@ function renderStudioTargetsList(): void {
     rmBtn.type = 'button';
     onClick(rmBtn, () => {
       state.targets.splice(i, 1);
-      source = source.filter((o) => o.t !== tgt);
+      // By payee, not by object: "Load into Donor Checkout" puts a copy there. Its memo goes with it, a link's as well.
+      source = source.filter((o) => !samePayee(o.t, tgt));
+      if (tgt.memo && linkForm && samePayee(linkForm, tgt)) linkForm = null;
       renderStudioTargetsList();
       withdrawOutputs('You removed a target');
     });
@@ -1024,6 +1035,7 @@ function handleGenerateWidget(): void {
       `Validated ${embeds.assetId} on ${embeds.networkName}. All 7 embed formats and offline SVG QR ready` +
         (useSigned ? ' (Ed25519 Signed).' : ' (Unsigned Preview).') +
         ' Review the summary, then copy your code.' +
+        memoNote(target) +
         sameCoinWarning(target)
     );
   } catch (err) {
@@ -1302,7 +1314,7 @@ function setCheckoutContractDisplay(assetId: AssetId, networkId: string): void {
  */
 function updateCheckoutTargetNote(opts: CreatorTarget): void {
   const noteEl = $('checkout-target-note');
-  const same = sourceTargets().filter((t) => state.targets.includes(t) && t.assetId === opts.assetId && t.networkId === opts.networkId);
+  const same = source.filter((o) => o.link !== undefined || state.targets.includes(o.t)).map((o) => o.t).filter((t) => t.assetId === opts.assetId && t.networkId === opts.networkId);
   const isCurrent = (t: CreatorTarget) => samePayee(t, opts);
   const others = same.some(isCurrent) ? same.filter((t) => !isCurrent(t)) : [];
   if (others.length === 0) {
@@ -1326,7 +1338,7 @@ function syncCheckoutTargetFromDropdown(): void {
   const typed = amountTyped();
   const o = source.find(({ t }) => t.assetId === assetId && t.networkId === networkId);
   if (!o) loadCheckoutTarget({ assetId, networkId, address: '' }, '', '');
-  else if (o.name !== undefined) loadCheckoutTarget(o.t, o.name, o.bio ?? '', o.amount);
+  else if (o.name !== undefined) loadCheckoutTarget(o.t, o.name, o.bio ?? '', o.amount, o.link);
   else {
     const { name, bio } = validateStudioTextFields().ok ? studioText() : { name: '', bio: '' };
     loadCheckoutTarget(o.t, name, bio);
@@ -1341,10 +1353,11 @@ function syncCheckoutTargetFromDropdown(): void {
  *   typed, but only while the payee stays the same. Everything else gets the coin's default.
  * - the banner about the link before is withdrawn as soon as the checkout shows another payee, name or signature state.
  * - evidence checked for the request before goes with that request.
- * - "verified" is worked out here from the signed profile, never passed in.
+ * - "verified" is worked out here, from the creator's signed profile or, for a payee of an opened link, from that link's own
+ *   (`link`, see `source`); it is never passed in.
  * An empty address means no target is known for this coin and network.
  */
-function loadCheckoutTarget(t: CreatorTarget, name: string, bio: string, amount?: string): void {
+function loadCheckoutTarget(t: CreatorTarget, name: string, bio: string, amount?: string, link?: SignedCreatorProfile | null): void {
   clearCheckoutPaymentState();
   setStatus($('evidence-status'), 'muted', '');
   $('evidence-output').textContent = '';
@@ -1352,9 +1365,10 @@ function loadCheckoutTarget(t: CreatorTarget, name: string, bio: string, amount?
   const before = state.payee;
   const reset = amount !== undefined || !samePayee(t, before);
   if (reset) resetDonateAmount(t.assetId, amount);
-  const signerKey = isTargetSignedVerified(t, name, bio) ? state.signed!.publicKeyHex : '';
+  const signer = link === undefined ? state.signed : link;
+  const signerKey = isTargetSignedVerified(t, name, bio, signer) ? signer!.publicKeyHex : '';
   // Names and bios arrive from links, imported files and signed profiles: clean them once, here, before anything is shown.
-  const opts = (state.payee = { ...t, name: cleanDisplayText(name, 80) || 'Creator', bio: cleanDisplayText(bio, 280) });
+  const opts = (state.payee = { ...t, name: cleanDisplayText(name, 80) || 'Creator', bio: cleanDisplayText(bio, 280), link });
   // Hidden, not emptied: a text change here would be spoken before the other messages, and the new banner drowned by them.
   if (reset || opts.name !== before.name || opts.bio !== before.bio || signerKey !== $<HTMLInputElement>('checkout-sig-key').value) hide($('link-loaded'));
   $('checkout-creator-name').textContent = opts.name;
@@ -1385,7 +1399,7 @@ function loadCheckoutTarget(t: CreatorTarget, name: string, bio: string, amount?
 function refreshSignature(): void {
   const p = state.payee;
   const key = $<HTMLInputElement>('checkout-sig-key').value;
-  if (key && !(key === state.signed!.publicKeyHex && isTargetSignedVerified(p, p.name, p.bio))) loadCheckoutTarget(p, p.name, p.bio);
+  if (key && !p.link && !(key === state.signed!.publicKeyHex && isTargetSignedVerified(p, p.name, p.bio))) loadCheckoutTarget(p, p.name, p.bio);
 }
 
 const UNCONFIRMED_BRIDGE_NOTE =
@@ -1584,7 +1598,7 @@ function loadStudioPayee(): boolean {
   // The amount the creator chose in the form comes along, as it does in the request link. With none chosen only a number
   // the donor typed for this very payee stays, never one an earlier load put there.
   const amount = studioSuggestedAmount();
-  const t = openedTarget(check);
+  const t = studioTarget(check);
   const { name: typedName, bio } = studioText();
   const name = typedName || 'Independent Creator';
   // The coin menu comes back to this payee, not to an older address for the same coin.
@@ -1697,7 +1711,8 @@ function handleBuildPaymentRequest(): void {
       statusEl,
       'ok',
       `Payment intent ${intent.intentId} prepared (${req.amountDecimal} ${assetId} on ${req.networkName}${testnetNet ? ', TESTNET' : ''}). ` +
-        (req.uri ? 'Confirm recipient in your wallet before signing.' : 'This network has no wallet link: copy the address manually, then confirm the recipient in your wallet before signing.')
+        (req.uri ? 'Confirm recipient in your wallet before signing.' : 'This network has no wallet link: copy the address manually, then confirm the recipient in your wallet before signing.') +
+        memoNote(state.payee)
     );
   } catch (err) {
     const msg = errMsg(err, 'Could not build payment request.');
@@ -1827,12 +1842,13 @@ const LINK_BIO =
 /**
  * Switches the Studio form, the links and the checkout to the payee of a link, profile, import or vault. Every field is
  * written, also when this source leaves it out, so nothing of the payee before survives.
- * `linkAmount` is given for a plain payment link only ('' when the link names no amount). Such a link is somebody else's
- * word: it leaves the creator's own target list and signed profile alone, so it can never be published, signed or saved
- * with them. A profile, import or vault is the creator's working copy and replaces both.
+ * `linkAmount` is given for a plain payment link only ('' when the link names no amount). `keep`: such a link is somebody else's
+ * word, so it leaves the creator's own target list and signed profile alone and can never be published, signed or saved with
+ * them. The same goes for a profile link when the creator already holds a list or a signed profile (see hydrateProfileLink).
+ * An import, a vault, and a profile link opened where there is nothing to lose are the working copy and replace both.
  * Returns the suggested amount when it applies (for the banner).
  */
-function applyImportedProfile(prof: Pick<CreatorProfile, 'name' | 'bio' | 'targets'> & Partial<CreatorProfile>, signed: SignedCreatorProfile | null, linkAmount?: string): string {
+function applyImportedProfile(prof: Pick<CreatorProfile, 'name' | 'bio' | 'targets'> & Partial<CreatorProfile>, signed: SignedCreatorProfile | null, linkAmount?: string, keep = linkAmount !== undefined): string {
   const first = prof.targets[0];
   if (!first) throw new Error('This profile lists no receiving address.');
   const { assetId, networkId } = first;
@@ -1844,15 +1860,17 @@ function applyImportedProfile(prof: Pick<CreatorProfile, 'name' | 'bio' | 'targe
   } catch {
     // Not an amount for this coin: the profile counts as having none.
   }
-  const own = linkAmount === undefined;
-  withdrawOutputs(`A ${own ? 'profile' : 'payment link'} was loaded into the form`);
+  const bio = linkAmount === undefined ? prof.bio : LINK_BIO;
+  withdrawOutputs(`A ${keep ? 'payment link' : 'profile'} was loaded into the form`);
   newIdentityAck = '';
-  if (own) {
+  linkForm = keep ? first : null;
+  if (!keep) {
     state.signed = signed;
     state.targets = [...prof.targets];
     renderStudioTargetsList();
   }
-  source = sourceFrom(prof.targets, prof.name, own ? prof.bio : LINK_BIO, amount);
+  const link = keep ? signed : undefined;
+  source = sourceFrom(prof.targets, prof.name, bio, amount, link);
 
   $<HTMLInputElement>('studio-name').value = cleanDisplayText(prof.name, 80) || 'Independent Creator';
   $<HTMLTextAreaElement>('studio-bio').value = cleanDisplayText(prof.bio, 280);
@@ -1874,7 +1892,7 @@ function applyImportedProfile(prof: Pick<CreatorProfile, 'name' | 'bio' | 'targe
   validateStudioAmountLive();
   validateStudioPresetsLive();
   validateStudioAddressLive();
-  loadCheckoutTarget(first, prof.name, own ? prof.bio : LINK_BIO, amount);
+  loadCheckoutTarget(first, prof.name, bio, amount, link);
   return amount;
 }
 
@@ -2114,12 +2132,21 @@ function hydrateProfileLink(changed: boolean): void {
       if (!res.valid) throw new Error(res.error);
     }
     const prof = signed?.profile ?? (decoded as CreatorProfile);
-    const amount = applyImportedProfile(prof, signed);
+    // Anybody can send a profile link, so it never replaces a list or signed profile the creator already holds in this tab: it
+    // then only fills the form and the checkout (every coin of it stays in the coin menu, under the link's own signature), as a
+    // plain payment link does. Import is the deliberate way to replace them. With nothing to lose the link is taken over whole.
+    const keep = state.targets.length > 0 || state.signed !== null;
+    const extra = keep
+      ? `It also fills the Studio form; the target list already there (${state.targets.length} address(es)) and your signed profile are unchanged. To work on this profile instead, reload the page with this link (what is not saved is then lost). `
+      : '';
+    const amount = applyImportedProfile(prof, signed, undefined, keep);
+    if (keep) setStatus($('profile-crypto-status'), 'info', `A profile link was opened. ${extra}`);
     const first = prof.targets[0]!;
     showLinkLoaded(prof.name, first.assetId, first.networkId, {
       changed,
       address: first.address,
       amount,
+      extra,
       ...(signed ? { signedKey: keyFingerprint(signed.publicKeyHex) } : {}),
     });
   } catch (err) {
@@ -2158,12 +2185,24 @@ function restoreVaultPayload(raw: unknown): string[] {
     const sp = validated.signedProfile as SignedCreatorProfile;
     const check = verifySignedProfile(sp);
     if (check.valid && sp.profile.targets.length > 0) {
-      applyImportedProfile(sp.profile, sp);
+      // The list may have been changed after signing: it comes back as it was saved, next to the signed copy.
+      const first = validated.profileTargets[0] ?? sp.profile.targets[0]!;
+      const { defaultAmountDecimal, ...rest } = sp.profile;
+      applyImportedProfile(
+        {
+          ...rest,
+          targets: validated.profileTargets.length > 0 ? validated.profileTargets : sp.profile.targets,
+          // The signed amount belongs to the first signed payee, not to whoever is first now.
+          ...(samePayee(first, sp.profile.targets[0]!) ? { defaultAmountDecimal } : {}),
+        },
+        sp
+      );
       appliedSigned = true;
+      if (!signedListCurrent()) {
+        warnings.push('The restored target list differs from the signed profile. Sign again before you share it.');
+      }
       // Legacy compatibility: migrate old side requireTagKeys onto active studio/checkout state if signed profile pre-dated it.
-      const first = sp.profile.targets[0];
       if (
-        first &&
         first.assetId === 'XRP' &&
         !first.requireDestinationTag &&
         validated.legacyRequireTagKeys.includes(`XRP|${first.networkId}|${first.address}`) &&
@@ -2430,12 +2469,11 @@ function init(): void {
   onClick($('add-target-btn'), () => {
     const check = studioAddressOrComplain($('profile-crypto-status'), 'Validate a public receiving address in the field above before adding it to your multi-asset profile.');
     if (!check) return;
-    const target = openedTarget(check);
-    const at = state.targets.findIndex((t) => samePayee(t, target));
-    const old = state.targets[at];
-    if (!old || Boolean(old.requireDestinationTag) !== Boolean(target.requireDestinationTag) || (old.memo ?? '') !== (target.memo ?? '')) {
+    const target = studioTarget(check);
+    const old = ownEntry(target);
+    if (!old || !sameTagRule(old, target)) {
       // Replaced, never edited in place: a signed profile or the checkout may hold the same object.
-      if (old) state.targets[at] = target;
+      if (old) state.targets[state.targets.indexOf(old)] = target;
       else state.targets.push(target);
       const i = source.findIndex((o) => o.t === old);
       if (i < 0) source.push({ t: target });
@@ -2444,7 +2482,7 @@ function init(): void {
       withdrawOutputs('You changed the target list');
     }
     const warning = sameCoinWarning(target);
-    setStatus($('profile-crypto-status'), warning ? 'info' : 'ok', `Multi-asset profile now has ${state.targets.length} validated receiving address(es).${warning}`);
+    setStatus($('profile-crypto-status'), warning ? 'info' : 'ok', `Multi-asset profile now has ${state.targets.length} validated receiving address(es).${!old && target.memo ? ` The one just added has the memo "${target.memo}" from the opened link.` : memoNote(target)}${old && !sameTagRule(old, target) ? ` "Require tag" is now ${target.requireDestinationTag ? 'on' : 'off'} for it.` : ''}${warning}`);
   });
 
   onClick($('generate-widget-btn'), handleGenerateWidget);
@@ -2572,8 +2610,12 @@ function init(): void {
     if (!state.keys) state.keys = generateCreatorKeypair();
     newIdentityAck = '';
     try {
-      const currentTarget = studioTarget(check, state.targets);
-      const { memo } = openedTarget(check);
+      // A memo is signed only from the creator's own list, never straight from an opened link.
+      const shown = studioTarget(check);
+      const { memo, ...bare } = shown;
+      const unlisted = memo !== undefined && !ownEntry(shown);
+      const currentTarget = unlisted ? bare : shown;
+      const before = state.signed?.profile;
       const mergedTargets = [currentTarget, ...state.targets.filter((t) => !samePayee(t, currentTarget))];
       const profile: CreatorProfile = {
         schema: 'ghostip.profile.v1',
@@ -2592,14 +2634,13 @@ function init(): void {
       const foreignChain = state.signed && JSON.stringify(state.signed.rotations) !== JSON.stringify(chain);
       state.signed = ownSigned = signCreatorProfile(profile, state.keys.privateKeyHex, chain);
       state.targets = mergedTargets;
-      // The opened payee stays behind the signed one while its memo was left out, so that "Add target" can still take it over.
-      source = [
-        ...sourceFrom(mergedTargets, profile.name, profile.bio, profile.defaultAmountDecimal),
-        ...source.filter((o) => o.t.memo !== currentTarget.memo && samePayee(o.t, currentTarget)),
-      ];
+      source = sourceFrom(mergedTargets, profile.name, profile.bio, profile.defaultAmountDecimal);
       renderStudioTargetsList();
       if (previousSigner) withdrawOutputs('You signed with a new key');
       refreshSignature();
+      const { name, bio, presets, defaultAmountDecimal: amount } = profile;
+      // Name, description, amount and presets can be leftovers of an opened link, so they are named like the addresses.
+      const was = (now = '', old = ''): string => (before && now !== old ? ` (before: ${old || 'none'})` : '');
       const verification = verifySignedProfile(state.signed);
       downloadTextFile('ghostip-signed-profile.v1.json', pretty(state.signed), 'application/json');
       setStatus(
@@ -2607,7 +2648,13 @@ function init(): void {
         'ok',
         `Profile signed with your key ${keyFingerprint(state.signed.publicKeyHex)} (${mergedTargets.length} target(s), digest ${verification.profileDigestHex?.slice(0, 16)}...). Downloaded public signed JSON. Share this key through a second channel so supporters can check it.` +
           ` It lists ${describeTargets(mergedTargets)}.` +
-          (memo !== currentTarget.memo ? ` The memo "${memo}" is not in your target list, so it was NOT signed. To include it, press "Add Address to Multi-Asset Profile" and sign again.` : '') +
+          ` It carries the name "${name}"${was(name, before?.name)}, suggested amount ${amount ? `${amount} ${currentTarget.assetId}` : 'none'}${was(amount, before?.defaultAmountDecimal)}` +
+          (bio !== (before?.bio ?? '') ? `, description ${bio ? `"${bio}"` : 'none'}` : '') +
+          (presets || before?.presets ? `, presets ${presets?.join(', ') ?? 'none'}` : '') +
+          '.' +
+          (unlisted
+            ? ` The opened link's memo "${memo}" is not in your target list, so it was NOT signed. To include it, remove this address from the list, press "Add Address to Multi-Asset Profile" and sign again.`
+            : memoNote(currentTarget)) +
           sameCoinWarning(currentTarget) +
           (previousSigner ? ` This is a NEW identity: the previous key ${previousSigner} is not linked to it.` : '') +
           (state.signed.rotations.length > 0 ? ` The chain from your first key (${state.signed.rotations.length} rotation(s)) is kept.` : '') +
@@ -2710,7 +2757,7 @@ function init(): void {
       const encoded = encodeProfileToHash(payload);
       const origin = donorLinkOrigin();
       const url = `${origin ? `${origin}/` : ''}#profile=${encoded}`;
-      if (target) note += sameCoinWarning(target);
+      if (target) note += memoNote(target) + sameCoinWarning(target);
             // Show the link in a read-only field so it can always be copied by hand, then try to copy it automatically.
       const linkField = $<HTMLInputElement>('share-link-output');
       linkField.value = url;
@@ -2746,7 +2793,8 @@ function init(): void {
         revealAndFocus('studio-default-amount', true);
         throw new Error('The suggested amount above is not valid. Fix it, or empty it so the donor picks the amount.');
       }
-      const { assetId, networkId, memo, requireDestinationTag } = openedTarget({ normalizedAddress, destinationTag });
+      const target = studioTarget({ normalizedAddress, destinationTag });
+      const { assetId, networkId, memo, requireDestinationTag } = target;
       const amount = studioSuggestedAmount();
       const origin = donorLinkOrigin();
       // The target's memo travels with its payee, but only where the network carries one; elsewhere the creator is told it was left out.
@@ -2773,7 +2821,8 @@ function init(): void {
         `It asks for ${amount ? `${amount} ${assetId}` : 'an amount the donor chooses'} on ${netName} to ${shortAddress(normalizedAddress)}${memo && !memoLeftOut ? ` with the memo "${memo}"` : ''}. ` +
           'It is not signed: anyone could swap the address in a copy, so donors should confirm it with you another way. ' +
           (origin ? `Donors open it at ${origin}.` : BARE_LINK_NOTE) +
-          (memoLeftOut ? ` ${memoLeftOut}` : '')
+          (memoLeftOut ? ` ${memoLeftOut}` : '') +
+          memoNote(target)
       );
     } catch (err) {
       if (reportSecretRefusal(err, status)) return;
