@@ -11,12 +11,11 @@ import {
   planQr,
   registerClipboard,
   signatureAdvice,
-  mountSafeSvg,
   networkBadge,
   renderReviewList,
-  setQrCaption,
+  mountQr,
+  setInvalid,
   setStatus,
-  showNoQr,
   watchStatusRegions,
   type ReviewRow,
 } from './ui-helpers.ts';
@@ -198,24 +197,15 @@ function initWidget(): void {
         label: toSafeUriLabel(shownName),
       });
 
-      amountInput.removeAttribute('aria-invalid');
+      setInvalid(amountInput, false);
       amountFb.className = 'muted small-text';
       amountFb.textContent = '';
       // A wallet URI is only encoded when the adapter says it is safe to hand to a wallet; otherwise address-only.
       const qrChoice = selectQrPayload({ uri: req.uri, copyFallbackRequired: req.copyFallbackRequired, recipient: currentAddress });
       const qrPayload = qrChoice.payload;
       const qrPlan = planQr(!qrChoice.addressOnly, net.testnet === true, req.destinationTag, net.name, req.memo);
-      if (qrPlan.kind === 'none') {
-        // No wallet URI on a test network, or an address-only QR that would lose the destination tag: text and Copy only.
-        showNoQr(qrEl, $('w-qr-caption'), qrPlan.reason);
-      } else {
-        mountSafeSvg(qrEl, generateQrSvg(qrPayload, `${target.assetId} QR for ${shownName} on ${net.name}`));
-        qrEl.querySelector('svg')?.setAttribute('aria-describedby', 'w-qr-caption');
-        setQrCaption($('w-qr-caption'), qrPayload, {
-          addressOnly: qrChoice.addressOnly,
-          destinationTag: req.destinationTag,
-        });
-      }
+      // No wallet URI on a test network, or an address-only QR that would lose the destination tag: text and Copy only.
+      mountQr(qrEl, $('w-qr-caption'), qrPlan, () => generateQrSvg(qrPayload, `${target.assetId} QR for ${shownName} on ${net.name}`), qrPayload, req.destinationTag);
       if (req.uri && !req.copyFallbackRequired) {
         walletLink.href = req.uri;
         walletLink.textContent = `Open in ${target.assetId} Wallet (${req.amountDecimal} ${target.assetId})`;
@@ -275,12 +265,10 @@ function initWidget(): void {
         qrEl.replaceChildren();
         $('w-qr-caption').replaceChildren();
       } else {
-        mountSafeSvg(qrEl, generateQrSvg(currentAddress, `${target.assetId} QR for ${shownName} on ${net.name}`));
-        qrEl.querySelector('svg')?.setAttribute('aria-describedby', 'w-qr-caption');
-        setQrCaption($('w-qr-caption'), currentAddress, { addressOnly: true, destinationTag: target.destinationTag });
+        mountQr(qrEl, $('w-qr-caption'), { kind: 'address-only' }, () => generateQrSvg(currentAddress, `${target.assetId} QR for ${shownName} on ${net.name}`), currentAddress, target.destinationTag);
       }
       const technical = err instanceof Error ? err.message : 'Enter a valid positive amount.';
-      amountInput.setAttribute('aria-invalid', 'true');
+      setInvalid(amountInput);
       setStatus(statusEl, 'muted', '');
       setStatus(amountFb, 'err', explainAmountProblem(rawAmt, pair.decimals, technical, { assetId: target.assetId, networkId: target.networkId }));
     }

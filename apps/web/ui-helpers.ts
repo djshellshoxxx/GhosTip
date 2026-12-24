@@ -9,7 +9,7 @@
  * Nothing here touches the network and nothing uses innerHTML.
  */
 
-import { QR_ADDRESS_ONLY_CAPTION } from '../../packages/embed/index.ts';
+import { QR_ADDRESS_ONLY_CAPTION, type QrPlan } from '../../packages/embed/index.ts';
 import { assertSafeSvgMarkup } from './guards.ts';
 
 export type StatusKind = 'ok' | 'err' | 'info' | 'muted';
@@ -39,6 +39,12 @@ export function clearManualCopy(statusEl: HTMLElement): void {
 }
 
 /** Any new message replaces the old one, so a box that still holds the previous value must go with it. */
+/** Marks a form control as holding a bad value (or clears the mark) for assistive technology. */
+export function setInvalid(el: Element, invalid = true): void {
+  if (invalid) el.setAttribute('aria-invalid', 'true');
+  else el.removeAttribute('aria-invalid');
+}
+
 export function setStatus(el: HTMLElement, kind: StatusKind, text: string): void {
   clearManualCopy(el);
   writeStatus(el, kind, text);
@@ -500,4 +506,25 @@ export function setQrCaption(
   code.textContent = payload;
   caption.appendChild(intro);
   caption.appendChild(code);
+}
+
+/**
+ * Shows what a QR plan allows: the QR with its text caption (linked through aria-describedby), or the reason there is no
+ * QR. `svg` is only built when a QR is shown. `payload` is the exact text the QR holds.
+ */
+export function mountQr(
+  box: HTMLElement,
+  caption: HTMLElement,
+  plan: QrPlan,
+  svg: () => string,
+  payload: string,
+  destinationTag?: string | number
+): void {
+  if (plan.kind === 'none') {
+    showNoQr(box, caption, plan.reason);
+    return;
+  }
+  mountSafeSvg(box, svg());
+  box.querySelector('svg')?.setAttribute('aria-describedby', caption.id);
+  setQrCaption(caption, payload, { addressOnly: plan.kind === 'address-only', destinationTag });
 }

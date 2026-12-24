@@ -386,6 +386,24 @@ export function buildCheckoutLink(origin: string, p: CheckoutLinkParts): string 
   return `${origin ? `${origin}/` : ''}#${q.join('&')}`;
 }
 
+/** One labelled line of a generated format. `attrs` is the opening <p> attribute text; `valueHtml` must already be escaped. */
+function labelledRow(attrs: string, label: string, valueHtml: string, code = true): string {
+  return `<p ${attrs}><strong>${label}:</strong> ${code ? `<code>${valueHtml}</code>` : valueHtml}</p>`;
+}
+
+/** The start of a standalone HTML file (up to and including <title>), shared by the downloadable page and the poster. */
+function htmlHead(csp: string, title: string): string {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+${REFERRER_META}
+<meta http-equiv="Content-Security-Policy" content="${csp}">
+<link rel="icon" href="data:,">
+<title>${title}</title>`;
+}
+
 export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
   const creatorName = cleanDisplayTextStrict(input.creatorName, 'creator name', 80);
   if (!creatorName) throw new Error('Creator display name is required.');
@@ -414,7 +432,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
     networkId: input.networkId,
     target: {
       address: normalizedAddress,
-      destinationTag: destinationTag !== undefined ? String(destinationTag) : undefined,
+      destinationTag: destinationTag?.toString(),
       memo: input.target.memo,
     },
     amountAtomic,
@@ -491,15 +509,11 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
     ? `<p style="margin:6px 0;font-size:12px;color:${muted};overflow-wrap:anywhere">${escapeHtml(pair.namespace.toUpperCase())} contract/mint (${REGISTRY_CHECK_NOTE}): <code>${safeContract}</code></p>`
     : '';
   const tagColor = isLight ? '#7c5200' : '#f0d494';
-  const tagRow = destinationTag !== undefined
-    ? `<p style="margin:6px 0;font-size:12px;color:${tagColor}"><strong>Required Destination Tag:</strong> <code>${escapeHtml(String(destinationTag))}</code></p>`
-    : '';
-  const memoRow = renderedMemo
-    ? `<p style="margin:6px 0;font-size:12px;color:${tagColor}"><strong>Memo:</strong> <code>${escapeHtmlText(renderedMemo)}</code></p>`
-    : '';
-  const suggestedAmountRow = paymentReq.copyFallbackRequired
-    ? `<p style="margin:6px 0;font-size:12px"><strong>Suggested Amount:</strong> <code>${escapeHtml(amountDecimal)} ${safeAsset}</code></p>`
-    : '';
+  const cardRow = (label: string, valueHtml: string, color = ''): string =>
+    labelledRow(`style="margin:6px 0;font-size:12px${color && `;color:${color}`}"`, label, valueHtml);
+  const tagRow = destinationTag !== undefined ? cardRow('Required Destination Tag', escapeHtml(String(destinationTag)), tagColor) : '';
+  const memoRow = renderedMemo ? cardRow('Memo', escapeHtmlText(renderedMemo), tagColor) : '';
+  const suggestedAmountRow = paymentReq.copyFallbackRequired ? cardRow('Suggested Amount', `${escapeHtml(amountDecimal)} ${safeAsset}`) : '';
   const qrBlock = input.includeQr !== false
     ? (qrSvg ? `<div style="margin:12px 0">${qrSvg}</div>` : '') +
       (qrCaption ? `<p style="margin:0 0 8px;font-size:12px;color:${muted}">${qrCaption}</p>` : '') +
@@ -562,14 +576,14 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
     styledHtmlCard;
 
   // Mode 6: Hosted iframe widget (remotely loaded from hostedOrigin/widget.html; disclosed clearly)
-  const primaryTagStr = destinationTag !== undefined ? String(destinationTag) : undefined;
+  const primaryTagStr = destinationTag?.toString();
   const resolveEffectiveTag = (t: CreatorTarget): string | undefined => {
     const tv = validateDestination(t.assetId, t.networkId, {
       address: t.address,
       destinationTag: t.destinationTag,
       memo: t.memo,
     });
-    return tv.embeddedDestinationTag !== undefined ? String(tv.embeddedDestinationTag) : t.destinationTag;
+    return tv.embeddedDestinationTag?.toString() ?? t.destinationTag;
   };
   let profilePayloadForHash: Record<string, unknown>;
   const extraWarnings: string[] = [];
@@ -631,7 +645,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
       if (!ev.valid || !ev.normalizedAddress) {
         throw new Error(`Invalid extra target ${extra.assetId}@${extra.networkId}: ${ev.error}`);
       }
-      const normTag = ev.embeddedDestinationTag !== undefined ? String(ev.embeddedDestinationTag) : extra.destinationTag;
+      const normTag = ev.embeddedDestinationTag?.toString() ?? extra.destinationTag;
       const key = `${extra.assetId}@${extra.networkId}@${ev.normalizedAddress}@${normTag ?? ''}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -713,7 +727,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
         memo: t.memo,
       });
       if (!tv.valid || !tv.normalizedAddress) continue;
-      const tTag = tv.embeddedDestinationTag !== undefined ? String(tv.embeddedDestinationTag) : t.destinationTag;
+      const tTag = tv.embeddedDestinationTag?.toString() ?? t.destinationTag;
       const tDefaultDec = tAsset.isStablecoin ? '10' : '0.01';
       const tReq = createPaymentRequest({
         assetId: t.assetId,
@@ -729,15 +743,10 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
       const contractLine = tPair.contractOrMint
         ? `<p class="muted" style="margin:4px 0">${escapeHtml(tPair.namespace.toUpperCase())} contract/mint (${REGISTRY_CHECK_NOTE}): <code>${escapeHtml(tPair.contractOrMint)}</code></p>`
         : '';
-      const tagLine = tTag !== undefined
-        ? `<p class="muted" style="margin:4px 0"><strong>Required Destination Tag:</strong> <code>${escapeHtml(tTag)}</code></p>`
-        : '';
-      const memoLine = tReq.memo
-        ? `<p class="muted" style="margin:4px 0"><strong>Memo:</strong> <code>${escapeHtmlText(tReq.memo)}</code></p>`
-        : '';
-      const amtLine = tReq.copyFallbackRequired
-        ? `<p class="muted" style="margin:4px 0"><strong>Suggested Amount:</strong> <code>${escapeHtml(tDefaultDec)} ${escapeHtml(t.assetId)}</code></p>`
-        : '';
+      const extraRow = (label: string, valueHtml: string): string => labelledRow('class="muted" style="margin:4px 0"', label, valueHtml);
+      const tagLine = tTag !== undefined ? extraRow('Required Destination Tag', escapeHtml(tTag)) : '';
+      const memoLine = tReq.memo ? extraRow('Memo', escapeHtmlText(tReq.memo)) : '';
+      const amtLine = tReq.copyFallbackRequired ? extraRow('Suggested Amount', `${escapeHtml(tDefaultDec)} ${escapeHtml(t.assetId)}`) : '';
       const uriLine = tReq.uri && !tReq.copyFallbackRequired
         ? `<p style="margin:6px 0 0"><a href="${escapeHtml(tReq.uri)}" ${LINK_PRIVACY_ATTRS} style="color:${fg};font-size:12px;font-weight:700;text-decoration:underline">Open in ${escapeHtml(t.assetId)} Wallet</a></p>`
         : '';
@@ -758,15 +767,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
     }
   }
 
-  const standaloneHtmlFile = `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-${REFERRER_META}
-<meta http-equiv="Content-Security-Policy" content="${standaloneCsp}">
-<link rel="icon" href="data:,">
-<title>Support ${safeName} (${safeAsset}) — GhosTip Standalone</title>
+  const standaloneHtmlFile = `${htmlHead(standaloneCsp, `Support ${safeName} (${safeAsset}) — GhosTip Standalone`)}
 <style>
 :root{color-scheme:${isLight ? 'light' : 'dark'};font-family:system-ui,-apple-system,Segoe UI,sans-serif}
 body{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;background:${isLight ? '#f4f8f8' : '#091317'};color:${fg}}
@@ -786,10 +787,10 @@ h1{font-size:22px;margin:0 0 6px}
   ${signedProfileNotice}
   ${safeBio ? `<p class="muted">${safeBio}</p>` : ''}
   <p class="muted"><strong>Asset:</strong> ${safeAsset} &middot; <strong>Network:</strong> ${safeNetName}</p>
-  ${safeContract ? `<p class="muted"><strong>${escapeHtml(pair.namespace.toUpperCase())} contract/mint (${REGISTRY_CHECK_NOTE}):</strong> <code>${safeContract}</code></p>` : ''}
-  ${destinationTag !== undefined ? `<p class="warn"><strong>Required Destination Tag:</strong> <code>${escapeHtml(String(destinationTag))}</code></p>` : ''}
-  ${renderedMemo ? `<p class="warn"><strong>Memo:</strong> <code>${escapeHtmlText(renderedMemo)}</code></p>` : ''}
-  ${paymentReq.copyFallbackRequired ? `<p class="muted"><strong>Suggested Amount:</strong> <code>${escapeHtml(amountDecimal)} ${safeAsset}</code></p>` : ''}
+  ${safeContract ? labelledRow('class="muted"', `${escapeHtml(pair.namespace.toUpperCase())} contract/mint (${REGISTRY_CHECK_NOTE})`, safeContract) : ''}
+  ${destinationTag !== undefined ? labelledRow('class="warn"', 'Required Destination Tag', escapeHtml(String(destinationTag))) : ''}
+  ${renderedMemo ? labelledRow('class="warn"', 'Memo', escapeHtmlText(renderedMemo)) : ''}
+  ${paymentReq.copyFallbackRequired ? labelledRow('class="muted"', 'Suggested Amount', `${escapeHtml(amountDecimal)} ${safeAsset}`) : ''}
   ${qrSvg ? `<div style="margin:14px 0">${qrSvg}</div>` : ''}
   ${qrCaption ? `<p class="muted">${qrCaption}</p>` : ''}
   ${qrNotice ? `<p class="warn">${qrNotice}</p>` : ''}
@@ -807,15 +808,7 @@ h1{font-size:22px;margin:0 0 6px}
 </html>`;
 
   // Mode 8: Printable QR Poster HTML
-  const printableQrPosterHtml = `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-${REFERRER_META}
-<meta http-equiv="Content-Security-Policy" content="${CSP_DENY_FETCH}; style-src 'unsafe-inline'; img-src data:">
-<link rel="icon" href="data:,">
-<title>Printable Crypto Support Poster — ${safeName}</title>
+  const printableQrPosterHtml = `${htmlHead(`${CSP_DENY_FETCH}; style-src 'unsafe-inline'; img-src data:`, `Printable Crypto Support Poster — ${safeName}`)}
 <style>
 body{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:32px;color:#111;background:#fff;text-align:center}
 .poster{max-width:520px;margin:auto;border:2px solid #111;border-radius:16px;padding:28px}
@@ -830,9 +823,9 @@ code{display:block;padding:12px;background:#f3f5f5;border:1px solid #bbb;border-
   <h1 style="margin:6px 0">${safeName}</h1>
   <p><strong>${safeAsset}</strong> on <strong>${safeNetName}</strong></p>
   ${safeContract ? `<p style="font-size:12px">Contract/mint (${REGISTRY_CHECK_NOTE}): <code>${safeContract}</code></p>` : ''}
-  ${destinationTag !== undefined ? `<p style="font-size:13px"><strong>Required Destination Tag:</strong> ${escapeHtml(String(destinationTag))}</p>` : ''}
-  ${renderedMemo ? `<p style="font-size:13px"><strong>Memo:</strong> <code>${escapeHtmlText(renderedMemo)}</code></p>` : ''}
-  ${paymentReq.copyFallbackRequired ? `<p style="font-size:13px"><strong>Suggested Amount:</strong> <code>${escapeHtml(amountDecimal)} ${safeAsset}</code></p>` : ''}
+  ${destinationTag !== undefined ? labelledRow('style="font-size:13px"', 'Required Destination Tag', escapeHtml(String(destinationTag)), false) : ''}
+  ${renderedMemo ? labelledRow('style="font-size:13px"', 'Memo', escapeHtmlText(renderedMemo)) : ''}
+  ${paymentReq.copyFallbackRequired ? labelledRow('style="font-size:13px"', 'Suggested Amount', `${escapeHtml(amountDecimal)} ${safeAsset}`) : ''}
   ${qrSvg ? `<div class="qr">${qrSvg}</div>` : ''}
   ${qrCaption ? `<p style="font-size:12px;color:#333">${qrCaption}</p>` : ''}
   ${qrNotice ? `<p style="font-size:13px;color:#222">${qrNotice}</p>` : ''}

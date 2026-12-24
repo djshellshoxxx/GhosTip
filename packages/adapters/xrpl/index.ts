@@ -1,7 +1,7 @@
 import { validateAddressForPair } from '../../registry/index.ts';
-import type { AssetId, ReceivingTarget, ValidationResult } from '../../registry/index.ts';
 import {
   WALLET_HANDOFF_NETWORK_NOTE,
+  buildPaymentRequest,
   requireValidPairAndTarget,
   type ChainAdapter,
   type CreateRequestParams,
@@ -12,9 +12,7 @@ import {
 export const xrplAdapter: ChainAdapter = {
   family: 'xrpl',
 
-  validateDestination(assetId: AssetId, networkId: string, target: ReceivingTarget): ValidationResult {
-    return validateAddressForPair(assetId, networkId, target);
-  },
+  validateDestination: validateAddressForPair,
 
   createPaymentRequest(params: CreateRequestParams): PaymentRequest {
     const { net, validation, recipient, amountDecimal } = requireValidPairAndTarget(params);
@@ -30,28 +28,15 @@ export const xrplAdapter: ChainAdapter = {
       warnings.push(`Destination Tag ${destinationTag} is REQUIRED for this recipient; omitting it can result in permanently misrouted funds.`);
     }
 
-    return {
-      schema: 'ghostip.wallet-request.v1',
-      assetId: 'XRP',
-      networkId: params.networkId,
-      networkName: net.name,
-      recipient,
-      amountAtomic: params.amountAtomic.toString(),
-      amountDecimal,
-      destinationTag,
-      ...(memo ? { memo } : {}),
-      // Explicit copy-verify rather than a non-standard invented URI scheme
-      copyFallbackRequired: true,
-      walletAction: {
-        kind: 'copy-verify',
-        recipient,
-        amountDecimal,
-        destinationTag,
-        ...(memo ? { memo } : {}),
-      },
+    // Explicit copy-verify rather than a non-standard invented URI scheme
+    return buildPaymentRequest(
+      params,
+      { net, recipient, amountDecimal },
+      { destinationTag, ...(memo ? { memo } : {}), copyFallbackRequired: true },
+      { kind: 'copy-verify', recipient, amountDecimal, destinationTag, ...(memo ? { memo } : {}) },
       warnings,
-      privacyLimits: this.describePrivacyLimits('XRP'),
-    };
+      this.describePrivacyLimits('XRP')
+    );
   },
 
   connectExternalWallet(): WalletCapabilities {

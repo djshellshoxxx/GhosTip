@@ -1,8 +1,9 @@
 import { SUPPORTED_PAIRS, validateAddressForPair, validateSolAddress } from '../../registry/index.ts';
-import type { AssetId, ReceivingTarget, ValidationResult } from '../../registry/index.ts';
+import type { AssetId } from '../../registry/index.ts';
 import {
   cleanUriText,
   encodeQueryParams,
+  buildPaymentRequest,
   requireValidPairAndTarget,
   type ChainAdapter,
   type CreateRequestParams,
@@ -92,9 +93,7 @@ export async function executeSolanaWalletPayment(
 export const solanaAdapter: ChainAdapter = {
   family: 'solana',
 
-  validateDestination(assetId: AssetId, networkId: string, target: ReceivingTarget): ValidationResult {
-    return validateAddressForPair(assetId, networkId, target);
-  },
+  validateDestination: validateAddressForPair,
 
   createPaymentRequest(params: CreateRequestParams): PaymentRequest {
     const { pair, net, validation, recipient, amountDecimal } = requireValidPairAndTarget(params);
@@ -134,19 +133,11 @@ export const solanaAdapter: ChainAdapter = {
       warnings.push('Ensure recipient account remains above Solana rent-exemption threshold (~0.00089 SOL) if newly funded.');
     }
 
-    return {
-      schema: 'ghostip.wallet-request.v1',
-      assetId: params.assetId,
-      networkId: params.networkId,
-      networkName: net.name,
-      recipient,
-      amountAtomic: params.amountAtomic.toString(),
-      amountDecimal,
-      contractOrMint: pair.contractOrMint,
-      memo: memo || undefined,
-      uri,
-      copyFallbackRequired: net.testnet || tooLong,
-      walletAction: {
+    return buildPaymentRequest(
+      params,
+      { net, recipient, amountDecimal },
+      { contractOrMint: pair.contractOrMint, memo: memo || undefined, uri, copyFallbackRequired: net.testnet || tooLong },
+      {
         kind: 'solana-wallet-standard',
         recipient,
         amountAtomic: params.amountAtomic.toString(),
@@ -154,8 +145,8 @@ export const solanaAdapter: ChainAdapter = {
         cluster: net.testnet ? 'devnet' : 'mainnet-beta',
       },
       warnings,
-      privacyLimits: this.describePrivacyLimits(params.assetId),
-    };
+      this.describePrivacyLimits(params.assetId)
+    );
   },
 
   connectExternalWallet(globalObj?: Record<string, unknown>, networkId?: string): WalletCapabilities {

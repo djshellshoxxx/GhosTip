@@ -1,9 +1,10 @@
 import { ASSET_DUST_MIN_ATOMIC, validateAddressForPair } from '../../registry/index.ts';
-import type { AssetId, ReceivingTarget, ValidationResult } from '../../registry/index.ts';
+import type { AssetId } from '../../registry/index.ts';
 import {
   cleanUriText,
   encodeQueryParams,
   memoNotCarriedWarning,
+  buildPaymentRequest,
   requireValidPairAndTarget,
   type ChainAdapter,
   type CreateRequestParams,
@@ -14,9 +15,7 @@ import {
 export const utxoAdapter: ChainAdapter = {
   family: 'utxo',
 
-  validateDestination(assetId: AssetId, networkId: string, target: ReceivingTarget): ValidationResult {
-    return validateAddressForPair(assetId, networkId, target);
-  },
+  validateDestination: validateAddressForPair,
 
   createPaymentRequest(params: CreateRequestParams): PaymentRequest {
     const { net, validation, recipient, amountDecimal } = requireValidPairAndTarget(params);
@@ -45,25 +44,14 @@ export const utxoAdapter: ChainAdapter = {
     const memoWarning = memoNotCarriedWarning(net.name, params.target.memo);
     if (memoWarning) warnings.push(memoWarning);
 
-    return {
-      schema: 'ghostip.wallet-request.v1',
-      assetId: params.assetId,
-      networkId: params.networkId,
-      networkName: net.name,
-      recipient,
-      amountAtomic: params.amountAtomic.toString(),
-      amountDecimal,
-      uri,
-      copyFallbackRequired: false,
-      walletAction: {
-        kind: 'uri-handoff',
-        scheme,
-        recipient,
-        amountDecimal,
-      },
+    return buildPaymentRequest(
+      params,
+      { net, recipient, amountDecimal },
+      { uri, copyFallbackRequired: false },
+      { kind: 'uri-handoff', scheme, recipient, amountDecimal },
       warnings,
-      privacyLimits: this.describePrivacyLimits(params.assetId),
-    };
+      this.describePrivacyLimits(params.assetId)
+    );
   },
 
   connectExternalWallet(): WalletCapabilities {

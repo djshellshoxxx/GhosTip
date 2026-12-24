@@ -168,27 +168,22 @@ export function verifyChainEvidence(intent: DonationIntent, evidence: ChainEvide
     };
   }
   const txHash = maybeTxHash!;
+  // Every refusal below carries the same fields; only the status, reason and the confirmations seen so far differ.
+  const no = (status: VerificationStatus, reason: string, confirmations = 0): VerifiedPayment => ({
+    verified: false,
+    status,
+    txHash,
+    confirmations,
+    requiredFinalityConfirmations: requiredFinality,
+    reason,
+  });
 
   if (evidence.reorged === true) {
-    return {
-      verified: false,
-      status: 'reorged',
-      txHash,
-      confirmations: 0,
-      requiredFinalityConfirmations: requiredFinality,
-      reason: 'Transaction was displaced by a blockchain reorganization and is no longer confirmed.',
-    };
+    return no('reorged', 'Transaction was displaced by a blockchain reorganization and is no longer confirmed.');
   }
 
   if (evidence.pending === true) {
-    return {
-      verified: false,
-      status: 'observed',
-      txHash,
-      confirmations: 0,
-      requiredFinalityConfirmations: requiredFinality,
-      reason: 'Transaction is pending: not yet included in a validated ledger, so it is not proof of donation.',
-    };
+    return no('observed', 'Transaction is pending: not yet included in a validated ledger, so it is not proof of donation.');
   }
 
   if (
@@ -205,82 +200,37 @@ export function verifyChainEvidence(intent: DonationIntent, evidence: ChainEvide
       Boolean(evidence.networkId && evidence.amountAtomic) &&
       evidence.confirmations !== undefined &&
       evidence.txSucceeded !== undefined;
-    return {
-      verified: false,
-      status: 'unverified',
-      txHash,
-      confirmations: 0,
-      requiredFinalityConfirmations: requiredFinality,
-      reason: onlyRecipientMissing
+    return no(
+      'unverified',
+      onlyRecipientMissing
         ? 'No transfer to the expected recipient/contract was found in the supplied evidence, so it is not proof of this donation.'
-        : 'Bare transaction hash is never proof of donation; full chain evidence (network, recipient, amount, status, confirmations) is required.',
-    };
+        : 'Bare transaction hash is never proof of donation; full chain evidence (network, recipient, amount, status, confirmations) is required.'
+    );
   }
 
   if (typeof evidence.confirmations !== 'number' || !Number.isSafeInteger(evidence.confirmations) || evidence.confirmations < 0) {
-    return {
-      verified: false,
-      status: 'unverified',
-      txHash,
-      confirmations: 0,
-      requiredFinalityConfirmations: requiredFinality,
-      reason: 'Invalid confirmations count (must be a non-negative safe integer).',
-    };
+    return no('unverified', 'Invalid confirmations count (must be a non-negative safe integer).');
   }
+  const confirmations = evidence.confirmations;
 
   if (evidence.txSucceeded !== true) {
-    return {
-      verified: false,
-      status: 'failed',
-      txHash,
-      confirmations: evidence.confirmations,
-      requiredFinalityConfirmations: requiredFinality,
-      reason: 'On-chain transaction execution failed/reverted.',
-    };
+    return no('failed', 'On-chain transaction execution failed/reverted.', confirmations);
   }
 
   if (evidence.networkId !== intent.networkId) {
-    return {
-      verified: false,
-      status: 'failed',
-      txHash,
-      confirmations: evidence.confirmations,
-      requiredFinalityConfirmations: requiredFinality,
-      reason: `Chain substitution detected: evidence network ${evidence.networkId} != intent network ${intent.networkId}.`,
-    };
+    return no('failed', `Chain substitution detected: evidence network ${evidence.networkId} != intent network ${intent.networkId}.`, confirmations);
   }
 
   if (!addressesEqual(net.family, evidence.recipient, intent.creatorRecipient.address, net.testnet)) {
-    return {
-      verified: false,
-      status: 'failed',
-      txHash,
-      confirmations: evidence.confirmations,
-      requiredFinalityConfirmations: requiredFinality,
-      reason: 'Recipient mismatch: observed transfer recipient does not match creator destination.',
-    };
+    return no('failed', 'Recipient mismatch: observed transfer recipient does not match creator destination.', confirmations);
   }
 
   if (intent.contractOrMint) {
     if (!evidence.contractOrMint || !addressesEqual(net.family, evidence.contractOrMint, intent.contractOrMint, net.testnet)) {
-      return {
-        verified: false,
-        status: 'failed',
-        txHash,
-        confirmations: evidence.confirmations,
-        requiredFinalityConfirmations: requiredFinality,
-        reason: 'Token/contract substitution detected: observed contract/mint does not match allowlisted asset.',
-      };
+      return no('failed', 'Token/contract substitution detected: observed contract/mint does not match allowlisted asset.', confirmations);
     }
   } else if (evidence.contractOrMint) {
-    return {
-      verified: false,
-      status: 'failed',
-      txHash,
-      confirmations: evidence.confirmations,
-      requiredFinalityConfirmations: requiredFinality,
-      reason: 'Expected native asset transfer, but chain evidence indicates a token contract transfer.',
-    };
+    return no('failed', 'Expected native asset transfer, but chain evidence indicates a token contract transfer.', confirmations);
   }
 
   if (intent.creatorRecipient.destinationTag !== undefined) {
@@ -290,81 +240,45 @@ export function verifyChainEvidence(intent: DonationIntent, evidence: ChainEvide
       !Number.isSafeInteger(evidence.destinationTag) ||
       evidence.destinationTag !== expectedTag
     ) {
-      return {
-        verified: false,
-        status: 'failed',
-        txHash,
-        confirmations: evidence.confirmations,
-        requiredFinalityConfirmations: requiredFinality,
-        reason: `Destination tag mismatch: expected ${expectedTag}, observed ${String(evidence.destinationTag)}.`,
-      };
+      return no('failed', `Destination tag mismatch: expected ${expectedTag}, observed ${String(evidence.destinationTag)}.`, confirmations);
     }
   }
 
   if (typeof evidence.amountAtomic !== 'string' || !/^[1-9]\d*$/.test(evidence.amountAtomic.trim())) {
-    return {
-      verified: false,
-      status: 'unverified',
-      txHash,
-      confirmations: evidence.confirmations,
-      requiredFinalityConfirmations: requiredFinality,
-      reason: 'Invalid atomic amount in chain evidence (expected positive canonical decimal integer string).',
-    };
+    return no('unverified', 'Invalid atomic amount in chain evidence (expected positive canonical decimal integer string).', confirmations);
   }
   const observedAmount = BigInt(evidence.amountAtomic.trim());
   const expectedAmount = BigInt(intent.creatorAmountAtomic);
   if (observedAmount < expectedAmount) {
-    return {
-      verified: false,
-      status: 'failed',
-      txHash,
-      confirmations: evidence.confirmations,
-      requiredFinalityConfirmations: requiredFinality,
-      reason: `Underpaid transfer: observed ${observedAmount.toString()} < expected ${expectedAmount.toString()} atomic units.`,
-    };
+    return no('failed', `Underpaid transfer: observed ${observedAmount.toString()} < expected ${expectedAmount.toString()} atomic units.`, confirmations);
   }
 
-  const confirmations = evidence.confirmations;
   const observedAmountAtomic = observedAmount.toString();
   const caveat = typeof evidence.caveat === 'string' && evidence.caveat.length > 0 ? { caveat: evidence.caveat } : {};
-  if (confirmations >= requiredFinality) {
-    return {
-      verified: true,
-      status: 'finalized',
-      txHash,
-      observedAmountAtomic,
-      confirmations,
-      requiredFinalityConfirmations: requiredFinality,
-      reason: `Verified and finalized with ${confirmations}/${requiredFinality} confirmations.`,
-      ...caveat,
-    };
-  }
-  if (confirmations >= net.confirmedThreshold) {
-    return {
-      verified: false,
-      status: 'confirmed',
-      txHash,
-      observedAmountAtomic,
-      confirmations,
-      requiredFinalityConfirmations: requiredFinality,
-      reason: `Confirmed (${confirmations} confirmations), awaiting finality threshold (${requiredFinality}).`,
-      ...caveat,
-    };
-  }
-  return {
-    verified: false,
-    status: 'observed',
+  const seen = (verified: boolean, status: VerificationStatus, reason: string): VerifiedPayment => ({
+    verified,
+    status,
     txHash,
     observedAmountAtomic,
     confirmations,
     requiredFinalityConfirmations: requiredFinality,
-    // "Mempool" is only true at exactly 0 confirmations; a mined transaction below the confirmed threshold is not unconfirmed.
-    reason:
-      confirmations === 0
-        ? 'Transaction observed with 0 confirmations; not yet confirmed.'
-        : `Included in a block with ${confirmations} confirmation${confirmations === 1 ? '' : 's'}; needs ${net.confirmedThreshold} to count as confirmed and ${requiredFinality} for finality.`,
+    reason,
     ...caveat,
-  };
+  });
+  if (confirmations >= requiredFinality) {
+    return seen(true, 'finalized', `Verified and finalized with ${confirmations}/${requiredFinality} confirmations.`);
+  }
+  if (confirmations >= net.confirmedThreshold) {
+    return seen(false, 'confirmed', `Confirmed (${confirmations} confirmations), awaiting finality threshold (${requiredFinality}).`);
+  }
+  // "Mempool" is only true at exactly 0 confirmations; a mined transaction below the confirmed threshold is not unconfirmed.
+  return seen(
+    false,
+    'observed',
+    confirmations === 0
+      ? 'Transaction observed with 0 confirmations; not yet confirmed.'
+      : `Included in a block with ${confirmations} confirmation${confirmations === 1 ? '' : 's'}; needs ${net.confirmedThreshold} to count as confirmed and ${requiredFinality} for finality.`
+  );
 }
 
 function normalizeReplayKey(txKey: string): string {
@@ -598,6 +512,23 @@ export async function decryptReceiptBundle(
   return parsed as DonationReceipt[];
 }
 
+/** A confirmation count read from untrusted JSON: a non-negative safe integer or 0. */
+const countOrZero = (v: unknown): number => (typeof v === 'number' && Number.isSafeInteger(v) ? Math.max(0, v) : 0);
+
+/** An atomic amount read from untrusted JSON: a string of digits, else '0'. */
+const digitsOrZero = (v: unknown): string => (typeof v === 'string' && /^\d+$/.test(v) ? v : '0');
+/** Same, but a non-negative safe integer number is accepted too. */
+const atomicOrZero = (v: unknown): string => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? String(v) : digitsOrZero(v));
+
+/** Evidence a parser refuses to vouch for: the amount is blanked and the reason says why (verifyChainEvidence fails closed on it). */
+const cannotVerify = (
+  txHash: string | undefined,
+  networkId: string,
+  confirmations: number,
+  unverifiableReason: string,
+  extra: Partial<ChainEvidence> = {}
+): ChainEvidence => ({ txHash, networkId, amountAtomic: '0', confirmations, ...extra, txSucceeded: false, unverifiableReason });
+
 const ERC20_TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 
 /**
@@ -669,6 +600,7 @@ export function parseEvmReceiptEvidence(input: {
     input.currentBlockNumber >= blockNum
       ? input.currentBlockNumber - blockNum + 1
       : 0;
+  const blockHeight = Number.isSafeInteger(blockNum) && blockNum >= 0 ? blockNum : undefined;
   const hashMismatch =
     typeof input.tx?.hash === 'string' &&
     input.tx.hash.length > 0 &&
@@ -679,28 +611,18 @@ export function parseEvmReceiptEvidence(input: {
 
   // A mined receipt whose confirmations cannot be counted (no/invalid/lower current block) is unknown, not "0 confirmations".
   if (Number.isSafeInteger(blockNum) && blockNum >= 0 && !(Number.isSafeInteger(input.currentBlockNumber) && input.currentBlockNumber >= blockNum)) {
-    return {
-      txHash: r.transactionHash,
-      networkId: input.networkId,
-      amountAtomic: '0',
-      confirmations: 0,
-      blockHeight: blockNum,
-      txSucceeded: false,
-      unverifiableReason:
-        'currentBlockNumber (eth_blockNumber as a decimal number) is missing or lower than the receipt block, so confirmations cannot be counted.',
-    };
+    return cannotVerify(
+      r.transactionHash,
+      input.networkId,
+      0,
+      'currentBlockNumber (eth_blockNumber as a decimal number) is missing or lower than the receipt block, so confirmations cannot be counted.',
+      { blockHeight: blockNum }
+    );
   }
 
   const binding = bindEvmChain(input.networkId, input.tx?.chainId, input.chainId);
   if (binding.unverifiableReason !== undefined) {
-    return {
-      txHash: r.transactionHash,
-      networkId: input.networkId,
-      amountAtomic: '0',
-      confirmations,
-      txSucceeded: false,
-      unverifiableReason: binding.unverifiableReason,
-    };
+    return cannotVerify(r.transactionHash, input.networkId, confirmations, binding.unverifiableReason);
   }
 
   if (input.expectedContractOrMint) {
@@ -729,7 +651,7 @@ export function parseEvmReceiptEvidence(input: {
       contractOrMint: matchedRecipient ? input.expectedContractOrMint : undefined,
       amountAtomic: !hashMismatch && total > 0n ? total.toString() : '0',
       confirmations,
-      blockHeight: Number.isSafeInteger(blockNum) && blockNum >= 0 ? blockNum : undefined,
+      blockHeight,
       txSucceeded,
       ...(binding.caveat !== undefined ? { caveat: binding.caveat } : {}),
     };
@@ -744,16 +666,13 @@ export function parseEvmReceiptEvidence(input: {
     !hashMismatch &&
     !(typeof input.tx.hash === 'string' && input.tx.hash.length > 0 && typeof r.transactionHash === 'string' && r.transactionHash.length > 0)
   ) {
-    return {
-      txHash: typeof r.transactionHash === 'string' ? r.transactionHash : undefined,
-      networkId: input.networkId,
-      amountAtomic: '0',
+    return cannotVerify(
+      typeof r.transactionHash === 'string' ? r.transactionHash : undefined,
+      input.networkId,
       confirmations,
-      blockHeight: Number.isSafeInteger(blockNum) && blockNum >= 0 ? blockNum : undefined,
-      txSucceeded: false,
-      unverifiableReason:
-        'Transaction object and receipt cannot be bound: both must carry the same transaction hash, so the transfer amount and recipient are not trusted.',
-    };
+      'Transaction object and receipt cannot be bound: both must carry the same transaction hash, so the transfer amount and recipient are not trusted.',
+      { blockHeight }
+    );
   }
   let nativeAmount = '0';
   if (!hashMismatch && typeof input.tx?.value === 'string' && /^0x[0-9a-f]{1,64}$/i.test(input.tx.value)) {
@@ -765,7 +684,7 @@ export function parseEvmReceiptEvidence(input: {
     recipient: input.tx?.to,
     amountAtomic: nativeAmount,
     confirmations,
-    blockHeight: Number.isSafeInteger(blockNum) && blockNum >= 0 ? blockNum : undefined,
+    blockHeight,
     txSucceeded,
     ...(binding.caveat !== undefined ? { caveat: binding.caveat } : {}),
   };
@@ -850,23 +769,14 @@ export function parseUtxoTxEvidence(input: {
   }
   if (unusable !== undefined) {
     // An output paid to the expected recipient whose amount cannot be read exactly makes the whole sum untrustworthy.
-    return {
-      txHash: tx.txid,
-      networkId: input.networkId,
-      amountAtomic: '0',
-      confirmations:
-        typeof tx.confirmations === 'number' && Number.isSafeInteger(tx.confirmations) ? Math.max(0, tx.confirmations) : 0,
-      txSucceeded: true,
-      unverifiableReason: unusable,
-    };
+    return { ...cannotVerify(tx.txid, input.networkId, countOrZero(tx.confirmations), unusable), txSucceeded: true };
   }
   return {
     txHash: tx.txid,
     networkId: input.networkId,
     recipient: matched ? input.expectedRecipient : undefined,
     amountAtomic: sumSats.toString(),
-    confirmations:
-      typeof tx.confirmations === 'number' && Number.isSafeInteger(tx.confirmations) ? Math.max(0, tx.confirmations) : 0,
+    confirmations: countOrZero(tx.confirmations),
     txSucceeded: true,
   };
 }
@@ -905,22 +815,16 @@ export function parseSolanaTxEvidence(input: {
           : 0;
 
   if (input.expectedMint) {
-    const preList = (Array.isArray(resp.meta?.preTokenBalances) ? resp.meta.preTokenBalances : []).filter(
-      (b) => b && b.owner === input.expectedRecipient && b.mint === input.expectedMint
-    );
-    const postList = (Array.isArray(resp.meta?.postTokenBalances) ? resp.meta.postTokenBalances : []).filter(
-      (b) => b && b.owner === input.expectedRecipient && b.mint === input.expectedMint
-    );
-    let preAmt = 0n;
-    for (const pre of preList) {
-      const amt = pre?.uiTokenAmount?.amount;
-      if (typeof amt === 'string' && /^\d+$/.test(amt)) preAmt += BigInt(amt);
-    }
-    let postAmt = 0n;
-    for (const post of postList) {
-      const amt = post?.uiTokenAmount?.amount;
-      if (typeof amt === 'string' && /^\d+$/.test(amt)) postAmt += BigInt(amt);
-    }
+    const mine = (list: unknown) =>
+      (Array.isArray(list) ? list : []).filter(
+        (b: { owner?: string; mint?: string }) => b && b.owner === input.expectedRecipient && b.mint === input.expectedMint
+      );
+    const sum = (list: Array<{ uiTokenAmount?: { amount?: string } }>) =>
+      list.reduce((acc, b) => acc + BigInt(digitsOrZero(b?.uiTokenAmount?.amount)), 0n);
+    const preList = mine(resp.meta?.preTokenBalances);
+    const postList = mine(resp.meta?.postTokenBalances);
+    const preAmt = sum(preList);
+    const postAmt = sum(postList);
     const delta = postAmt > preAmt ? postAmt - preAmt : 0n;
     return {
       txHash: sig,
@@ -1027,8 +931,7 @@ export function parseTronTxEvidence(input: {
   expectedContractOrMint?: string;
 }): ChainEvidence {
   const info = input.txInfo ?? {};
-  const confirmations =
-    typeof info.confirmations === 'number' && Number.isSafeInteger(info.confirmations) ? Math.max(0, info.confirmations) : 0;
+  const confirmations = countOrZero(info.confirmations);
 
   if (input.expectedContractOrMint) {
     const txSucceeded = info.receipt?.result === 'SUCCESS';
@@ -1062,17 +965,11 @@ export function parseTronTxEvidence(input: {
     (info.receipt?.result === undefined &&
       Array.isArray(info.ret) &&
       info.ret[0]?.contractRet === 'SUCCESS');
-  let nativeAmount = '0';
-  if (typeof info.amount === 'string' && /^\d+$/.test(info.amount)) {
-    nativeAmount = info.amount;
-  } else if (typeof info.amount === 'number' && Number.isSafeInteger(info.amount) && info.amount >= 0) {
-    nativeAmount = String(info.amount);
-  }
   return {
     txHash: info.id,
     networkId: input.networkId,
     recipient: typeof info.to_address === 'string' ? info.to_address : undefined,
-    amountAtomic: nativeAmount,
+    amountAtomic: atomicOrZero(info.amount),
     confirmations,
     txSucceeded,
   };
@@ -1091,23 +988,12 @@ export function parseMoneroTxProofEvidence(input: {
   expectedRecipient: string;
 }): ChainEvidence {
   const pr = input.proofResult ?? {};
-  const confirmations =
-    pr.in_pool === true
-      ? 0
-      : typeof pr.confirmations === 'number' && Number.isSafeInteger(pr.confirmations)
-        ? Math.max(0, pr.confirmations)
-        : 0;
-  let receivedAtomic = '0';
-  if (typeof pr.received === 'string' && /^\d+$/.test(pr.received)) {
-    receivedAtomic = pr.received;
-  } else if (typeof pr.received === 'number' && Number.isSafeInteger(pr.received) && pr.received >= 0) {
-    receivedAtomic = String(pr.received);
-  }
+  const confirmations = pr.in_pool === true ? 0 : countOrZero(pr.confirmations);
   return {
     txHash: input.txHash,
     networkId: input.networkId,
     recipient: typeof pr.address === 'string' ? pr.address : pr.good === true ? input.expectedRecipient : undefined,
-    amountAtomic: receivedAtomic,
+    amountAtomic: atomicOrZero(pr.received),
     confirmations,
     txSucceeded: pr.good === true,
   };
