@@ -7,7 +7,7 @@ GhosTip separates cryptographic roles so compromising one credential does not co
 | Key / Secret | Primitive | Purpose | Where Stored |
 |---|---|---|---|
 | Blockchain Spending Keys / Seeds | External wallet (hardware/desktop/mobile) | Spending received crypto funds | **NEVER entered into GhosTip** (enforced by anti-secret input guard) |
-| Creator Identity Keypair | Ed25519 (`packages/profile`) | Signs public `ghostip.signed-profile.v1` JSON & membership credentials | Ephemeral browser session or creator's offline encrypted backup |
+| Creator Identity Keypair | Ed25519 (`packages/profile`) | Signs public `ghostip.signed-profile.v1` JSON & membership credentials | This browser tab's memory only. It is never saved, exported or backed up, and it is lost when the tab is reloaded or closed |
 | Private Messaging Keypair | X25519 (`packages/memberships`) | ECDH key agreement for encrypted supporter newsletters/downloads | Creator/supporter local private storage only; never in public Pages artifacts |
 | Local Vault Passphrase | PBKDF2-SHA256 (600,000 iters for new backups; 310,000-iteration backups still open) + AES-256-GCM | Encrypts local dashboard/receipt JSON backups | Memorized / offline password manager |
 
@@ -28,5 +28,6 @@ GhosTip separates cryptographic roles so compromising one credential does not co
 
 ## 4. Rotating a Creator Ed25519 Signing Key
 
-- **Routine rotation (old key intact):** Use `rotateCreatorKey` (or **Rotate Identity Key** in Creator Studio) to sign a `ghostip.key-rotation.v1` certificate with the old private key pointing to the new public key, then re-publish your signed profile JSON and regenerate embeds.
+- **Routine rotation (old key intact):** Use `rotateCreatorKey` (or **Rotate Identity Key** in Creator Studio) to sign a `ghostip.key-rotation.v1` certificate with the old private key pointing to the new public key, then re-publish your signed profile JSON and regenerate embeds. The Studio can only rotate a key that was generated in the same tab session: the private key is never written anywhere, so after a reload (or after importing a signed profile) the button reports that the signing key is not loaded.
+- **Key not loaded (reload, or a profile you imported):** GhosTip cannot recover it. Signing again creates a brand-new identity key with a different fingerprint that does not chain to the old one; the Studio tells you this and asks you to press Sign a second time. Publish the new fingerprint on a channel your supporters already trust, and replace the old profile in your embeds. There is no encrypted identity-key backup in this version: if you need to rotate later, keep the tab open or use a signer outside the browser (`rotateCreatorKey` in `packages/profile`).
 - **Compromised signing key:** Immediately stop using the compromised key, generate a fresh genesis Ed25519 keypair, publish an out-of-band notice on your website/Nostr/GitHub signing the new public key fingerprint, and replace hosted `#profile=` iframe fragments and downloaded profiles. Note: compromising a profile signing key cannot spend funds in your external cryptocurrency wallets, but an attacker holding the old signing key could sign a spoofed profile until you replace published embeds.

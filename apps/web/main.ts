@@ -184,6 +184,9 @@ const hide = (el: HTMLElement, hidden = true): void => { el.classList.toggle('hi
 const on = (el: EventTarget, ev: string, fn: (e: Event) => unknown): void => el.addEventListener(ev, fn);
 const onClick = (el: HTMLElement, fn: () => unknown): void => el.addEventListener('click', fn);
 const pretty = (v: unknown): string => JSON.stringify(v, null, 2);
+/** Result of a demo that runs on fixed example inputs: the first key says so, so a copied result is never mistaken for real data. */
+const sampleResult = (note: string, body: Record<string, unknown>): string => pretty({ SAMPLE_DATA: note, ...body });
+const SAMPLE_PREFIX = 'Sample data, not yours.';
 const errMsg = (err: unknown, fallback: string): string => (err instanceof Error ? err.message : fallback);
 
 function downloadTextFile(filename: string, content: string, mime = 'text/plain;charset=utf-8'): void {
@@ -553,6 +556,26 @@ function isTargetSignedVerified(
   });
 }
 
+/** The suggested amount the Studio puts into the generated formats: the field, or the coin's default when it is empty. */
+function studioSuggestedAmount(assetId: AssetId): string {
+  return $<HTMLInputElement>('studio-default-amount').value.trim() || (getAsset(assetId)?.isStablecoin ? '10' : '0.01');
+}
+
+/** True once the creator has been told that signing now starts a NEW identity key; the next press of Sign goes ahead. */
+let newIdentityAcknowledged = false;
+
+/**
+ * The Studio form has no memo field: a memo only exists on a target that came from an imported (or earlier signed) profile.
+ * When the form still shows exactly that payee (same coin, network, address and tag), the memo travels with it into every
+ * generated format and the signed profile. A different payee never inherits a memo.
+ */
+function profileMemoFor(assetId: AssetId, networkId: string, address: string, tag: string | undefined): string | undefined {
+  const hit = state.profileTargets.find(
+    (t) => t.assetId === assetId && t.networkId === networkId && t.address === address && (t.destinationTag ?? undefined) === (tag ?? undefined)
+  );
+  return hit?.memo || undefined;
+}
+
 function renderStudioTargetsList(): void {
   const wrap = $('studio-targets-list');
   wrap.replaceChildren();
@@ -698,7 +721,7 @@ function validateStudioAddressLive(): { valid: boolean; normalizedAddress?: stri
       setStatus(fb, 'muted', 'The address is accepted. The destination tag below needs attention.');
       setStatus(tagFb, 'err', explainAddressProblem(assetId, networkId, address, res.error));
     } else {
-      setStatus(fb, 'err', explainAddressProblem(assetId, networkId, address, res.error));
+      setStatus(fb, 'err', `${state.locale === 'en' ? '' : `${t(state.locale, 'addressInvalid')} `}${explainAddressProblem(assetId, networkId, address, res.error)}`);
     }
     return { valid: false };
   }
@@ -841,6 +864,7 @@ function handleGenerateWidget(): void {
         )
     );
 
+    const primaryMemo = profileMemoFor(assetId, networkId, valCheck.normalizedAddress, normTag);
     const embeds = generateAllEmbeds({
       creatorName,
       bio,
@@ -850,6 +874,7 @@ function handleGenerateWidget(): void {
         address: valCheck.normalizedAddress,
         destinationTag: normTag,
         ...reqTag(requireTag),
+        ...(primaryMemo ? { memo: primaryMemo } : {}),
       },
       defaultAmountDecimal,
       presets,
@@ -874,7 +899,14 @@ function handleGenerateWidget(): void {
       });
     }
     warningsEl.replaceChildren();
-    for (const w of embeds.warnings) {
+    const embedWarnings = [...embeds.warnings];
+    if (primaryMemo && !embeds.memo) {
+      // Say so loudly instead of silently dropping it: the donor would never learn that the creator expects a memo.
+      embedWarnings.push(
+        `This payee has the memo "${primaryMemo}", but ${embeds.networkName} payment requests cannot carry a memo, so none of the generated formats include it. Tell supporters about it another way.`
+      );
+    }
+    for (const w of embedWarnings) {
       const p = document.createElement('p');
       p.textContent = `• ${w}`;
       warningsEl.appendChild(p);
@@ -885,10 +917,11 @@ function handleGenerateWidget(): void {
       { label: 'Receiving address', value: embeds.normalizedAddress, code: true },
     ];
     if (embeds.destinationTag !== undefined) summaryRows.push({ label: 'Destination tag', value: String(embeds.destinationTag) });
+    if (embeds.memo) summaryRows.push({ label: 'Memo', value: embeds.memo });
     if (embeds.contractOrMint) summaryRows.push({ label: 'Token contract', value: embeds.contractOrMint, code: true });
     summaryRows.push({
       label: 'Suggested amount',
-      value: `${defaultAmountDecimal || (getAsset(assetId)?.isStablecoin ? '10' : '0.01')} ${embeds.assetId}`,
+      value: `${studioSuggestedAmount(assetId)} ${embeds.assetId}`,
     });
     summaryRows.push({
       label: 'Profile',
@@ -1715,12 +1748,36 @@ const LOCALE_NODES: ReadonlyArray<readonly [string, Parameters<typeof t>[1]]> = 
   ['build-request-btn', 'preparePaymentBtn'],
   ['copy-checkout-addr-btn', 'copyAddressBtn'],
   ['copy-checkout-tag-btn', 'copyTagBtn'],
+  ['checkout-support-label', 'supportCreator'],
 ];
 
+/** Translated notices shown above the English page text when a language other than English is chosen. */
+const LOCALE_NOTICE_KEYS: ReadonlyArray<Parameters<typeof t>[1]> = ['partialTranslation', 'nonCustodialNotice', 'verifyWalletWarning', 'maintainerNote'];
+
+/**
+ * Only the nodes above (plus the notices block) are translated; every other word on the page stays English. So the body is
+ * declared English and each translated node declares its own language, which keeps screen readers from reading English text
+ * with a foreign voice (WCAG 3.1.2), and a visible note says that the translation is partial.
+ */
 function applyLocale(locale: string): void {
   state.locale = locale;
   document.documentElement.lang = locale;
-  for (const [id, key] of LOCALE_NODES) $(id).textContent = t(locale, key);
+  document.body.lang = 'en';
+  for (const [id, key] of LOCALE_NODES) {
+    const el = $(id);
+    el.textContent = t(locale, key);
+    el.lang = locale;
+  }
+  const notices = $('locale-notices');
+  notices.replaceChildren();
+  if (locale !== 'en') {
+    for (const key of LOCALE_NOTICE_KEYS) {
+      const line = mk('span', 'small-text', `${t(locale, key)} `);
+      line.lang = locale;
+      notices.appendChild(line);
+    }
+  }
+  hide(notices, locale === 'en');
 }
 
 function applyImportedProfile(prof: CreatorProfile, verified: boolean): void {
@@ -2180,7 +2237,7 @@ function toolFacts(value: unknown, depth = 0, out: string[] = []): string[] {
  * Writes a demo tool's result and a short spoken-and-visible summary beside it. The long JSON stays in the focusable result
  * box; the summary slot is a `data-status` region, so it is announced once without moving focus.
  */
-function showToolOutput(id: ToolOutputId, text: string, kind: StatusKind = 'ok'): void {
+function showToolOutput(id: ToolOutputId, text: string, kind: StatusKind = 'ok', samplePrefix = ''): void {
   $(id).textContent = text;
   const label = TOOL_LABELS[id];
   let summary: string;
@@ -2201,6 +2258,7 @@ function showToolOutput(id: ToolOutputId, text: string, kind: StatusKind = 'ok')
       : text.trimStart().startsWith('{') || text.trimStart().startsWith('[')
         ? `${label} finished. The full result is in the box below.`
         : `${label}: ${firstLine.slice(0, 200)}`;
+    if (samplePrefix) summary = `${samplePrefix} ${summary}`;
   }
   setStatus($(`${id}-result`), kind === 'err' ? 'err' : 'ok', summary);
 }
@@ -2453,9 +2511,17 @@ function init(): void {
         networkName: netName,
         verifiedSigned,
         accentColor: $<HTMLInputElement>('studio-accent').value,
+        ...(verifiedSigned && state.signedProfile ? { keyFingerprint: keyFingerprint(state.signedProfile.publicKeyHex) } : {}),
       });
       downloadTextFile('ghostip-creator-badge.svg', svg, 'image/svg+xml;charset=utf-8');
-      setStatus(status, 'ok', `Downloaded ${verifiedSigned ? 'Ed25519 signed' : 'unsigned'} creator SVG badge.`);
+      setStatus(
+        status,
+        'ok',
+        'Downloaded creator badge SVG. It is only a picture: it carries no signature and anyone can edit it, so it proves nothing by itself.' +
+          (verifiedSigned
+            ? ' It prints your signer key fingerprint; link it to your signed profile so supporters can compare.'
+            : ' No signed profile covers this address, so the badge makes no signature claim.')
+      );
     } catch (err) {
       if (reportSecretRefusal(err, status)) return;
       setStatus(status, 'err', errMsg(err, 'Badge generation failed.'));
@@ -2468,7 +2534,7 @@ function init(): void {
     setStatus(
       $('profile-crypto-status'),
       'ok',
-      `Generated Ed25519 identity keypair in memory. Public key: ${state.creatorKeypair.publicKeyHex.slice(0, 20)}... (private key is never exported to public profiles).`
+      `Generated Ed25519 identity keypair in memory. Public key: ${state.creatorKeypair.publicKeyHex.slice(0, 20)}... The private key stays in this tab only: it is never saved, exported or put in a profile, and reloading or closing the page loses it.`
     );
   });
 
@@ -2481,16 +2547,36 @@ function init(): void {
       $<HTMLInputElement>('studio-address').focus();
       return;
     }
+    // A signed profile whose private key is not in this tab (imported, or signed before a reload) cannot be re-signed by the
+    // same identity. Signing now would silently mint a different key (different fingerprint), so say so first and ask again.
+    const previousSigner = state.signedProfile && state.creatorKeypair?.publicKeyHex !== state.signedProfile.publicKeyHex
+      ? keyFingerprint(state.signedProfile.publicKeyHex)
+      : undefined;
+    if (previousSigner && !newIdentityAcknowledged) {
+      newIdentityAcknowledged = true;
+      setStatus(
+        status,
+        'info',
+        `Your current signed profile uses key ${previousSigner}, and that private key is not in this tab. GhosTip keeps signing keys in memory only (never saved or exported), so it cannot be loaded again. ` +
+          'Signing now creates a NEW key with a different fingerprint; supporters who trust the old fingerprint will not recognise it and the new profile does not chain to the old one. ' +
+          'Press "Sign & Download Profile JSON" again to start a new identity, or do nothing to keep the old profile. See docs/RECOVERY.md in the GhosTip repository.'
+      );
+      return;
+    }
     if (!state.creatorKeypair) state.creatorKeypair = generateCreatorKeypair();
+    newIdentityAcknowledged = false;
     const assetId = studioAsset.value as AssetId;
     const requireTag = studioRequireTag(assetId);
     try {
+      const currentTag = check.destinationTag !== undefined ? String(check.destinationTag) : undefined;
+      const currentMemo = profileMemoFor(assetId, studioNetwork.value, check.normalizedAddress, currentTag);
       const currentTarget: CreatorTarget = {
         assetId,
         networkId: studioNetwork.value,
         address: check.normalizedAddress,
-        destinationTag: check.destinationTag !== undefined ? String(check.destinationTag) : undefined,
+        destinationTag: currentTag,
         ...reqTag(requireTag),
+        ...(currentMemo ? { memo: currentMemo } : {}),
       };
       const mergedTargets: CreatorTarget[] = [currentTarget];
       for (const t of state.profileTargets) {
@@ -2509,6 +2595,7 @@ function init(): void {
         targets: mergedTargets,
         preferredAsset: assetId,
         presets: parseStudioPresets(),
+        defaultAmountDecimal: studioSuggestedAmount(assetId),
         accentColor: $<HTMLInputElement>('studio-accent').value,
         theme: $<HTMLSelectElement>('theme-select').value,
         updatedAtIso: dayStampIso(),
@@ -2519,7 +2606,9 @@ function init(): void {
       setStatus(
         status,
         'ok',
-        `Profile signed with your key ${keyFingerprint(state.signedProfile.publicKeyHex)} (${mergedTargets.length} target(s), digest ${verification.profileDigestHex?.slice(0, 16)}...). Downloaded public signed JSON. Share this key through a second channel so supporters can check it.`
+        `Profile signed with your key ${keyFingerprint(state.signedProfile.publicKeyHex)} (${mergedTargets.length} target(s), digest ${verification.profileDigestHex?.slice(0, 16)}...). Downloaded public signed JSON. Share this key through a second channel so supporters can check it.` +
+          (previousSigner ? ` This is a NEW identity: the previous key ${previousSigner} is not linked to it.` : '') +
+          ' The private key stays in this tab only and is lost on reload.'
       );
     } catch (err) {
       if (reportSecretRefusal(err, status)) return;
@@ -2529,8 +2618,17 @@ function init(): void {
 
   onClick($('rotate-key-btn'), () => {
     const status = $('profile-crypto-status');
-    if (!state.signedProfile || !state.creatorKeypair) {
+    if (!state.signedProfile) {
       setStatus(status, 'err', 'Sign a profile first before rotating its Ed25519 key.');
+      return;
+    }
+    if (state.creatorKeypair?.publicKeyHex !== state.signedProfile.publicKeyHex) {
+      setStatus(
+        status,
+        'err',
+        `The signing key for this profile (${keyFingerprint(state.signedProfile.publicKeyHex)}) is not loaded in this session, so it cannot be rotated here. ` +
+          'Rotation needs the original private key, which exists only in the tab that generated it and is never saved or exported. See docs/RECOVERY.md in the GhosTip repository.'
+      );
       return;
     }
     try {
@@ -2571,7 +2669,7 @@ function init(): void {
       const assetId = studioAsset.value as AssetId;
       const requireTag = studioRequireTag(assetId);
       let payload: Record<string, unknown>;
-      let inside: Array<{ assetId: string; networkId: string; address: string; destinationTag?: string; requireDestinationTag?: boolean }>;
+      let inside: Array<{ assetId: string; networkId: string; address: string; destinationTag?: string; requireDestinationTag?: boolean; memo?: string }>;
       if (state.signedProfile) {
         // A signed profile is frozen at the moment it was signed. Handing it out while the form shows something else would
         // send supporters to an older address or name than the one the creator is looking at, so refuse and explain.
@@ -2607,13 +2705,16 @@ function init(): void {
           $<HTMLInputElement>('studio-address').focus();
           throw new Error('Validate a public receiving address above before creating a share link.');
         }
+        const shareTag = check.destinationTag !== undefined ? String(check.destinationTag) : undefined;
+        const shareMemo = profileMemoFor(assetId, studioNetwork.value, check.normalizedAddress, shareTag);
         inside = [
           {
             assetId,
             networkId: studioNetwork.value,
             address: check.normalizedAddress,
-            destinationTag: check.destinationTag !== undefined ? String(check.destinationTag) : undefined,
+            destinationTag: shareTag,
             ...reqTag(requireTag),
+            ...(shareMemo ? { memo: shareMemo } : {}),
           },
           ...state.profileTargets.filter(
             (t) => !(t.assetId === assetId && t.networkId === studioNetwork.value && t.address === check.normalizedAddress)
@@ -2741,6 +2842,7 @@ function init(): void {
       } else {
         throw new Error('Unsupported profile JSON schema.');
       }
+      newIdentityAcknowledged = false;
       applyImportedProfile(prof, verified);
       if (prof.targets?.[0]) {
         handleGenerateWidget();
@@ -3269,6 +3371,8 @@ function init(): void {
   });
 
   // Memberships & Campaigns interactive demos
+  const MEMBERSHIP_SAMPLE_NOTE =
+    'Example credential for a made-up supporter ("supporter-01", USDC on Ethereum, a fake receipt hash). Only the tier name and pass type come from the form. It is signed with this tab\'s session key (the same key Sign Profile uses) and is not real membership data.';
   const issueDemoCred = (kp: CreatorKeypair, passType: 'prepaid' | 'gift' | 'lifetime', perks: string[]): SupporterCredential => {
     const tier = createMembershipTier({
       id: 'tier-1',
@@ -3297,7 +3401,7 @@ function init(): void {
     const passType = $<HTMLSelectElement>('tier-pass-type').value as 'prepaid' | 'gift' | 'lifetime';
     const cred = issueDemoCred(kp, passType, ['Early downloads', 'Encrypted newsletter']);
     const verified = verifySupporterCredential(cred, kp.publicKeyHex);
-    showToolOutput('membership-output', pretty({ verified, credential: cred }));
+    showToolOutput('membership-output', sampleResult(MEMBERSHIP_SAMPLE_NOTE, { verified, credential: cred }), 'ok', SAMPLE_PREFIX);
   });
 
   onClick($('revoke-cred-btn'), () => {
@@ -3308,7 +3412,7 @@ function init(): void {
         : issueDemoCred(kp, 'prepaid', ['Early downloads']);
     const rev = createRevocationEntry(cred.credentialId, 'Creator-initiated membership revocation', kp.privateKeyHex);
     const reVerified = verifySupporterCredential(cred, kp.publicKeyHex, [rev]);
-    showToolOutput('membership-output', pretty({ credentialId: cred.credentialId, revocation: rev, verifiedAfterRevocation: reVerified }));
+    showToolOutput('membership-output', sampleResult(MEMBERSHIP_SAMPLE_NOTE, { credentialId: cred.credentialId, revocation: rev, verifiedAfterRevocation: reVerified }), 'ok', SAMPLE_PREFIX);
   });
 
   onClick($('encrypt-newsletter-btn'), async () => {
@@ -3321,7 +3425,15 @@ function init(): void {
       const plaintext = $<HTMLTextAreaElement>('newsletter-secret').value;
       const envelope = await encryptForSupporter(plaintext, supporterKp.publicKeyHex, 'ghostip-newsletter-v1');
       const roundtrip = await decryptBySupporter(envelope, supporterKp.privateKeyHex);
-      showToolOutput('membership-output', pretty({ cipher: envelope.cipher, decryptedRoundtripMatches: roundtrip === plaintext, envelope }));
+      showToolOutput(
+        'membership-output',
+        sampleResult(
+          'DEMO with a throwaway key: the message was encrypted to a supporter key made just now and discarded after the round-trip check, so nobody can decrypt this envelope. It shows the format only; it does not deliver anything to a real supporter.',
+          { cipher: envelope.cipher, decryptedRoundtripMatches: roundtrip === plaintext, envelope }
+        ),
+        'ok',
+        'Demo with a throwaway key.'
+      );
     } catch (err) {
       showToolOutput('membership-output', explainStorageError(err) ?? errMsg(err, 'Newsletter encryption failed.'), 'err');
     }
@@ -3358,11 +3470,14 @@ function init(): void {
         amountDecimal: $<HTMLInputElement>('studio-default-amount').value || '0.01',
         message: 'Thanks for shipping open-source privacy tools!',
       });
-      showToolOutput('membership-output', pretty(alert));
+      showToolOutput('membership-output', sampleResult('Example alert with a made-up supporter label and message; only the coin and amount come from the Studio. The relay address is this computer only (localhost): nothing is sent anywhere.', { ...alert }), 'ok', SAMPLE_PREFIX);
     } catch (err) {
       showToolOutput('membership-output', errMsg(err, 'Could not build OBS alert payload.'), 'err');
     }
   });
+
+  const CAMPAIGN_SAMPLE_NOTE =
+    'Fixed example (a made-up campaign, recipients, ids and one-off voter keys). Nothing here reads your form and none of it is your campaign. Do not copy these addresses or ids anywhere.';
 
   onClick($('run-split-btn'), () => {
     try {
@@ -3371,7 +3486,14 @@ function init(): void {
         { recipient: 'Primary Creator', shareBps: 7000 },
         { recipient: 'Collaborator', shareBps: 3000 },
       ]);
-      showToolOutput('campaign-output', pretty(splits.map((s) => ({ ...s, amountAtomic: s.amountAtomic.toString() }))));
+      showToolOutput(
+        'campaign-output',
+        sampleResult('Example 70/30 split between made-up recipients ("Primary Creator", "Collaborator"); only the total comes from the form.', {
+          splits: splits.map((s) => ({ ...s, amountAtomic: s.amountAtomic.toString() })),
+        }),
+        'ok',
+        SAMPLE_PREFIX
+      );
     } catch (err) {
       showToolOutput('campaign-output', errMsg(err, 'Split failed.'), 'err');
     }
@@ -3395,7 +3517,15 @@ function init(): void {
       });
       const readable: Record<string, string> = {};
       for (const [k, v] of Object.entries(res.allocations)) readable[k] = v.toString();
-      showToolOutput('campaign-output', pretty({ allocationsAtomic: readable, excludedSybilCount: res.excludedSybilCount }));
+      showToolOutput(
+        'campaign-output',
+        sampleResult('Example matching round with made-up projects and contributors; only the pool size comes from the form.', {
+          allocationsAtomic: readable,
+          excludedSybilCount: res.excludedSybilCount,
+        }),
+        'ok',
+        SAMPLE_PREFIX
+      );
     } catch (err) {
       showToolOutput('campaign-output', errMsg(err, 'QF failed.'), 'err');
     }
@@ -3411,7 +3541,7 @@ function init(): void {
       deadlineIso: '2027-06-01T00:00:00Z',
       recipients: [
         { label: 'Core Maintainer', address: '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed', shareBps: 7000 },
-        { label: 'Security Reviewer', address: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', shareBps: 3000 },
+        { label: 'Security Reviewer', address: '0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359', shareBps: 3000 },
       ],
       milestones: [
         { id: 'm1', title: 'Threat model & fuzzing', targetDecimal: '400' },
@@ -3419,7 +3549,7 @@ function init(): void {
       ],
     });
     const progress = evaluateCampaignProgress(campaign, ['450000000', '600000000']);
-    showToolOutput('campaign-output', pretty({ campaign, progress }));
+    showToolOutput('campaign-output', sampleResult(CAMPAIGN_SAMPLE_NOTE, { campaign, progress }), 'ok', SAMPLE_PREFIX);
   });
 
   onClick($('run-vote-btn'), () => {
@@ -3429,7 +3559,7 @@ function init(): void {
     const b1Dup = castSignedVote({ campaignId: 'camp-audit-2026', choice: 'reject-m1', voterPrivateKeyHex: v1.privateKeyHex });
     const b2 = castSignedVote({ campaignId: 'camp-audit-2026', choice: 'approve-m1', voterPrivateKeyHex: v2.privateKeyHex });
     const tally = tallySignedVotes('camp-audit-2026', [b1, b1Dup, b2], [v1.publicKeyHex, v2.publicKeyHex]);
-    showToolOutput('campaign-output', pretty({ tally }));
+    showToolOutput('campaign-output', sampleResult(CAMPAIGN_SAMPLE_NOTE, { tally }), 'ok', SAMPLE_PREFIX);
   });
 
   onClick($('run-bounty-btn'), () => {
@@ -3442,7 +3572,7 @@ function init(): void {
     });
     const b1 = advanceBounty(b0, 'claimed', 'qa-contributor-1');
     const b2 = advanceBounty(b1, 'verified');
-    showToolOutput('campaign-output', pretty({ initial: b0, verified: b2 }));
+    showToolOutput('campaign-output', sampleResult(CAMPAIGN_SAMPLE_NOTE, { initial: b0, verified: b2 }), 'ok', SAMPLE_PREFIX);
   });
 
   onClick($('check-escrow-btn'), () => {
@@ -3453,7 +3583,7 @@ function init(): void {
       networkId: 'bip122:000000000019d6689c085ae165831e93',
       signers: ['creator-xpub', 'supporter-rep-xpub', 'independent-arbiter-xpub'],
     });
-    showToolOutput('campaign-output', pretty({ smartContractPolicy: sc, multisigPolicy: ms }));
+    showToolOutput('campaign-output', sampleResult(CAMPAIGN_SAMPLE_NOTE, { smartContractPolicy: sc, multisigPolicy: ms }), 'ok', SAMPLE_PREFIX);
   });
 
   // Privacy & ZK Lab
@@ -3493,7 +3623,16 @@ function init(): void {
       ghostipUrl: $<HTMLInputElement>('studio-origin').value.trim() || ownHostedBase(),
     });
     const verified = verifyNostrEvent(event);
-    showToolOutput('privacy-output', pretty({ bip340SchnorrVerified: verified, event }));
+    showToolOutput(
+      'privacy-output',
+      pretty({
+        DEMO: 'Signed with a throwaway Nostr key that was discarded as soon as this event was made. The event is not tied to any identity you hold and cannot be published from this page (it makes no network requests). To publish a real profile, sign with your own key in a Nostr client.',
+        bip340SchnorrVerified: verified,
+        event,
+      }),
+      'ok',
+      'Demo with a throwaway key.'
+    );
   });
 
   onClick($('check-privacy-contracts-btn'), () => {
