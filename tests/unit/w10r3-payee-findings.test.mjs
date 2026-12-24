@@ -60,7 +60,7 @@ test('next to a signed profile, unsigned link parameters are ignored, now and af
     assert.equal(amount(h), '10');
     assert.match(prepare(h), /prepared \(10 USDC/);
     assert.deepEqual([checkout(h).name, checkout(h).address, checkout(h).verified], ['Alice', ETH_ADDR, true]);
-    assert.doesNotMatch(JSON.stringify(checkout(h)) + banner(h), /777|Mallory/);
+    assert.doesNotMatch(JSON.stringify(checkout(h)) + banner(h), /(?<![0-9A-Za-z])777(?![0-9A-Za-z])|Mallory/);
   }
   const testnet = open({ hash: link('ETH', 'eip155:11155111', ETH_ADDR, '&amount=1000') });
   testnet.setHash(hashFor(signDoc(alice([T.ETH]))));

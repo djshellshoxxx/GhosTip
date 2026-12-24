@@ -94,7 +94,8 @@ export const RICH = {
     { assetId: 'SOL', networkId: SOL_NET, address: SOL_ADDR, memo: 'alicesolmemo' },
   ],
 };
-export const RICH_TRACES = /Alicexx|Alicebio|321\.5|77\.25|33\.5|rPT1Sjq2YG|909|alicememo|vines1vz|alicesolmemo/;
+// The destination tag 909 is anchored: signer fingerprints in banners are random hex, and a bare 909 matched one by chance in CI.
+export const RICH_TRACES = /Alicexx|Alicebio|321\.5|77\.25|33\.5|rPT1Sjq2YG|(?<![0-9A-Za-z])909(?![0-9A-Za-z])|alicememo|vines1vz|alicesolmemo/;
 
 const shown = (h, id) => (h.el(id).classList.contains('hidden') ? '' : deepText(h, id));
 export const checkout = (h) => ({
