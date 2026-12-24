@@ -211,7 +211,7 @@ test('amount: an amount that does not fit the coin, or is for another coin, is i
     const h = open();
     h.el('donate-amount').value = '7';
     h.setHash(`#profile=${encodeProfileToHash(signed)}`);
-    assert.equal(h.el('donate-amount').value, '7', `${why}: the checkout amount is left alone`);
+    assert.equal(h.el('donate-amount').value, '0.01', `${why}: the checkout shows the coin default, neither the profile's amount nor the one from before`);
     assert.deepEqual(studioAmount(h), { value: '0.01', edited: undefined }, `${why}: the Studio shows its placeholder`);
     assert.doesNotMatch(h.el('link-loaded').textContent, /suggested amount/, why);
   }
