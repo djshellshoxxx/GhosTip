@@ -361,12 +361,26 @@
       <div class="grid-2">
         <article class="card" aria-labelledby="evidence-h">
           <h3 id="evidence-h">Verify Chain Evidence &amp; Issue Receipt</h3>
-          <p class="muted small-text">Bare transaction hashes are never trusted. Provide full observed chain evidence (from your own node/explorer) to verify recipient, exact token contract, amount, and finality confirmations.</p>
+          <p class="muted small-text">Bare transaction hashes are never trusted. Provide full observed chain evidence (from your own node/explorer) to verify recipient, exact token contract, amount, and finality confirmations. This is a paste-only check: GhosTip contacts no chain and cannot authenticate the JSON, so a recorded receipt means the pasted evidence matched your payment request, not that a node confirmed it.</p>
+          <details class="disclosure" id="evidence-formats">
+            <summary>What to paste for each chain</summary>
+            <div class="disclosure-body">
+              <ul class="muted small-text">
+                <li><strong>EVM (Ethereum, Base, BNB Smart Chain):</strong> {"receipt": eth_getTransactionReceipt result, "tx": eth_getTransactionByHash result, "currentBlockNumber": eth_blockNumber as a decimal number}. Token payments are read from the Transfer log in the receipt. The chain is only bound if tx.chainId (or a top-level "chainId" from eth_chainId) is present; the receipt says so when it is not.</li>
+                <li><strong>Bitcoin, Dogecoin:</strong> a decoded transaction with txid, confirmations and vout entries (value or valueSat, scriptPubKey.address).</li>
+                <li><strong>XRP Ledger:</strong> a validated tx result with Destination, DestinationTag, ledger_index and meta.delivered_amount. Add "currentValidatedLedger" to count confirmations.</li>
+                <li><strong>Solana:</strong> the getTransaction result (or the whole JSON-RPC response), plus a top-level "confirmationStatus" from getSignatureStatuses.</li>
+                <li><strong>TRON:</strong> transaction info with id, "confirmations", receipt.result (or ret[0].contractRet) and, for TRC-20, trc20TransferInfo entries (contract_address, to_address, amount_str) or, for TRX, to_address and amount. GhosTip reads only these keys and does not translate other formats.</li>
+                <li><strong>Monero:</strong> cannot be verified here. Nothing public shows recipient or amount, and GhosTip never handles view keys or tx keys. Check in your own wallet.</li>
+                <li><strong>Any chain:</strong> hand-written evidence in the shape of the example below is recorded as you wrote it.</li>
+              </ul>
+            </div>
+          </details>
           <label for="evidence-json">Chain Evidence JSON</label>
           <textarea id="evidence-json" class="code-out" rows="6" placeholder='{"txHash":"...","networkId":"eip155:1","recipient":"0x...","amountAtomic":"10000000000000000","confirmations":12,"txSucceeded":true}'></textarea>
           <div class="row mt-10">
             <button id="verify-evidence-btn" class="button primary small" type="button">Verify Evidence &amp; Record Receipt</button>
-            <button id="fill-sample-evidence-btn" class="button small" type="button">Load Deterministic Testnet Sample</button>
+            <button id="fill-sample-evidence-btn" class="button small" type="button">Load Sample Evidence (fake, dry run)</button>
           </div>
           <p id="evidence-status" data-status class="muted small-text"></p>
           <pre id="evidence-output" class="mono-box small-text scroll-out hidden" tabindex="0" role="group" aria-label="Evidence verification detail"></pre>

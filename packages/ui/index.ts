@@ -1,6 +1,7 @@
 import { checkMemoField, cleanUriText, getAsset, getSupportedPair, validateAddressForPair } from '../registry/index.ts';
 import type { AssetId } from '../registry/index.ts';
 import { formatAtomicToDecimal } from '../core/index.ts';
+import { canonicalTxKey } from '../receipts/index.ts';
 import type { DonationReceipt, VerificationStatus } from '../receipts/index.ts';
 
 export * from './vault.ts';
@@ -243,6 +244,8 @@ export interface ReceiptRecord extends DonationReceipt {
 export interface CoinAccountingSummary {
   assetId: AssetId;
   networkId: string;
+  /** Sample/fixture receipts for this pair. Never part of any amount or count below; present only when above 0. */
+  sampleCount?: number;
   finalizedCount: number;
   confirmedCount: number;
   pendingCount: number;
@@ -251,6 +254,30 @@ export interface CoinAccountingSummary {
   finalizedDecimal: string;
   confirmedAtomic: string;
   confirmedDecimal: string;
+}
+
+/** Note prefix that marks a receipt as a fixture: its hash is made up and no chain was consulted. */
+export const SAMPLE_RECEIPT_NOTE = 'SAMPLE FIXTURE - not a real transaction (no chain was consulted)';
+
+/** True for receipts created from the built-in sample evidence. They are never money: no totals, exports or backups. */
+export function isSampleReceipt(r: Pick<ReceiptRecord, 'note'>): boolean {
+  return typeof r.note === 'string' && r.note.startsWith('SAMPLE FIXTURE');
+}
+
+/**
+ * One on-chain transaction is one payment, however many records mention it (a re-clicked verify button, an imported
+ * vault or backup). The first record of each network + canonical hash wins; later ones are ignored for money.
+ */
+function uniqueByTransaction<T extends ReceiptRecord>(receipts: readonly T[]): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const r of receipts) {
+    const key = canonicalTxKey(String(r.networkId ?? ''), String(r.txHash ?? ''));
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(r);
+  }
+  return out;
 }
 
 function receiptScale(r: ReceiptRecord): { decimals: number; atomic: bigint } {
@@ -269,11 +296,13 @@ export function summarizeAccounting(receipts: readonly ReceiptRecord[]): CoinAcc
     confirmedCount: number;
     pendingCount: number;
     reorgedCount: number;
+    sampleCount: number;
     finalizedSum: bigint;
     confirmedSum: bigint;
   }>();
 
-  for (const r of receipts) {
+  const real = uniqueByTransaction(receipts.filter((r) => !isSampleReceipt(r)));
+  for (const r of [...real, ...receipts.filter(isSampleReceipt)]) {
     const key = `${r.assetId}@${r.networkId}`;
     const { decimals, atomic } = receiptScale(r);
     let bucket = map.get(key);
@@ -286,12 +315,15 @@ export function summarizeAccounting(receipts: readonly ReceiptRecord[]): CoinAcc
         confirmedCount: 0,
         pendingCount: 0,
         reorgedCount: 0,
+        sampleCount: 0,
         finalizedSum: 0n,
         confirmedSum: 0n,
       };
       map.set(key, bucket);
     }
-    if (r.status === 'finalized') {
+    if (isSampleReceipt(r)) {
+      bucket.sampleCount += 1;
+    } else if (r.status === 'finalized') {
       bucket.finalizedCount += 1;
       bucket.finalizedSum += atomic;
     } else if (r.status === 'confirmed') {
@@ -309,6 +341,7 @@ export function summarizeAccounting(receipts: readonly ReceiptRecord[]): CoinAcc
     .map((b) => ({
       assetId: b.assetId,
       networkId: b.networkId,
+      ...(b.sampleCount > 0 ? { sampleCount: b.sampleCount } : {}),
       finalizedCount: b.finalizedCount,
       confirmedCount: b.confirmedCount,
       pendingCount: b.pendingCount,
@@ -334,7 +367,7 @@ function csvSafeCell(value: unknown): string {
 
 export function exportReceiptsCsv(receipts: readonly ReceiptRecord[]): string {
   const header = 'receiptId,intentId,assetId,networkId,contractOrMint,recipient,amountDecimal,amountAtomic,status,confirmations,txHash,issuedAtIso,campaignId,note';
-  const rows = receipts.map((r) => {
+  const rows = receipts.filter((r) => !isSampleReceipt(r)).map((r) => {
     const { decimals, atomic } = receiptScale(r);
     return [
       r.receiptId,
@@ -360,7 +393,7 @@ export function exportReceiptsCsv(receipts: readonly ReceiptRecord[]): string {
 }
 
 export function exportTaxLedgerCsv(receipts: readonly ReceiptRecord[]): string {
-  const finalized = receipts.filter((r) => r.status === 'finalized');
+  const finalized = uniqueByTransaction(receipts.filter((r) => r.status === 'finalized' && !isSampleReceipt(r)));
   const preamble = '# Informational coin-level ledger exported by GhosTip (no fiat FX valuation implied; consult a qualified tax advisor)\n';
   const header = 'dateUtc,type,asset,network,quantity,atomicUnits,txHash,recipient,notes';
   const rows = finalized.map((r) => {
