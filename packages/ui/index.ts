@@ -545,7 +545,7 @@ function checkTarget(raw: unknown, legacySet: ReadonlySet<string>): VaultProfile
   }
   let memo: string | undefined;
   if (rm !== undefined && rm !== null) {
-    if (checkMemoField(rm) !== null) return null;
+    if (checkMemoField(rm) !== undefined) return null;
     memo = cleanUriText(rm as string, 120, 'memo') || undefined;
   }
   const check = validateAddressForPair(pair.assetId, pair.networkId, { address, destinationTag, memo, ...(reqTag ? { requireDestinationTag: true } : {}) });
