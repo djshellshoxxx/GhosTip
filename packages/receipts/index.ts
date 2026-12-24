@@ -34,6 +34,12 @@ export interface ChainEvidence {
    * parsers also blank recipient/amount so callers that ignore this field still fail closed.
    */
   unverifiableReason?: string;
+  /**
+   * Non-blocking limitation a parser attaches to evidence that is otherwise acceptable (for example an EVM transaction
+   * that carries no chainId, so the chain it came from is not bound). verifyChainEvidence passes it through unchanged
+   * and UIs must show it next to a positive result.
+   */
+  caveat?: string;
   observedAtMs?: number;
   rpcSource?: string;
 }
@@ -48,6 +54,8 @@ export interface VerifiedPayment {
   confirmations: number;
   requiredFinalityConfirmations: number;
   reason: string;
+  /** Copied from ChainEvidence.caveat on results that carry a transfer (observed, confirmed or finalized). */
+  caveat?: string;
 }
 
 export interface DonationReceipt {
@@ -190,13 +198,22 @@ export function verifyChainEvidence(intent: DonationIntent, evidence: ChainEvide
     evidence.confirmations === undefined ||
     evidence.txSucceeded === undefined
   ) {
+    // A parser that read the whole transaction but found no output/log paying the expected recipient leaves only the
+    // recipient blank. That is "nothing was paid to you in this evidence", not a bare hash.
+    const onlyRecipientMissing =
+      !evidence.recipient &&
+      Boolean(evidence.networkId && evidence.amountAtomic) &&
+      evidence.confirmations !== undefined &&
+      evidence.txSucceeded !== undefined;
     return {
       verified: false,
       status: 'unverified',
       txHash,
       confirmations: 0,
       requiredFinalityConfirmations: requiredFinality,
-      reason: 'Bare transaction hash is never proof of donation; full chain evidence (network, recipient, amount, status, confirmations) is required.',
+      reason: onlyRecipientMissing
+        ? 'No transfer to the expected recipient/contract was found in the supplied evidence, so it is not proof of this donation.'
+        : 'Bare transaction hash is never proof of donation; full chain evidence (network, recipient, amount, status, confirmations) is required.',
     };
   }
 
@@ -309,6 +326,7 @@ export function verifyChainEvidence(intent: DonationIntent, evidence: ChainEvide
 
   const confirmations = evidence.confirmations;
   const observedAmountAtomic = observedAmount.toString();
+  const caveat = typeof evidence.caveat === 'string' && evidence.caveat.length > 0 ? { caveat: evidence.caveat } : {};
   if (confirmations >= requiredFinality) {
     return {
       verified: true,
@@ -318,6 +336,7 @@ export function verifyChainEvidence(intent: DonationIntent, evidence: ChainEvide
       confirmations,
       requiredFinalityConfirmations: requiredFinality,
       reason: `Verified and finalized with ${confirmations}/${requiredFinality} confirmations.`,
+      ...caveat,
     };
   }
   if (confirmations >= net.confirmedThreshold) {
@@ -329,6 +348,7 @@ export function verifyChainEvidence(intent: DonationIntent, evidence: ChainEvide
       confirmations,
       requiredFinalityConfirmations: requiredFinality,
       reason: `Confirmed (${confirmations} confirmations), awaiting finality threshold (${requiredFinality}).`,
+      ...caveat,
     };
   }
   return {
@@ -338,7 +358,12 @@ export function verifyChainEvidence(intent: DonationIntent, evidence: ChainEvide
     observedAmountAtomic,
     confirmations,
     requiredFinalityConfirmations: requiredFinality,
-    reason: 'Transaction observed in mempool (0 confirmations); not yet confirmed.',
+    // "Mempool" is only true at exactly 0 confirmations; a mined transaction below the confirmed threshold is not unconfirmed.
+    reason:
+      confirmations === 0
+        ? 'Transaction observed with 0 confirmations; not yet confirmed.'
+        : `Included in a block with ${confirmations} confirmation${confirmations === 1 ? '' : 's'}; needs ${net.confirmedThreshold} to count as confirmed and ${requiredFinality} for finality.`,
+    ...caveat,
   };
 }
 
@@ -575,6 +600,43 @@ export async function decryptReceiptBundle(
 
 const ERC20_TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 
+/**
+ * EVM receipts and token logs do not name their chain, and native ETH/BNB transfers and same-address recipients look
+ * identical on every EVM chain. The only binding available offline is the chainId of the transaction object (or the
+ * eth_chainId of the node) if the caller supplies it: a mismatch is reported as the other chain's network id so that
+ * verifyChainEvidence's chain-substitution check fires; no chainId at all is surfaced as a caveat, never silently trusted.
+ */
+function bindEvmChain(
+  networkId: string,
+  ...claimed: unknown[]
+): { networkId: string; unverifiableReason?: string; caveat?: string } {
+  const expected = getNetwork(networkId)?.chainId;
+  if (expected === undefined) return { networkId };
+  let foreign: bigint | undefined;
+  let bound = false;
+  for (const raw of claimed) {
+    if (raw === undefined || raw === null) continue;
+    const text = typeof raw === 'number' ? String(raw) : typeof raw === 'string' ? raw.trim() : '';
+    const id = /^(?:0x[0-9a-f]{1,16}|[1-9]\d{0,18})$/i.test(text) ? BigInt(text) : 0n;
+    if (id <= 0n) {
+      return {
+        networkId,
+        unverifiableReason: 'Evidence chainId is not a valid EIP-155 chain id (expected a positive decimal or 0x-hex number).',
+      };
+    }
+    if (id === BigInt(expected)) bound = true;
+    else foreign ??= id;
+  }
+  if (foreign !== undefined) return { networkId: `eip155:${foreign.toString()}` };
+  return bound
+    ? { networkId }
+    : {
+        networkId,
+        caveat:
+          'The evidence carries no chainId, so it is not bound to this network: only recipient, amount and status were matched. Include tx.chainId (or chainId from eth_chainId) to bind the chain.',
+      };
+}
+
 export function parseEvmReceiptEvidence(input: {
   networkId: string;
   receipt: {
@@ -583,7 +645,9 @@ export function parseEvmReceiptEvidence(input: {
     blockNumber?: string | number;
     logs?: Array<{ address?: string; topics?: string[]; data?: string; removed?: boolean }>;
   };
-  tx?: { hash?: string; to?: string; value?: string };
+  tx?: { hash?: string; to?: string; value?: string; chainId?: string | number };
+  /** eth_chainId of the node the evidence came from (hex or decimal). Checked together with tx.chainId. */
+  chainId?: string | number;
   currentBlockNumber: number;
   expectedRecipient: string;
   expectedContractOrMint?: string;
@@ -613,6 +677,32 @@ export function parseEvmReceiptEvidence(input: {
     input.tx.hash.toLowerCase() !== r.transactionHash.toLowerCase();
   const txSucceeded = !hashMismatch && (r.status === '0x1' || r.status === 1 || r.status === true);
 
+  // A mined receipt whose confirmations cannot be counted (no/invalid/lower current block) is unknown, not "0 confirmations".
+  if (Number.isSafeInteger(blockNum) && blockNum >= 0 && !(Number.isSafeInteger(input.currentBlockNumber) && input.currentBlockNumber >= blockNum)) {
+    return {
+      txHash: r.transactionHash,
+      networkId: input.networkId,
+      amountAtomic: '0',
+      confirmations: 0,
+      blockHeight: blockNum,
+      txSucceeded: false,
+      unverifiableReason:
+        'currentBlockNumber (eth_blockNumber as a decimal number) is missing or lower than the receipt block, so confirmations cannot be counted.',
+    };
+  }
+
+  const binding = bindEvmChain(input.networkId, input.tx?.chainId, input.chainId);
+  if (binding.unverifiableReason !== undefined) {
+    return {
+      txHash: r.transactionHash,
+      networkId: input.networkId,
+      amountAtomic: '0',
+      confirmations,
+      txSucceeded: false,
+      unverifiableReason: binding.unverifiableReason,
+    };
+  }
+
   if (input.expectedContractOrMint) {
     const targetContract = input.expectedContractOrMint.toLowerCase();
     const recipSuffix = input.expectedRecipient.trim().toLowerCase().replace(/^0x/, '');
@@ -634,13 +724,14 @@ export function parseEvmReceiptEvidence(input: {
     }
     return {
       txHash: r.transactionHash,
-      networkId: input.networkId,
+      networkId: binding.networkId,
       recipient: matchedRecipient,
       contractOrMint: matchedRecipient ? input.expectedContractOrMint : undefined,
       amountAtomic: !hashMismatch && total > 0n ? total.toString() : '0',
       confirmations,
       blockHeight: Number.isSafeInteger(blockNum) && blockNum >= 0 ? blockNum : undefined,
       txSucceeded,
+      ...(binding.caveat !== undefined ? { caveat: binding.caveat } : {}),
     };
   }
 
@@ -670,12 +761,13 @@ export function parseEvmReceiptEvidence(input: {
   }
   return {
     txHash: r.transactionHash,
-    networkId: input.networkId,
+    networkId: binding.networkId,
     recipient: input.tx?.to,
     amountAtomic: nativeAmount,
     confirmations,
     blockHeight: Number.isSafeInteger(blockNum) && blockNum >= 0 ? blockNum : undefined,
     txSucceeded,
+    ...(binding.caveat !== undefined ? { caveat: binding.caveat } : {}),
   };
 }
 
