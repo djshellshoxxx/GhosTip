@@ -1,6 +1,7 @@
 import { validateAddressForPair } from '../../registry/index.ts';
 import type { AssetId, ReceivingTarget, ValidationResult } from '../../registry/index.ts';
 import {
+  WALLET_HANDOFF_NETWORK_NOTE,
   requireValidPairAndTarget,
   type ChainAdapter,
   type CreateRequestParams,
@@ -72,6 +73,7 @@ export const xrplAdapter: ChainAdapter = {
     return [
       'XRP Ledger transactions, amounts, accounts, and destination tags are permanently public.',
       'Destination tags can further correlate payments to specific creator accounts or custodial deposit sub-accounts.',
+      WALLET_HANDOFF_NETWORK_NOTE,
     ];
   },
 };
