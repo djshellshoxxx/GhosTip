@@ -72,7 +72,11 @@ function initWidget(): void {
   const addrEl = $('w-address');
   const copyBtn = $('w-copy-btn') as HTMLButtonElement;
   const copyTagBtn = $('w-copy-tag-btn') as HTMLButtonElement;
+  const copyAmountBtn = $('w-copy-amount-btn') as HTMLButtonElement;
+  const copyContractBtn = $('w-copy-contract-btn') as HTMLButtonElement;
+  const copyMemoBtn = $('w-copy-memo-btn') as HTMLButtonElement;
   const walletLink = $('w-wallet-link') as HTMLAnchorElement;
+  const walletHint = $('w-wallet-hint');
   const statusEl = $('w-status');
   const warningsEl = $('w-warnings');
   const reviewEl = $('w-review');
@@ -163,6 +167,11 @@ function initWidget(): void {
   });
 
   let currentAddress = '';
+  // What the copy buttons hand over; set from the request that was just validated, never re-read from the screen.
+  let currentAmount = '';
+  let currentAmountLabel = '';
+  let currentMemo = '';
+  let currentContract = '';
 
   const renderAmountView = () => {
     const target = validTargets[Number(selectEl.value) || 0]!;
@@ -211,9 +220,17 @@ function initWidget(): void {
         walletLink.href = req.uri;
         walletLink.textContent = `Open in ${target.assetId} Wallet (${req.amountDecimal} ${target.assetId})`;
         walletLink.classList.remove('hidden');
+        walletHint.classList.remove('hidden');
       } else {
         walletLink.classList.add('hidden');
+        walletHint.classList.add('hidden');
       }
+      currentAmount = req.amountDecimal;
+      currentAmountLabel = `${req.amountDecimal} ${target.assetId}`;
+      copyAmountBtn.textContent = `Copy Exact Amount (${currentAmountLabel})`;
+      copyAmountBtn.classList.remove('hidden');
+      currentMemo = req.memo ?? '';
+      copyMemoBtn.classList.toggle('hidden', !currentMemo);
       warningsEl.replaceChildren();
       if (req.warnings.length > 0) {
         warningsEl.classList.remove('hidden');
@@ -245,6 +262,11 @@ function initWidget(): void {
       if (statusEl.textContent !== okMsg) setStatus(statusEl, 'ok', okMsg);
     } catch (err) {
       walletLink.classList.add('hidden');
+      walletHint.classList.add('hidden');
+      currentAmount = '';
+      currentMemo = '';
+      copyAmountBtn.classList.add('hidden');
+      copyMemoBtn.classList.add('hidden');
       reviewEl.classList.add('hidden');
       warningsEl.replaceChildren();
       warningsEl.classList.add('hidden');
@@ -259,8 +281,7 @@ function initWidget(): void {
       }
       const technical = err instanceof Error ? err.message : 'Enter a valid positive amount.';
       amountInput.setAttribute('aria-invalid', 'true');
-      statusEl.className = 'muted small-text';
-      statusEl.textContent = '';
+      setStatus(statusEl, 'muted', '');
       setStatus(amountFb, 'err', explainAmountProblem(rawAmt, pair.decimals, technical, { assetId: target.assetId, networkId: target.networkId }));
     }
     notifyParentHeight();
@@ -277,6 +298,8 @@ function initWidget(): void {
     addrEl.textContent = currentAddress;
     copyBtn.disabled = false;
 
+    currentContract = pair.contractOrMint ?? '';
+    copyContractBtn.classList.toggle('hidden', !currentContract);
     if (pair.contractOrMint) {
       contractEl.textContent = `Checked against built-in registry (not issuer-verified) — ${pair.namespace.toUpperCase()} contract/mint: ${pair.contractOrMint}`;
       contractEl.classList.remove('hidden');
@@ -350,6 +373,18 @@ function initWidget(): void {
     const tag = tagEl.textContent?.replace(/^.*?:\s*/, '') ?? '';
     if (!tag) return;
     await copyWithFeedback(tag, tagEl, statusEl, 'Destination tag copied. Enter it in the tag field of your wallet or exchange, exactly as shown.', 'destination tag');
+  });
+  copyAmountBtn.addEventListener('click', async () => {
+    if (!currentAmount) return;
+    await copyWithFeedback(currentAmount, amountInput, statusEl, `Exact amount (${currentAmountLabel}) copied.`, 'exact amount');
+  });
+  copyContractBtn.addEventListener('click', async () => {
+    if (!currentContract) return;
+    await copyWithFeedback(currentContract, contractEl, statusEl, 'Token contract / mint copied. Verify against the issuer.', 'token contract / mint');
+  });
+  copyMemoBtn.addEventListener('click', async () => {
+    if (!currentMemo) return;
+    await copyWithFeedback(currentMemo, reviewList, statusEl, 'Payment memo copied. Enter it in your wallet.', 'payment memo');
   });
   copyBtn.addEventListener('click', async () => {
     if (!currentAddress) return;

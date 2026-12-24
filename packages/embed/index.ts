@@ -4,7 +4,14 @@ import { renderSVG } from 'uqr';
 import { getAsset, getNetwork, getSupportedPair } from '../registry/index.ts';
 import type { AssetId, ReceivingTarget } from '../registry/index.ts';
 import { parseDecimalToAtomic } from '../core/index.ts';
-import { createPaymentRequest, encodeRfc3986, toSafeUriLabel, URI_TEXT_FORBIDDEN, validateDestination } from '../adapters/index.ts';
+import {
+  createPaymentRequest,
+  encodeRfc3986,
+  toSafeUriLabel,
+  URI_TEXT_FORBIDDEN,
+  validateDestination,
+  WALLET_HANDOFF_NETWORK_NOTE,
+} from '../adapters/index.ts';
 import {
   encodeProfileToHash,
   verifySignedProfile,
@@ -455,6 +462,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
   const safeAddr = escapeHtml(normalizedAddress);
   const safeNetName = escapeHtmlText(net.name);
   const safeAsset = escapeHtml(asset.id);
+  const handoffNote = escapeHtmlText(WALLET_HANDOFF_NETWORK_NOTE);
   const safeContract = pair.contractOrMint ? escapeHtml(pair.contractOrMint) : '';
   const buttonLabel = escapeHtmlText(
     Array.from(customButtonLabel || `Support ${creatorName} with ${asset.id}`).slice(0, 80).join('')
@@ -505,6 +513,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
     `<code style="display:block;padding:10px;border-radius:8px;background:${isLight ? '#eef4f5' : '#081418'};border:1px solid ${border};user-select:all;font-size:12px;overflow-wrap:anywhere">${safeAddr}</code>` +
     walletLinkBlock +
     `<p style="margin:10px 0 0;font-size:11px;color:${muted}">Direct non-custodial crypto transfer. No fiat, no middleman. Verify network and address in your wallet before signing.</p>` +
+    `<p style="margin:6px 0 0;font-size:11px;color:${muted}">${handoffNote}</p>` +
     `</aside>`;
 
   // Mode 3: WordPress Custom HTML block
@@ -621,13 +630,15 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
 
   const profileFragment = encodeProfileToHash(profilePayloadForHash);
   const iframeSrc = `${hostedOrigin}/widget.html#profile=${profileFragment}`;
+  // Fixed height (a zero-JS snippet cannot resize itself): tall enough that the address, every Copy button, Open in
+  // Wallet and the status line stay in view, measured with widget.html at 320 and 440 px for signed and unsigned profiles.
   const iframeWidget =
     `<!-- Hosted remotely on ${escapeHtml(hostedOrigin)}/widget.html (disclosed: loads widget UI from that origin; use Standalone HTML for 100% self-hosted zero-remote embedding) -->\n` +
     `<iframe title="Support ${safeName} with ${safeAsset} via GhosTip" ` +
     `src="${escapeHtml(iframeSrc)}" ` +
     `referrerpolicy="no-referrer" loading="lazy" ` +
     `sandbox="allow-scripts allow-popups" allow="clipboard-write" ` +
-    `style="border:0;width:100%;max-width:440px;height:580px;border-radius:14px"></iframe>`;
+    `style="border:0;width:100%;max-width:440px;height:1100px;border-radius:14px"></iframe>`;
 
   // Mode 7: Downloadable single-file self-contained standalone HTML widget
   // Zero external scripts, zero remote fonts, connect-src 'none', SHA-256 hash-pinned minimal copy script!
@@ -758,7 +769,7 @@ h1{font-size:22px;margin:0 0 6px}
   <p id="copy-status" role="status" class="muted" aria-live="polite"></p>
   <noscript><p class="warn">JavaScript is disabled (e.g., Tor Browser Safest mode). ${qrSvg ? 'Select and copy the address above or scan the QR code' : 'Select and copy the address (and the destination tag or memo, if shown) above'}; all payment details remain usable without JavaScript.</p></noscript>
   ${extraTargetsHtml}
-  <div class="warn"><strong>Security check:</strong> Zero remote scripts, zero trackers, zero network calls. Always verify the exact network, contract, and every address character in your own wallet before signing.</div>
+  <div class="warn"><strong>Security check:</strong> Zero remote scripts, zero trackers, zero network calls. Always verify the exact network, contract, and every address character in your own wallet before signing. ${handoffNote}</div>
 </main>
 <script>${inlineScript}</script>
 </body>
@@ -796,6 +807,7 @@ code{display:block;padding:12px;background:#f3f5f5;border:1px solid #bbb;border-
   ${qrNotice ? `<p style="font-size:13px;color:#222">${qrNotice}</p>` : ''}
   <code>${safeAddr}</code>
   <p style="font-size:11px;color:#444;margin-top:14px">Verify the network and address characters in your wallet before sending. Generated offline with GhosTip.</p>
+  <p style="font-size:11px;color:#444;margin-top:8px">${handoffNote}</p>
 </div>
 </body>
 </html>`;

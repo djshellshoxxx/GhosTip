@@ -12,6 +12,13 @@ import { formatAtomicToDecimal } from '../core/index.ts';
 export type WalletBridgeMode = 'standard-eip1193' | 'mock-or-custom-bridge' | 'none';
 export type WalletHandoffMode = 'eip1193' | 'uri-qr' | 'copy-verify';
 
+/**
+ * The wallet-handoff limit (docs/PRIVACY_CLAIMS.md L3) as ONE sentence for every surface that passes a payment to an
+ * external wallet: the hosted widget (widget.html carries the same text), the generated embeds and the XRPL adapter.
+ */
+export const WALLET_HANDOFF_NETWORK_NOTE =
+  'Opening a wallet link, scanning a QR code or pasting an address into an external wallet does NOT automatically route that wallet through Tor or I2P; it may connect to its network, and show your IP address, outside them.';
+
 export interface CopyAndVerifySummary {
   mode: WalletHandoffMode;
   bridgeMode: WalletBridgeMode;
