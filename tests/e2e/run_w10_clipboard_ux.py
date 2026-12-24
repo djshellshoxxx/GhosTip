@@ -4,7 +4,8 @@
        value it names (a focused read-only box when the page has no element holding exactly that text), the message says
        so, is announced in a live region and never claims "copied"; the box goes away when the status changes.
   #25  widget.html: Copy Exact Amount / Token Contract / Payment Memo / Destination Tag; wallet-link hint only with the link.
-  #12  The hosted iframe snippet's height keeps every Copy button, Open in Wallet and the status line in view, signed or not.
+  #12  The hosted iframe snippet's height keeps every Copy button, Open in Wallet and the status line in view at 320 and 440px for
+       unsigned BTC, XRP (tag) and USDC profiles, and for signed BTC, Ethereum USDC, XRP with tag and memo, and Solana USDC with memo (tallest).
   #29  The wallet-handoff network warning is visible in the widget without JavaScript-built text.
   #30  Touch devices (pointer: coarse) get 16px form controls (iOS Safari zooms the page below that); no 320px overflow.
 
@@ -17,6 +18,7 @@ import base64
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -47,6 +49,29 @@ PROFILES = {
     "xrp": fragment([{"assetId": "XRP", "networkId": "xrpl:mainnet", "address": XRP, "destinationTag": "123456"}]),
     "usdc": fragment([{"assetId": "USDC", "networkId": "eip155:1", "address": ETH}]),
 }
+
+SOL = "vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36ZEGQp"
+SOL_NET = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
+# The tallest action blocks: a signed profile (verification line) plus a token contract and/or a memo (extra Copy buttons).
+TALL_TARGETS = {
+    "usdc-eth-signed": [{"assetId": "USDC", "networkId": "eip155:1", "address": ETH}],
+    "xrp-tag-memo-signed": [{"assetId": "XRP", "networkId": "xrpl:mainnet", "address": XRP, "destinationTag": "123456", "memo": "invoice-88"}],
+    "sol-usdc-memo-signed": [{"assetId": "USDC", "networkId": SOL_NET, "address": SOL, "memo": "invoice-88"}],
+}
+SIGN_SCRIPT = """
+import { generateCreatorKeypair, signCreatorProfile, encodeProfileToHash } from './.build/esm/packages/profile/index.js';
+const targets = JSON.parse(process.env.TARGETS);
+const kp = generateCreatorKeypair();
+const signed = signCreatorProfile({ schema: 'ghostip.profile.v1', id: 'w10', name: 'Independent Creator', bio: 'W10 fixture.', targets, updatedAtIso: '2026-01-01T00:00:00.000Z' }, kp.privateKeyHex);
+process.stdout.write(encodeProfileToHash(signed));
+"""
+
+
+def signed_fragment(targets):
+    """A genuinely signed profile fragment, made with the same library the app uses (needs `npm run build`)."""
+    out = subprocess.run(["node", "--input-type=module", "-e", SIGN_SCRIPT], cwd=ROOT, env={**os.environ, "TARGETS": json.dumps(targets)}, capture_output=True, text=True, check=True)
+    return out.stdout.strip()
+
 
 FONT_SIZE = "(sel) => { const e = document.querySelector(sel); return e ? parseFloat(getComputedStyle(e).fontSize) : null; }"
 FOCUS_STATE = """() => {
@@ -167,6 +192,8 @@ def run_browser(p, name, base, rep):
     sources = {"btc": PROFILES["btc"], "xrp": PROFILES["xrp"], "usdc": PROFILES["usdc"]}
     if "#profile=" in signed_link:
         sources["btc-signed"] = signed_link.split("#profile=", 1)[1]
+    for key, targets in TALL_TARGETS.items():
+        sources[key] = signed_fragment(targets)
     for key, frag in sources.items():
         for width in (440, 320):
             ctx, page, errors = new_page(viewport={"width": width + 20, "height": 1300})
@@ -177,7 +204,7 @@ def run_browser(p, name, base, rep):
             inner.locator("#w-status").wait_for(state="attached", timeout=8000)
             page.wait_for_timeout(500)
             ends = {}
-            for sel in ("#w-copy-btn", "#w-copy-tag-btn", "#w-copy-amount-btn", "#w-copy-contract-btn", "#w-wallet-link", "#w-status"):
+            for sel in ("#w-copy-btn", "#w-copy-tag-btn", "#w-copy-amount-btn", "#w-copy-contract-btn", "#w-copy-memo-btn", "#w-wallet-link", "#w-status"):
                 loc = inner.locator(sel)
                 if loc.count() and loc.is_visible():
                     box = loc.bounding_box()

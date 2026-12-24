@@ -322,8 +322,8 @@ export function generateQrSvg(payload: string, ariaLabel = 'Cryptocurrency payme
 /**
  * A creator badge as a plain picture. It carries NO signature of its own: anyone can edit the text of an SVG, so it proves
  * nothing by itself. For a verified-signed profile it prints the signer key fingerprint so a reader can compare it with the
- * key the creator publishes elsewhere (`keyFingerprint`, e.g. "ab12cd34…ef56ab78"); without a fingerprint nothing is printed
- * that the image could not back up beyond the existing label.
+ * key the creator publishes elsewhere (`keyFingerprint`, e.g. "ab12cd34…ef56ab78"). The words "SIGNED CREATOR" are printed only
+ * together with that fingerprint; without one (unsigned, or no valid fingerprint) the badge says only "CRYPTO SUPPORT TARGET".
  */
 export function generateSignedBadgeSvg(input: {
   creatorName: string;
@@ -341,7 +341,7 @@ export function generateSignedBadgeSvg(input: {
   const badgeInk = pickContrastInk(accent);
   const statusColor = contrastRatio(accent, '#0d1c22') >= 4.5 ? accent : '#88ebbf';
   const fingerprint = input.verifiedSigned && /^[0-9a-f]{4,20}(?:…[0-9a-f]{4,20})?$/.test(input.keyFingerprint ?? '') ? input.keyFingerprint : undefined;
-  const statusLabel = (input.verifiedSigned ? 'ED25519 SIGNED CREATOR' : 'CRYPTO SUPPORT TARGET') + (fingerprint ? ` · KEY ${fingerprint}` : '');
+  const statusLabel = fingerprint ? `ED25519 SIGNED CREATOR · KEY ${fingerprint}` : 'CRYPTO SUPPORT TARGET';
   const aria = `${name} — ${asset} on ${network} (${statusLabel}). Picture only, not verifiable by itself.`;
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="380" height="72" viewBox="0 0 380 72" role="img" aria-label="${aria}">` +
@@ -424,7 +424,9 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
   const normalizedAddress = validation.normalizedAddress;
   const destinationTag = validation.embeddedDestinationTag;
 
-  const amountDecimal = input.defaultAmountDecimal?.trim() || (asset.isStablecoin ? '10' : '0.01');
+  // The amount the creator chose is published in the iframe profile; without one the formats show an example amount and the hosted widget keeps its own per-coin default.
+  const chosenAmount = input.defaultAmountDecimal?.trim();
+  const amountDecimal = chosenAmount || (asset.isStablecoin ? '10' : '0.01');
   const amountAtomic = parseDecimalToAtomic(amountDecimal, pair.decimals);
 
   const paymentReq = createPaymentRequest({
@@ -611,7 +613,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
         } catch {
           sameAmount = false;
         }
-        if (!sameAmount) {
+        if (!sameAmount && (chosenAmount || signedAmount !== undefined)) {
           extraWarnings.push(
             signedAmount === undefined
               ? `The signed profile carries no suggested amount, so the hosted iframe widget opens with its own built-in default instead of ${amountDecimal} ${asset.id}. Sign the profile again to include it.`
@@ -666,7 +668,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
       targets,
       preferredAsset: asset.id,
       presets: input.presets,
-      defaultAmountDecimal: amountDecimal,
+      defaultAmountDecimal: chosenAmount,
       accentColor,
       theme: input.theme,
       updatedAtIso: input.updatedAtIso ?? '2026-12-09T00:00:00Z',
@@ -676,14 +678,15 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
   const profileFragment = encodeProfileToHash(profilePayloadForHash);
   const iframeSrc = `${hostedOrigin}/widget.html#profile=${profileFragment}`;
   // Fixed height (a zero-JS snippet cannot resize itself): tall enough that the address, every Copy button, Open in
-  // Wallet and the status line stay in view, measured with widget.html at 320 and 440 px for signed and unsigned profiles.
+  // Wallet and the status line stay in view for the profiles tests/e2e/run_w10_clipboard_ux.py measures at 320 and 440 px
+  // (tallest: signed Solana USDC with a memo, 1209 px at 320 px); other combinations scroll inside the frame.
   const iframeWidget =
     `<!-- Hosted remotely on ${escapeHtml(hostedOrigin)}/widget.html (disclosed: loads widget UI from that origin; use Standalone HTML for 100% self-hosted zero-remote embedding) -->\n` +
     `<iframe title="Support ${safeName} with ${safeAsset} via GhosTip" ` +
     `src="${escapeHtml(iframeSrc)}" ` +
     `referrerpolicy="no-referrer" loading="lazy" ` +
     `sandbox="allow-scripts allow-popups" allow="clipboard-write" ` +
-    `style="border:0;width:100%;max-width:440px;height:1100px;border-radius:14px"></iframe>`;
+    `style="border:0;width:100%;max-width:440px;height:1250px;border-radius:14px"></iframe>`;
 
   // Mode 7: Downloadable single-file self-contained standalone HTML widget
   // Zero external scripts, zero remote fonts, connect-src 'none', SHA-256 hash-pinned minimal copy script!

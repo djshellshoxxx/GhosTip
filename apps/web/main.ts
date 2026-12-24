@@ -446,6 +446,14 @@ function validateStudioAmountLive(): boolean {
   }
 }
 
+/** Stops an action that would drop an invalid suggested amount without a word: shows the field message, moves focus and says what did not happen. */
+function amountOk(status: HTMLElement, outcome: string): boolean {
+  if (validateStudioAmountLive()) return true;
+  revealAndFocus('studio-default-amount', true);
+  setStatus(status, 'err', `The suggested amount is not valid, so ${outcome}. Fix it, or empty it to leave it out.`);
+  return false;
+}
+
 const ALL_ASSET_IDS = Object.keys(ASSETS) as AssetId[];
 
 interface PersistedVaultPayload {
@@ -561,13 +569,22 @@ function isTargetSignedVerified(
   });
 }
 
-/** The suggested amount the Studio puts into the generated formats: the field, or the coin's default when it is empty. */
-function studioSuggestedAmount(assetId: AssetId): string {
-  return $<HTMLInputElement>('studio-default-amount').value.trim() || (getAsset(assetId)?.isStablecoin ? '10' : '0.01');
+/** What the Studio pre-fills in the suggested-amount field for a coin. It is a placeholder, not a choice the creator made. */
+const autoStudioAmount = (assetId: AssetId): string => (getAsset(assetId)?.isStablecoin ? '10' : '0.01');
+
+/**
+ * The suggested amount the creator chose: what they typed or imported, or '' while the field still holds the coin's
+ * pre-filled placeholder (or is empty). Only a chosen amount is published (iframe profile, signed profile, share and
+ * request links); otherwise the donor-side defaults apply, e.g. 5 for XRP, DOGE and TRX.
+ */
+function studioSuggestedAmount(): string {
+  const el = $<HTMLInputElement>('studio-default-amount');
+  const v = el.value.trim();
+  return el.dataset.userEdited === '1' || v !== autoStudioAmount($<HTMLSelectElement>('studio-asset').value as AssetId) ? v : '';
 }
 
-/** True once the creator has been told that signing now starts a NEW identity key; the next press of Sign goes ahead. */
-let newIdentityAcknowledged = false;
+/** Fingerprint of the signed profile whose "its key is not in this tab" notice was shown; the next Sign press for that same key starts a NEW identity. */
+let newIdentityAck = '';
 
 /**
  * The Studio form has no memo field: a memo only exists on a target that came from an imported (or earlier signed) profile.
@@ -642,7 +659,7 @@ function updateStudioContractInfo(): void {
     delete amtInput.dataset.userEdited;
   }
   if (amtInput.dataset.userEdited !== '1') {
-    amtInput.value = getAsset(assetId)?.isStablecoin ? '10' : '0.01';
+    amtInput.value = autoStudioAmount(assetId);
   }
 }
 
@@ -823,7 +840,7 @@ function handleGenerateWidget(): void {
   const requireTag = studioRequireTag(assetId);
   const creatorName = $<HTMLInputElement>('studio-name').value.trim();
   const bio = $<HTMLTextAreaElement>('studio-bio').value.trim();
-  const defaultAmountDecimal = $<HTMLInputElement>('studio-default-amount').value.trim();
+  const defaultAmountDecimal = studioSuggestedAmount();
   const accentColor = $<HTMLInputElement>('studio-accent').value;
   const hostedOrigin = $<HTMLInputElement>('studio-origin').value.trim();
   const themeVal = $<HTMLSelectElement>('theme-select').value;
@@ -927,7 +944,7 @@ function handleGenerateWidget(): void {
     if (embeds.contractOrMint) summaryRows.push({ label: 'Token contract', value: embeds.contractOrMint, code: true });
     summaryRows.push({
       label: 'Suggested amount',
-      value: `${studioSuggestedAmount(assetId)} ${embeds.assetId}`,
+      value: defaultAmountDecimal ? `${defaultAmountDecimal} ${embeds.assetId}` : `None chosen: supporters pick (examples show ${autoStudioAmount(assetId)} ${embeds.assetId})`,
     });
     summaryRows.push({
       label: 'Profile',
@@ -1777,7 +1794,10 @@ function applyLocale(locale: string): void {
   hide(notices, locale === 'en');
 }
 
-function applyImportedProfile(prof: CreatorProfile, verified: boolean): void {
+/** Fills the Studio and checkout from a profile. Returns the profile's suggested amount when it applies (for the banner). */
+function applyImportedProfile(prof: CreatorProfile, verified: boolean): string | undefined {
+  newIdentityAck = '';
+  let amount: string | undefined;
   $<HTMLInputElement>('studio-name').value = cleanDisplayText(prof.name, 80);
   $<HTMLTextAreaElement>('studio-bio').value = cleanDisplayText(prof.bio, 280);
   validateStudioTextFields();
@@ -1798,9 +1818,25 @@ function applyImportedProfile(prof: CreatorProfile, verified: boolean): void {
       $<HTMLInputElement>('studio-tag').value = first.destinationTag ?? '';
       $<HTMLInputElement>('studio-require-tag').checked = first.requireDestinationTag === true;
     }
+    // The suggested amount applies to the preferred coin only and only when it fits that coin, exactly as the hosted widget decides.
+    const a = prof.defaultAmountDecimal;
+    try {
+      const decimals = getSupportedPair(first.assetId, first.networkId)!.decimals;
+      if (a && (prof.preferredAsset ?? first.assetId) === first.assetId && parseAmountAtomic(a, decimals, first.assetId, first.networkId) >= (ASSET_DUST_MIN_ATOMIC[first.assetId] ?? 0n)) amount = a;
+    } catch {
+      amount = undefined;
+    }
+    const amtInput = $<HTMLInputElement>('studio-default-amount');
+    amtInput.value = amount ?? autoStudioAmount(first.assetId);
+    if (amount) {
+      amtInput.dataset.userEdited = '1';
+      $<HTMLInputElement>('donate-amount').value = amount;
+    } else delete amtInput.dataset.userEdited;
+    validateStudioAmountLive();
     validateStudioAddressLive();
     loadPayee(first, cleanDisplayText(prof.name, 80), cleanDisplayText(prof.bio, 280), verified);
   }
+  return amount;
 }
 
 /** First 10 and last 8 characters, enough to recognise an address at a glance in a sentence. */
@@ -2045,12 +2081,13 @@ function hydrateFromUrl(changed = false): void {
         prof = decoded as CreatorProfile;
       }
       clearGeneratedOutputs();
-      applyImportedProfile(prof, verified);
+      const amount = applyImportedProfile(prof, verified);
       const first = prof.targets[0];
       if (first) {
         showLinkLoaded(prof.name, first.assetId, first.networkId, {
           changed,
           address: first.address,
+          ...(amount ? { amount } : {}),
           ...(verified && state.signed ? { signedKey: keyFingerprint(state.signed.publicKeyHex) } : {}),
         });
       }
@@ -2520,14 +2557,14 @@ function init(): void {
     const status = $('profile-crypto-status');
     if (!guardStudioText(status)) return;
     const check = studioAddressOrComplain(status, 'Enter a valid public receiving address before signing your profile.');
-    if (!check) return;
+    if (!check || !amountOk(status, 'nothing was signed')) return;
     // A signed profile whose private key is not in this tab (imported, or signed before a reload) cannot be re-signed by the
     // same identity. Signing now would silently mint a different key (different fingerprint), so say so first and ask again.
     const previousSigner = state.signed && state.keys?.publicKeyHex !== state.signed.publicKeyHex
       ? keyFingerprint(state.signed.publicKeyHex)
       : undefined;
-    if (previousSigner && !newIdentityAcknowledged) {
-      newIdentityAcknowledged = true;
+    if (previousSigner && newIdentityAck !== previousSigner) {
+      newIdentityAck = previousSigner;
       setStatus(
         status,
         'info',
@@ -2538,7 +2575,7 @@ function init(): void {
       return;
     }
     if (!state.keys) state.keys = generateCreatorKeypair();
-    newIdentityAcknowledged = false;
+    newIdentityAck = '';
     const assetId = studioAsset.value as AssetId;
     const requireTag = studioRequireTag(assetId);
     try {
@@ -2569,12 +2606,13 @@ function init(): void {
         targets: mergedTargets,
         preferredAsset: assetId,
         presets: parseStudioPresets(),
-        defaultAmountDecimal: studioSuggestedAmount(assetId),
+        defaultAmountDecimal: studioSuggestedAmount(),
         accentColor: $<HTMLInputElement>('studio-accent').value,
         theme: $<HTMLSelectElement>('theme-select').value,
         updatedAtIso: dayStampIso(),
       };
-      state.signed = signCreatorProfile(profile, state.keys.privateKeyHex);
+      // Signing with the key that already signed this profile continues its rotation chain; a different (new) key cannot.
+      state.signed = signCreatorProfile(profile, state.keys.privateKeyHex, previousSigner ? [] : state.signed?.rotations);
       const verification = verifySignedProfile(state.signed);
       downloadTextFile('ghostip-signed-profile.v1.json', pretty(state.signed), 'application/json');
       setStatus(
@@ -2582,6 +2620,7 @@ function init(): void {
         'ok',
         `Profile signed with your key ${keyFingerprint(state.signed.publicKeyHex)} (${mergedTargets.length} target(s), digest ${verification.profileDigestHex?.slice(0, 16)}...). Downloaded public signed JSON. Share this key through a second channel so supporters can check it.` +
           (previousSigner ? ` This is a NEW identity: the previous key ${previousSigner} is not linked to it.` : '') +
+          (state.signed.rotations.length > 0 ? ` The chain from your first key (${state.signed.rotations.length} rotation(s)) is kept.` : '') +
           ' The private key stays in this tab only and is lost on reload.'
       );
     } catch (err) {
@@ -2679,6 +2718,10 @@ function init(): void {
           $<HTMLInputElement>('studio-address').focus();
           throw new Error('Validate a public receiving address above before creating a share link.');
         }
+        if (!amountOk(status, 'no share link was made')) {
+          clearStaleShare();
+          return;
+        }
         const shareTag = check.destinationTag?.toString();
         const shareMemo = profileMemoFor(assetId, studioNetwork.value, check.normalizedAddress, shareTag);
         inside = [
@@ -2700,6 +2743,7 @@ function init(): void {
           bio: $<HTMLTextAreaElement>('studio-bio').value.trim(),
           targets: inside,
           presets: parseStudioPresets(),
+          defaultAmountDecimal: studioSuggestedAmount(),
           updatedAtIso: dayStampIso(),
         };
       }
@@ -2751,7 +2795,7 @@ function init(): void {
         throw new Error('The suggested amount above is not valid. Fix it, or empty it so the donor picks the amount.');
       }
       const assetId = studioAsset.value as AssetId;
-      const amount = $<HTMLInputElement>('studio-default-amount').value.trim();
+      const amount = studioSuggestedAmount();
       const origin = donorLinkOrigin();
       const url = buildCheckoutLink(origin, {
         asset: assetId,
@@ -2816,7 +2860,6 @@ function init(): void {
       } else {
         throw new Error('Unsupported profile JSON schema.');
       }
-      newIdentityAcknowledged = false;
       applyImportedProfile(prof, verified);
       if (prof.targets?.[0]) {
         handleGenerateWidget();
