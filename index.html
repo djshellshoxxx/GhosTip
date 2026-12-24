@@ -167,8 +167,12 @@
 
           <div class="row mt-14">
             <button id="generate-widget-btn" class="button primary" type="button">Generate Widget</button>
+            <button id="request-link-btn" class="button" type="button">Copy Payment Request Link</button>
             <button id="apply-checkout-btn" class="button" type="button">Load into Donor Checkout</button>
           </div>
+          <label for="request-link-output" class="small-text sr-only">Payment request link</label>
+          <input id="request-link-output" class="hidden mt-8" readonly spellcheck="false" autocomplete="off">
+          <p id="request-link-status" data-status class="muted small-text"></p>
 
           <details class="disclosure" id="studio-advanced">
             <summary>Advanced: several coins and a signed profile <span class="hint">(optional)</span></summary>
@@ -187,7 +191,7 @@
                 <button id="gen-keypair-btn" class="button small" type="button">Generate Ed25519 Key</button>
                 <button id="sign-profile-btn" class="button small" type="button">Sign &amp; Download Profile JSON</button>
                 <button id="rotate-key-btn" class="button small" type="button">Rotate Identity Key</button>
-                <button id="share-hash-btn" class="button small" type="button">Copy Signed Share Link</button>
+                <button id="share-hash-btn" class="button small" type="button">Copy Share Link</button>
               </div>
               <label for="share-link-output" class="small-text sr-only">Share link</label>
               <input id="share-link-output" class="hidden mt-8" readonly spellcheck="false" autocomplete="off">
@@ -267,7 +271,7 @@
           </div>
           <div class="separator"></div>
           <p id="checkout-address-label" class="muted small-text"><strong>Immutable Receiving Address:</strong></p>
-          <div id="checkout-address-display" class="mono-box" aria-labelledby="checkout-address-label" role="group">Enter a validated address in Creator Studio or open a creator link (?asset=...&amp;network=...&amp;to=...)</div>
+          <div id="checkout-address-display" class="mono-box" aria-labelledby="checkout-address-label" role="group">Enter a validated address in Creator Studio or open a creator link (#asset=...&amp;network=...&amp;to=...)</div>
           <div id="checkout-contract-display" class="muted small-text hidden"></div>
           <div id="checkout-tag-display" class="notice small-text hidden"></div>
           <div id="checkout-target-note" class="notice small-text hidden"></div>

@@ -338,6 +338,36 @@ export function generateSignedBadgeSvg(input: {
   );
 }
 
+/** The only keys a hosted-checkout link carries. `apps/web/main.ts` (hydrateFromUrl) reads exactly these and nothing else. */
+export interface CheckoutLinkParts {
+  asset: string;
+  network: string;
+  to: string;
+  tag?: string | number;
+  /** Written only together with a tag: the checkout then refuses a link whose tag went missing. */
+  requireTag?: boolean;
+  amount?: string;
+  memo?: string;
+  name?: string;
+}
+
+/**
+ * `<origin>/#asset=..&network=..&to=..[&tag=..][&requireTag=1][&amount=..][&memo=..][&name=..]`, every value RFC 3986
+ * encoded. It is a fragment, so it is never sent to the web server. An empty origin gives the bare `#...` part (for a
+ * page that has no public address of its own). The caller passes an already sanitized origin (`sanitizeHostedOrigin`).
+ */
+export function buildCheckoutLink(origin: string, p: CheckoutLinkParts): string {
+  const q = [`asset=${encodeRfc3986(p.asset)}`, `network=${encodeRfc3986(p.network)}`, `to=${encodeRfc3986(p.to)}`];
+  if (p.tag !== undefined) {
+    q.push(`tag=${encodeRfc3986(String(p.tag))}`);
+    if (p.requireTag) q.push('requireTag=1');
+  }
+  if (p.amount) q.push(`amount=${encodeRfc3986(p.amount)}`);
+  if (p.memo) q.push(`memo=${encodeRfc3986(p.memo)}`);
+  if (p.name) q.push(`name=${encodeRfc3986(p.name)}`);
+  return `${origin ? `${origin}/` : ''}#${q.join('&')}`;
+}
+
 export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
   const creatorName = cleanDisplayTextStrict(input.creatorName, 'creator name', 80);
   if (!creatorName) throw new Error('Creator display name is required.');
@@ -406,18 +436,19 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
   const qrCaption = qrPlan.kind === 'address-only' ? escapeHtmlText(QR_ADDRESS_ONLY_CAPTION) : '';
   const qrNotice = qrPlan.kind === 'none' ? escapeHtmlText(qrPlan.reason) : '';
 
-  const queryParts = [
-    `asset=${encodeRfc3986(asset.id)}`,
-    `network=${encodeRfc3986(net.id)}`,
-    `to=${encodeRfc3986(normalizedAddress)}`,
-  ];
-  if (destinationTag !== undefined) queryParts.push(`tag=${encodeRfc3986(String(destinationTag))}`);
-  if (amountDecimal) queryParts.push(`amount=${encodeRfc3986(amountDecimal)}`);
-  queryParts.push(`name=${encodeRfc3986(creatorName)}`);
   // Fragment form: a `#...` fragment is never sent in the HTTP request line, so the receiving address, amount and name
   // stay between the donor's browser and the page (the hosting server / its logs never see them). The app reads both
   // forms (hydrateFromUrl -> readLinkParams); the legacy `?asset=` query form is still accepted there.
-  const hostedCheckoutUrl = `${hostedOrigin}/#${queryParts.join('&')}`;
+  const hostedCheckoutUrl = buildCheckoutLink(hostedOrigin, {
+    asset: asset.id,
+    network: net.id,
+    to: normalizedAddress,
+    tag: destinationTag,
+    requireTag: input.target.requireDestinationTag === true,
+    amount: amountDecimal,
+    memo: renderedMemo,
+    name: creatorName,
+  });
 
   const safeName = escapeHtmlText(creatorName);
   const safeBio = escapeHtmlText(bio);

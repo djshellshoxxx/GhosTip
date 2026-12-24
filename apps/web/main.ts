@@ -69,9 +69,11 @@ import {
   type SignedCreatorProfile,
 } from '../../packages/profile/index.ts';
 import {
+  buildCheckoutLink,
   generateAllEmbeds,
   generateQrSvg,
   generateSignedBadgeSvg,
+  sanitizeHostedOrigin,
   selectQrPayload,
   type GeneratedEmbeds,
 } from '../../packages/embed/index.ts';
@@ -254,6 +256,8 @@ function explainAddressProblem(assetId: AssetId, networkId: string, address: str
   const netName = getNetwork(networkId)?.name ?? networkId;
   const technical = raw ?? 'Address failed network or checksum validation.';
   let msg: string;
+  // A memo carried by a payment link says nothing about the address, so do not call the address wrong.
+  if (/^memo\b/i.test(technical)) return technical;
   if (/secret|seed|mnemonic|private key|nsec|recovery/i.test(technical)) {
     msg = `${technical} Delete it now. Paste only the public address from your wallet's Receive screen.`;
   } else if (/destination tag/i.test(technical)) {
@@ -1761,14 +1765,37 @@ function shortAddress(address: string): string {
 }
 
 /**
- * The banner above the checkout. When a link is opened while the page is already showing one (the address bar changed
- * without a reload), the banner says so and names the new payee, so the checkout cannot be silently re-pointed.
+ * Address that donors can open, for every link the creator hands out: the Hosted Origin field (the same value the
+ * embeds use), never `location.href`, which can be a `file://` path with the creator's OS user name or a LAN host.
+ * '' means this page has no https, .onion or .i2p address of its own, so only the `#...` part can be produced.
+ */
+function donorLinkOrigin(): string {
+  const origin = sanitizeHostedOrigin($<HTMLInputElement>('studio-origin').value.trim());
+  return origin === '.' ? '' : origin;
+}
+
+const BARE_LINK_NOTE =
+  'This page has no https, .onion or .i2p address of its own, so the link is only the part that starts with "#". Put the address where GhosTip is hosted in front of it, or enter that address under Hosted Origin and press the button again.';
+
+/** Published timestamps carry the UTC day only, not the creator's exact clock (it would help link or date a creator). */
+const dayStampIso = (): string => `${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`;
+
+/** Every key a payment link may carry; anything else is ignored and the donor is told (see hydrateFromUrl). */
+const LINK_KEYS = new Set(['asset', 'network', 'to', 'tag', 'requireTag', 'require_tag', 'amount', 'name', 'memo']);
+/** Chain families whose adapters put a memo into the payment request (XRP Ledger, Solana, TRON). */
+const MEMO_FAMILIES = new Set(['xrpl', 'solana', 'tron']);
+
+/**
+ * The banner above the checkout. It says whether the link is signed: a signature proves a key, an unsigned link proves
+ * nothing, so a made-up name on an unsigned link must not read like a verified creator. When a link is opened while the
+ * page is already showing one (the address bar changed without a reload), the banner says so and names the new payee,
+ * so the checkout cannot be silently re-pointed.
  */
 function showLinkLoaded(
   name: string,
   assetId: AssetId,
   networkId: string,
-  opts: { ignoredTag?: string; changed?: boolean; address?: string } = {}
+  opts: { ignoredTag?: string; changed?: boolean; address?: string; signedKey?: string; amount?: string; extra?: string } = {}
 ): void {
   const banner = $('link-loaded');
   banner.replaceChildren();
@@ -1776,16 +1803,21 @@ function showLinkLoaded(
   const net = getNetwork(networkId);
   const coin = getAsset(assetId)?.name ?? assetId;
   const shown = cleanDisplayText(name, 80) || 'Creator';
-  const where = `${coin} on ${net?.name ?? networkId}${net?.testnet ? ' (TESTNET, no real value)' : ''}`;
+  const where = `${coin} on ${net?.name ?? networkId}${net?.testnet ? ' (TESTNET, no real value)' : ''}${opts.amount ? `, suggested amount ${opts.amount} ${assetId}` : ''}`;
   const lead = opts.changed
     ? `Payment link changed. The checkout now points to ${shown}: ${where}${opts.address ? `, address ${shortAddress(opts.address)}` : ''}. Check it before you send anything. `
     : `You opened a payment link for ${shown}: ${where}. `;
   banner.appendChild(
     document.createTextNode(
       lead +
+        (opts.signedKey
+          ? signatureAdvice(opts.signedKey)
+          : 'NOT signed: anyone could have written this name and address, so confirm the address with the creator another way before you send.') +
+        ' ' +
         (opts.ignoredTag !== undefined
           ? `The link also carried a destination tag (${cleanDisplayText(opts.ignoredTag, 20)}), but ${coin} does not use tags, so it was ignored. Check the address with the creator if you expected a tag. `
-          : '')
+          : '') +
+        (opts.extra ?? '')
     )
   );
   const a = document.createElement('a');
@@ -1877,6 +1909,8 @@ function hydrateFromUrl(changed = false): void {
   const ignoredTag = rawTag !== undefined && qAsset !== 'XRP' ? rawTag : undefined;
   const qAmount = params.get('amount');
   const qName = params.get('name');
+  const qMemo = params.get('memo') || undefined;
+  const unknownKeys = Array.from(new Set(Array.from(params.keys()).filter((k) => !LINK_KEYS.has(k))));
 
   if (qAsset || qNetwork || qTo) {
     if (!(qAsset && qNetwork && qTo)) {
@@ -1888,11 +1922,33 @@ function hydrateFromUrl(changed = false): void {
           address: qTo,
           destinationTag: qTag,
           ...(qRequireTag ? { requireDestinationTag: true } : {}),
+          ...(qMemo ? { memo: qMemo } : {}),
         });
       } catch {
         check = { valid: false, error: `Unsupported coin or network (${String(qAsset).slice(0, 12)} on ${String(qNetwork).slice(0, 40)}).`, warnings: [] };
       }
-      if (check.valid && check.normalizedAddress) {
+      // An amount that does not fit the coin refuses the whole link: a hand-edited or damaged link is not guessed at.
+      let amountBad = false;
+      if (qAmount && check.valid) {
+        try {
+          parseAmountAtomic(qAmount, getSupportedPair(qAsset, qNetwork)!.decimals, qAsset, qNetwork);
+        } catch {
+          amountBad = true;
+        }
+      }
+      if (amountBad) {
+        showLinkProblem(
+          `This payment link could not be used, so nothing was loaded: its amount is not a valid ${qAsset} amount (a positive number with a dot, within what ${getNetwork(qNetwork)?.name ?? 'the network'} can carry). Ask the creator for a fresh link.`,
+          changed
+        );
+      } else if (check.valid && check.normalizedAddress) {
+        // A memo is only used where the adapter puts one into the payment request; elsewhere it is dropped and the donor is told.
+        const memo = qMemo && MEMO_FAMILIES.has(getNetwork(qNetwork)?.family ?? '') ? qMemo : undefined;
+        const notes =
+          (qMemo && !memo ? `The link also carried a memo, but ${getNetwork(qNetwork)?.name ?? 'this network'} does not use memos, so it was ignored. ` : '') +
+          (unknownKeys.length > 0
+            ? `The link also carried settings GhosTip does not use (${unknownKeys.slice(0, 3).map((k) => cleanDisplayText(k, 20)).join(', ')}${unknownKeys.length > 3 ? ', ...' : ''}); they were ignored. `
+            : '');
         $<HTMLSelectElement>('studio-asset').value = qAsset;
         populateNetworksForAsset(qAsset, $<HTMLSelectElement>('studio-network'));
         $<HTMLSelectElement>('studio-network').value = qNetwork;
@@ -1916,9 +1972,16 @@ function hydrateFromUrl(changed = false): void {
           address: check.normalizedAddress,
           destinationTag: check.embeddedDestinationTag !== undefined ? String(check.embeddedDestinationTag) : qTag,
           ...(qRequireTag ? { requireDestinationTag: true } : {}),
+          ...(memo ? { memo } : {}),
           signedVerified: false,
         });
-        showLinkLoaded(linkName || 'Creator', qAsset, qNetwork, { ignoredTag, changed, address: check.normalizedAddress });
+        showLinkLoaded(linkName || 'Creator', qAsset, qNetwork, {
+          ignoredTag,
+          changed,
+          address: check.normalizedAddress,
+          extra: notes,
+          ...(qAmount ? { amount: qAmount } : {}),
+        });
       } else {
         showLinkProblem(
           `This payment link could not be used, so nothing was loaded: ${explainAddressProblem(qAsset, qNetwork, qTo, check.error)} Ask the creator for a fresh link.`,
@@ -1945,7 +2008,13 @@ function hydrateFromUrl(changed = false): void {
       clearGeneratedOutputs();
       applyImportedProfile(prof, verified);
       const first = prof.targets[0];
-      if (first) showLinkLoaded(prof.name, first.assetId, first.networkId, { changed, address: first.address });
+      if (first) {
+        showLinkLoaded(prof.name, first.assetId, first.networkId, {
+          changed,
+          address: first.address,
+          ...(verified && state.signedProfile ? { signedKey: keyFingerprint(state.signedProfile.publicKeyHex) } : {}),
+        });
+      }
     } catch (err) {
       const reason = err instanceof Error ? err.message : 'invalid';
       showLinkProblem(
@@ -2442,7 +2511,7 @@ function init(): void {
         presets: parseStudioPresets(),
         accentColor: $<HTMLInputElement>('studio-accent').value,
         theme: $<HTMLSelectElement>('theme-select').value,
-        updatedAtIso: new Date().toISOString(),
+        updatedAtIso: dayStampIso(),
       };
       state.signedProfile = signCreatorProfile(profile, state.creatorKeypair.privateKeyHex);
       const verification = verifySignedProfile(state.signedProfile);
@@ -2556,12 +2625,12 @@ function init(): void {
           bio: $<HTMLTextAreaElement>('studio-bio').value.trim(),
           targets: inside,
           presets: parseStudioPresets(),
-          updatedAtIso: new Date().toISOString(),
+          updatedAtIso: dayStampIso(),
         };
       }
       const encoded = encodeProfileToHash(payload);
-      const baseUrl = location.href.split('#')[0]!.split('?')[0]!;
-      const url = `${baseUrl}#profile=${encoded}`;
+      const origin = donorLinkOrigin();
+      const url = `${origin ? `${origin}/` : ''}#profile=${encoded}`;
       const contents = inside.map((t) => `${t.assetId} ${t.address}${t.destinationTag ? ` (tag ${t.destinationTag})` : ''}`).join('; ');
       const kindNote = state.signedProfile ? 'signed' : 'unsigned';
       // Show the link in a read-only field so it can always be copied by hand, then try to copy it automatically.
@@ -2572,9 +2641,9 @@ function init(): void {
         url,
         linkField,
         status,
-        `Share link ready and copied (${url.length} characters, private keys excluded). It is also shown in the field below.`,
+        `${origin ? 'Share link' : 'Share link without an address'} ready and copied (${url.length} characters, private keys excluded). It is also shown in the field below.`,
         'share link',
-        `This ${kindNote} link contains: ${contents}.`
+        `This ${kindNote} link contains: ${contents}. ${origin ? `Donors open it at ${origin}.` : BARE_LINK_NOTE}`
       );
     } catch (err) {
       clearStaleShare();
@@ -2582,6 +2651,72 @@ function init(): void {
       setStatus(status, 'err', errMsg(err, 'Could not create share link.'));
     }
   });
+
+  // A plain, unsigned payment request link (#asset=..&network=..&to=..&amount=..): fragment only, so no server sees it. The
+  // donor's page reads it with hydrateFromUrl and shows the recipient, network, coin and amount in "Review before you send".
+  onClick($('request-link-btn'), async () => {
+    const status = $('request-link-status');
+    const field = $<HTMLInputElement>('request-link-output');
+    const clearStale = () => {
+      field.value = '';
+      hide(field);
+    };
+    try {
+      if (!guardStudioText(status, true)) {
+        clearStale();
+        return;
+      }
+      const check = validateStudioAddressLive();
+      if (!check.valid || !check.normalizedAddress) {
+        $<HTMLInputElement>('studio-address').focus();
+        throw new Error('Validate a public receiving address above before creating a payment request link.');
+      }
+      if (!validateStudioAmountLive()) {
+        revealAndFocus('studio-default-amount', true);
+        throw new Error('The suggested amount above is not valid. Fix it, or empty it so the donor picks the amount.');
+      }
+      const assetId = studioAsset.value as AssetId;
+      const amount = $<HTMLInputElement>('studio-default-amount').value.trim();
+      const origin = donorLinkOrigin();
+      const url = buildCheckoutLink(origin, {
+        asset: assetId,
+        network: studioNetwork.value,
+        to: check.normalizedAddress,
+        tag: check.destinationTag,
+        requireTag: studioRequireTag(assetId),
+        amount,
+        name: cleanDisplayText($<HTMLInputElement>('studio-name').value, 80),
+      });
+      field.value = url;
+      hide(field, false);
+      await copyWithFeedback(
+        url,
+        field,
+        status,
+        `${origin ? 'Payment request link' : 'Payment request link without an address'} ready and copied (${url.length} characters). It is also shown in the field below.`,
+        'payment request link',
+        `It asks for ${amount ? `${amount} ${assetId}` : 'an amount the donor chooses'} on ${getNetwork(studioNetwork.value)?.name ?? studioNetwork.value} to ${shortAddress(check.normalizedAddress)}. ` +
+          'It is not signed: anyone could swap the address in a copy, so donors should confirm it with you another way. ' +
+          (origin ? `Donors open it at ${origin}.` : BARE_LINK_NOTE)
+      );
+    } catch (err) {
+      clearStale();
+      if (reportSecretRefusal(err, status)) return;
+      setStatus(status, 'err', errMsg(err, 'Could not create the payment request link.'));
+    }
+  });
+  // The link describes the form as it was when it was made: any change to what feeds it withdraws it (never a stale payee on screen).
+  const withdrawRequestLink = () => {
+    const field = $<HTMLInputElement>('request-link-output');
+    if (!field.value) return;
+    field.value = '';
+    hide(field);
+    setStatus($('request-link-status'), 'info', 'You changed the form, so the link from before was cleared. Press "Copy Payment Request Link" again.');
+  };
+  for (const id of ['studio-asset', 'studio-network', 'studio-address', 'studio-tag', 'studio-require-tag', 'studio-name', 'studio-default-amount', 'studio-origin']) {
+    on($(id), 'input', withdrawRequestLink);
+    on($(id), 'change', withdrawRequestLink);
+  }
 
   on($<HTMLInputElement>('import-profile-input'), 'change', async (e) => {
     const file = (e.target as HTMLInputElement).files?.[0];
