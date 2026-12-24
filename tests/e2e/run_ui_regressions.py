@@ -9,6 +9,7 @@ Every group was written to FAIL on the build that preceded its fix. Ids:
   PF-5 raw IndexedDB errors, wrong-passphrase lie  F2   demo tool outputs never announced
   F4 field-level errors   F5 preset parsing   SEC-2 test server confinement
   SEC-3 Trusted Types policy vs labels   SEC-5 hashchange re-hydration announced
+  R4-CSS no sideways page scroll at 320/360px after Generate Widget on token coins, a 60-char unbroken creator name, signed share links
 
 Usage (needs `npm run build` first, Playwright for Python):
     python3 tests/e2e/run_ui_regressions.py
@@ -30,6 +31,8 @@ from run_ui_flows import BTC, BTC_NET, DIST, ETH, XRP, Report, fill_studio, serv
 BTC2 = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq"
 RLO = "\u202e"
 XRP_NET = "xrpl:mainnet"
+SOL = "vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36ZEGQp"
+SOL_NET = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
 
 
 def b64url(obj):
@@ -451,6 +454,65 @@ def run_browser(p, name, base, rep):
     page.click("[data-embed-tab=styledHtmlCard]")
     ok("[WP-1] other formats show no WordPress warning", tab_note() == "", tab_note())
     ctx.close()
+
+    # ------------------------------------------------------------------ R4-CSS: long unbroken text never widens the page on a phone
+    def overflow(page):
+        return page.evaluate("[document.documentElement.scrollWidth, document.documentElement.clientWidth]")
+
+    long_name = "W" * 60
+    for width in (320, 360):
+        # token coins: the warning that quotes the 42-44 character contract/mint appears only AFTER Generate Widget
+        for coin, net, addr in (("USDC", SOL_NET, SOL), ("DAI", "eip155:1", ETH), ("USDC", "eip155:1", ETH)):
+            ctx, page, errors = new_page(viewport={"width": width, "height": 800})
+            page.goto(f"{base}/index.html", wait_until="networkidle")
+            fill_studio(page, addr, coin, net)
+            page.click("#generate-widget-btn")
+            page.wait_for_timeout(400)
+            warned = page.eval_on_selector_all("#embed-warnings p", "els => els.map(e => e.textContent).join(' ')")
+            wide = overflow(page)
+            ok(f"[R4-CSS] {width}px {coin} on {net.split(':')[0]} after Generate Widget: the contract warning is shown and the page does not scroll sideways",
+               len(warned) > 40 and wide[0] <= wide[1], f"{wide} {warned[:70]}")
+            ok(f"[R4-CSS] {width}px {coin} on {net.split(':')[0]}: no page errors", not errors, str(errors))
+            ctx.close()
+
+        # a 60-character unbroken creator name: donor link (before and after Prepare) and the Studio field
+        ctx, page, errors = new_page(viewport={"width": width, "height": 800})
+        page.goto(f"{base}/index.html#asset=BTC&network={BTC_NET}&to={BTC}&name={long_name}", wait_until="networkidle")
+        shown = text(page, "#checkout-creator-name")
+        wide = overflow(page)
+        ok(f"[R4-CSS] {width}px donor link with a 60-char unbroken creator name: the whole name is shown, no sideways scroll", shown == long_name and wide[0] <= wide[1], f"{wide} {shown[:70]}")
+        page.click("#build-request-btn")
+        page.wait_for_timeout(300)
+        wide = overflow(page)
+        ok(f"[R4-CSS] {width}px donor link with a 60-char unbroken creator name after Prepare: no sideways scroll", wide[0] <= wide[1], str(wide))
+        ctx.close()
+        ctx, page, errors = new_page(viewport={"width": width, "height": 800})
+        page.goto(f"{base}/index.html", wait_until="networkidle")
+        fill_studio(page, BTC)
+        page.fill("#studio-name", long_name)
+        page.fill("#studio-bio", "B" * 200)
+        page.click("#generate-widget-btn")
+        page.wait_for_timeout(400)
+        wide = overflow(page)
+        ok(f"[R4-CSS] {width}px Studio with a 60-char unbroken creator name after Generate Widget: no sideways scroll", wide[0] <= wide[1], str(wide))
+        page.click("#apply-checkout-btn")
+        page.wait_for_timeout(300)
+        shown = text(page, "#checkout-creator-name") + text(page, "#checkout-creator-bio")
+        wide = overflow(page)
+        ok(f"[R4-CSS] {width}px Studio name and bio loaded into Donor Checkout: shown in full, no sideways scroll", long_name in shown and "B" * 200 in shown and wide[0] <= wide[1], f"{wide} {shown[:70]}")
+        ctx.close()
+
+        # the signed-link status quotes the address and the origin in one line
+        ctx, page, errors = new_page(viewport={"width": width, "height": 800})
+        page.goto(f"{base}/index.html", wait_until="networkidle")
+        signed_link(page)
+        for button, label in (("#share-hash-btn", "Copy Share Link"), ("#request-link-btn", "Request Link")):
+            page.click(button)
+            page.wait_for_timeout(400)
+            msg = text(page, "#profile-crypto-status") + " " + text(page, "#request-link-status")
+            wide = overflow(page)
+            ok(f"[R4-CSS] {width}px after {label}: the status quotes the address and the page does not scroll sideways", BTC in msg and wide[0] <= wide[1], f"{wide} {msg[:70]}")
+        ctx.close()
 
     browser.close()
     rep.check(name, "no unexpected network requests", not leaks, str(leaks))
