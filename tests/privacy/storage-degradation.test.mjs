@@ -192,7 +192,7 @@ test('storage surface: no localStorage/sessionStorage/cookie/Cache/ServiceWorker
     }
     for (const re of banned) assert.doesNotMatch(txt, re, `${f} matches ${re}`);
   }
-  for (const b of ['assets/ghostip-app.js', 'assets/ghostip-widget.js']) {
+  for (const b of ['assets/ghostip-app.js', 'assets/ghostip-widget.js', 'assets/ghostip-workbench.js']) {
     const txt = readText(b);
     for (const re of banned) assert.doesNotMatch(txt, re, `${b} matches ${re}`);
   }

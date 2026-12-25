@@ -64,6 +64,7 @@ const webFiles = [
   join(ROOT, 'widget.html'),
   join(ROOT, 'assets/ghostip-app.js'),
   join(ROOT, 'assets/ghostip-widget.js'),
+  join(ROOT, 'assets/ghostip-workbench.js'),
 ];
 
 const BANNED_PATTERNS = [
@@ -95,7 +96,13 @@ pass('Banned sinks & PRNG check', `0 matches across ${tsFiles.length} TS modules
 // Zero implicit network primitives in built static JS bundles AND in app/package sources
 const NETWORK_PRIMITIVE_RE =
   /\bfetch\s*\(|\bXMLHttpRequest\b|\bWebSocket\b|\bsendBeacon\b|\bEventSource\b|\bWebTransport\b|\bRTCPeerConnection\b|\bnew\s+Image\s*\(|\bnavigator\.serviceWorker\b/;
-for (const bundle of [join(ROOT, 'assets/ghostip-app.js'), join(ROOT, 'assets/ghostip-widget.js'), ...distJsFiles, ...tsFiles]) {
+for (const bundle of [
+  join(ROOT, 'assets/ghostip-app.js'),
+  join(ROOT, 'assets/ghostip-widget.js'),
+  join(ROOT, 'assets/ghostip-workbench.js'),
+  ...distJsFiles,
+  ...tsFiles,
+]) {
   const txt = readFileSync(bundle, 'utf8');
   if (NETWORK_PRIMITIVE_RE.test(txt)) {
     fail(`Unexpected network primitive found in ${bundle}`);
@@ -103,7 +110,7 @@ for (const bundle of [join(ROOT, 'assets/ghostip-app.js'), join(ROOT, 'assets/gh
 }
 pass(
   'Zero-network runtime check',
-  '0 fetch/XHR/WebSocket/EventSource/WebTransport/WebRTC/sendBeacon/Image/ServiceWorker primitives in app+widget bundles, every dist/*.js and TS sources'
+  '0 fetch/XHR/WebSocket/EventSource/WebTransport/WebRTC/sendBeacon/Image/ServiceWorker primitives in app+widget+workbench bundles, every dist/*.js and TS sources'
 );
 
 // 2. HTML & strict CSP compliance (one tolerant tokenizer feeds EVERY HTML rule; no regex runs over raw markup for security decisions)
@@ -411,9 +418,14 @@ pass('HTML & CSP strictness', `${htmlTargets.length} HTML documents (sources + e
 // 3. Tor / I2P bundle size budgets
 const appBytes = statSync(join(ROOT, 'assets/ghostip-app.js')).size;
 const widgetBytes = statSync(join(ROOT, 'assets/ghostip-widget.js')).size;
+const workbenchBytes = statSync(join(ROOT, 'assets/ghostip-workbench.js')).size;
 if (appBytes >= 350 * 1024) fail(`App bundle exceeds 350 KB budget (${appBytes} bytes)`);
 if (widgetBytes >= 250 * 1024) fail(`Widget bundle exceeds 250 KB budget (${widgetBytes} bytes)`);
-pass('Tor/I2P bundle budget', `app=${appBytes} B (<358400), widget=${widgetBytes} B (<256000)`);
+if (workbenchBytes >= 350 * 1024) fail(`Workbench bundle exceeds 350 KB budget (${workbenchBytes} bytes)`);
+pass(
+  'Tor/I2P bundle budget',
+  `app=${appBytes} B (<358400), widget=${widgetBytes} B (<256000), workbench=${workbenchBytes} B (<358400, on-demand)`
+);
 
 // 4. Non-negotiable owner & architecture guardrails
 const regMod = await import('../.build/esm/packages/registry/index.js');
