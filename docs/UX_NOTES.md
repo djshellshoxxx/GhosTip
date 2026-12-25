@@ -139,8 +139,8 @@ address list, signed profile, saved vault, share link, request link or generated
 - Restoring a vault brings back the working list that was saved, including addresses and memos added after signing. If it
   differs from the signed copy the status says so and Share refuses until the profile is signed again.
 - The Sign status gives the name and suggested amount being signed (with the previous values when they differ), and the
-  addresses with their tags. Share and Generate fall back to the unsigned form whenever the list, a memo or "require tag"
-  differs from the signed copy.
+  addresses with their tags. When the list, a memo or "require tag" differs from the signed copy, Share makes no link and
+  asks for a new signature, and Generate produces an "Unsigned Preview".
 
 ## Share link
 
