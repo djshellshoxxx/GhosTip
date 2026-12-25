@@ -74,7 +74,8 @@ const paramsOf = ({ name, amount, t }) =>
 /**
  * The model: `shown` is the payee the checkout must display, `committed` the addresses the creator put into the own list,
  * `signedDoc` the last document signed, rotated or imported, `link` the payee an opened link left in the form. An offer's `doc` is
- * the signed profile (or null) of the link it came from; without one it is the creator's, judged by `signedDoc`.
+ * the signed profile (or null) of the link it came from; without one it is the creator's, judged by `signedDoc`. The coin menu
+ * (`offers`) shows either what a link brought or `mine`, the own list with the payee loaded from the form, never both.
  */
 const STEPS = {
   queryLink: (w) => openLink(w, (p) => { w.h.location.search = `?${p}`; w.h.setHash('#x=1'); }),
@@ -120,7 +121,7 @@ const STEPS = {
     const f = { ...w.form, t: { ...w.form.t, memo: formMemo(w) } };
     const same = w.shown && w.shown.t.address === f.t.address;
     const keep = same && !f.amount && w.typed ? w.amount : undefined;
-    w.offers = [f, ...w.offers];
+    loadMine(w, f);
     show(w, f);
     if (keep) { w.amount = keep; w.typed = true; }
     w.requested = true;
@@ -141,7 +142,7 @@ const STEPS = {
     assert.deepEqual(doc.profile.targets.map((t) => [t.address, t.memo]), w.committed.map((t) => [t.address, t.memo]), 'signed exactly the own list and the form');
     w.signedDoc = doc;
     formMemo(w);
-    w.offers = w.committed.map((t, i) => ({ t, name: w.form.name, amount: i ? undefined : w.form.amount }));
+    w.offers = w.mine = w.committed.map((t, i) => ({ t, name: w.form.name, amount: i ? undefined : w.form.amount }));
     w.requested &&= w.h.el('checkout-uri-box').textContent !== '';
   },
   add: (w) => {
@@ -152,14 +153,16 @@ const STEPS = {
     w.explicit.add(t.address);
     if (w.committed.some((c) => c.address === t.address)) return 'already there';
     w.committed.push(t);
-    w.offers.push({ t, live: true });
+    w.mine.push({ t, live: true });
   },
   remove: (w) => {
     if (rows(w.h).length === 0) return 'nothing to remove';
     const i = w.pick(rows(w.h).length);
     rows(w.h)[i].children[1].click();
     const [gone] = w.committed.splice(i, 1);
-    w.offers = w.offers.filter((o) => o.t.address !== gone.address);
+    const showsMine = w.offers === w.mine;
+    w.mine = w.mine.filter((o) => o.t.address !== gone.address);
+    w.offers = showsMine ? w.mine : w.offers.filter((o) => o.t.address !== gone.address);
     if (gone.memo && w.link?.address === gone.address) w.link = null;
     w.mustBeEmpty = ['share-link-output', 'request-link-output', 'embed-code-output'];
     return gone.address;
@@ -178,7 +181,7 @@ const STEPS = {
     if (w.form && !w.shown?.t.address && w.form.t.assetId === (w.shown?.t.assetId ?? 'BTC')) {
       const { amount } = w;
       const offer = { ...w.form, t: { ...w.form.t, memo: formMemo(w) } };
-      w.offers = [offer, ...w.offers];
+      loadMine(w, offer);
       show(w, offer);
       w.typed = amount !== w.filled;
       w.amount = amount;
@@ -221,6 +224,12 @@ function formMemo(w) {
   if (w.link?.address !== address) w.link = null;
   return (w.committed.find((t) => t.address === address) ?? w.link)?.memo;
 }
+/** After a load the menu holds the own list and what was loaded, unless that is still an opened link's payee the list does not hold. */
+function loadMine(w, offer) {
+  w.mine = w.mine.filter((o) => w.committed.includes(o.t));
+  if (!w.link || w.committed.some((t) => t.address === offer.t.address)) w.mine.unshift(offer);
+  w.offers = w.mine;
+}
 /** The checkout moves to `offer`: its own amount or the coin default, no request, no evidence. */
 function show(w, offer) {
   w.shown = offer.live ? { ...offer, name: w.h.el('studio-name').value.trim() } : offer;
@@ -255,7 +264,7 @@ function own(w, p, signed) {
   w.explicit = new Set(targets.map((t) => t.address));
   w.signedDoc = signed ? SIGNED[PROFILES.findIndex((q) => q.name === p.name)] : null;
   const amount = p.name === 'Creator' ? undefined : p.amount;
-  w.offers = targets.map((t, i) => ({ t, name: p.name, amount: i ? undefined : amount }));
+  w.offers = w.mine = targets.map((t, i) => ({ t, name: p.name, amount: i ? undefined : amount }));
   w.form = { name: p.name === 'Creator' ? 'Independent Creator' : p.name, amount: amount ?? '', t: targets[0] };
   show(w, w.offers[0]);
   w.mustBeEmpty = ['share-link-output', 'request-link-output', 'embed-code-output'];
@@ -327,7 +336,7 @@ test(`${WALKS} seeded walks: checkout, own list, signature and outputs always de
     const rnd = prng(seed * 7919);
     const pick = (n) => Math.floor(rnd() * n);
     if (seed % PER_PAGE === 1) log = [];
-    if (seed % PER_PAGE === 1) w = { h: open(), pick, offers: [], committed: [], explicit: new Set(), signedDoc: null, link: null, kept, form: null, shown: null, amount: '0.01', filled: '0.01', typed: false, requested: false, evidence: false, mustBeEmpty: [] };
+    if (seed % PER_PAGE === 1) w = { h: open(), pick, offers: [], mine: [], committed: [], explicit: new Set(), signedDoc: null, link: null, kept, form: null, shown: null, amount: '0.01', filled: '0.01', typed: false, requested: false, evidence: false, mustBeEmpty: [] };
     w.pick = pick;
     log.push(`[${seed}]`);
     try {

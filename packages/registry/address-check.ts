@@ -584,6 +584,10 @@ export function decodeXrpCanonicalAccount(
   }
 }
 
+/** The account a target pays, whatever its spelling: an XRP X-address and its classic r-address give the same value (tags are compared apart). */
+export const accountOf = (t: { assetId: string; networkId: string; address: string }): string =>
+  (t.assetId === 'XRP' && decodeXrpCanonicalAccount(t.address, getNetwork(t.networkId)?.testnet === true).accountIdHex) || t.address;
+
 /**
  * XRPL special accounts (https://xrpl.org/docs/concepts/accounts/addresses): blackholes derived from no key, and the
  * genesis account whose secret is the public string "masterpassphrase". Decoded lazily to account-ID hex so an

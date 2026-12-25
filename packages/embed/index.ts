@@ -1,7 +1,7 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { base64, utf8 } from '@scure/base';
 import { renderSVG } from 'uqr';
-import { getAsset, getNetwork, getSupportedPair } from '../registry/index.ts';
+import { accountOf, getAsset, getNetwork, getSupportedPair } from '../registry/index.ts';
 import type { AssetId, ReceivingTarget } from '../registry/index.ts';
 import { parseDecimalToAtomic } from '../core/index.ts';
 import {
@@ -587,6 +587,9 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
     });
     return tv.embeddedDestinationTag?.toString() ?? t.destinationTag;
   };
+  const primaryAccount = accountOf({ assetId: asset.id, networkId: net.id, address: normalizedAddress });
+  const isPrimary = (t: CreatorTarget): boolean =>
+    t.assetId === asset.id && t.networkId === net.id && accountOf(t) === primaryAccount && (resolveEffectiveTag(t) ?? undefined) === primaryTagStr;
   let profilePayloadForHash: Record<string, unknown>;
   const extraWarnings: string[] = [];
   if (input.signedProfile) {
@@ -594,14 +597,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
     if (!check.valid) {
       throw new Error(`Supplied signedProfile failed Ed25519 signature verification: ${check.error}`);
     }
-    const matchesPrimary = input.signedProfile.profile.targets.some(
-      (t) =>
-        t.assetId === asset.id &&
-        t.networkId === net.id &&
-        t.address === normalizedAddress &&
-        (resolveEffectiveTag(t) ?? undefined) === primaryTagStr
-    );
-    if (matchesPrimary) {
+    if (input.signedProfile.profile.targets.some(isPrimary)) {
       profilePayloadForHash = input.signedProfile as unknown as Record<string, unknown>;
       // A signed profile is frozen: the hosted widget shows the amount that was signed (or its own default when none was), not the form's.
       const signedProfileBody = input.signedProfile.profile;
@@ -704,15 +700,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
   const allTargets = input.signedProfile
     ? input.signedProfile.profile.targets
     : (profilePayloadForHash.targets as CreatorTarget[]);
-  const otherTargets = allTargets.filter(
-    (t) =>
-      !(
-        t.assetId === asset.id &&
-        t.networkId === net.id &&
-        t.address === normalizedAddress &&
-        (resolveEffectiveTag(t) ?? undefined) === primaryTagStr
-      )
-  );
+  const otherTargets = allTargets.filter((t) => !isPrimary(t));
   const signedProfileNotice = input.signedProfile
     ? `<p class="muted" style="font-size:12px;color:${isLight ? '#0b5e3b' : '#88ebbf'}"><strong>Ed25519 Signed Profile (Key: ${escapeHtml(input.signedProfile.publicKeyHex.slice(0, 16))}...)</strong></p>`
     : '';
