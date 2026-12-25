@@ -21,7 +21,7 @@ function stripComments(txt) {
 }
 
 const SOURCES = [...walk(join(ROOT, 'packages')), ...walk(join(ROOT, 'apps'))].map((f) => [f.slice(ROOT.length), stripComments(readFileSync(f, 'utf8'))]);
-const BUNDLES = ['assets/ghostip-app.js', 'assets/ghostip-widget.js'].map((f) => [f, readText(f)]);
+const BUNDLES = ['assets/ghostip-app.js', 'assets/ghostip-widget.js', 'assets/ghostip-workbench.js'].map((f) => [f, readText(f)]);
 
 // Zero-tolerance: none of these may appear in shipped code or bundles.
 const ZERO = {
