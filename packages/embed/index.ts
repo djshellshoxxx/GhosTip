@@ -905,6 +905,22 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
         memo: extra.memo,
       });
     }
+    const safePresets = Array.isArray(input.presets)
+      ? input.presets
+          .filter((x): x is string => typeof x === 'string')
+          .map((x) => {
+            refuseSecretText(x, 'preset');
+            return x.trim();
+          })
+          .filter((x) => x.length <= 40 && /^\d+(?:\.\d+)?$/.test(x) && /[1-9]/.test(x))
+          .slice(0, 12)
+      : undefined;
+    const rawUpdated = typeof input.updatedAtIso === 'string' ? input.updatedAtIso.trim() : '';
+    const safeUpdatedIso =
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(rawUpdated) &&
+      Number.isFinite(Date.parse(rawUpdated))
+        ? rawUpdated
+        : '2026-12-09T00:00:00Z';
     profilePayloadForHash = {
       schema: 'ghostip.profile.v1',
       id: 'embed-profile',
@@ -912,11 +928,11 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
       bio,
       targets,
       preferredAsset: asset.id,
-      presets: input.presets,
+      presets: safePresets && safePresets.length > 0 ? safePresets : undefined,
       defaultAmountDecimal: chosenAmount,
       accentColor,
       theme: input.theme,
-      updatedAtIso: input.updatedAtIso ?? '2026-12-09T00:00:00Z',
+      updatedAtIso: safeUpdatedIso,
     };
   }
 

@@ -150,14 +150,18 @@ test('W5 SIG: key rotation chains - splicing, reordering, truncation, forged cer
   truncated.rotations.pop();
   assert.equal(verifySignedProfile(truncated).valid, false, 'final key must match chain tail');
 
-  // Dropping the FIRST cert yields a self-consistent chain whose genesis is k2: verification alone cannot detect this, so the
-  // verifier-visible `genesisPublicKeyHex` is the only pinning handle (documented limitation W5-I2).
+  // Wave 11 chainSignatureHex cryptographically rejects dropping the first rotation cert.
   const dropFirst = clone(s3);
   dropFirst.rotations.shift();
-  const dropRes = verifySignedProfile(dropFirst);
+  assert.equal(verifySignedProfile(dropFirst).valid, false, 'Wave 11 chainSignatureHex must reject truncated rotation chain');
+
+  // Legacy v1 signed profiles without chainSignatureHex still rely on verifier-visible genesisPublicKeyHex pinning (W5-I2).
+  const dropFirstV1 = clone(dropFirst);
+  delete dropFirstV1.chainSignatureHex;
+  const dropRes = verifySignedProfile(dropFirstV1);
   assert.equal(dropRes.valid, true);
   assert.equal(dropRes.genesisPublicKeyHex, k2.publicKeyHex);
-  assert.notEqual(dropRes.genesisPublicKeyHex, verifySignedProfile(s3).genesisPublicKeyHex, 'genesis must differ so pinning detects the truncation');
+  assert.notEqual(dropRes.genesisPublicKeyHex, verifySignedProfile(s3).genesisPublicKeyHex, 'genesis must differ so pinning detects legacy v1 truncation');
 
   const forgedCert = clone(s3);
   forgedCert.rotations[0].signatureByOldKeyHex = forgedCert.rotations[1].signatureByOldKeyHex;

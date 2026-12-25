@@ -3442,7 +3442,7 @@ function init(): void {
 
   onClick($('issue-cred-btn'), () => {
     const kp = (state.keys ??= generateCreatorKeypair());
-    const passType = $<HTMLSelectElement>('tier-pass-type').value as 'prepaid' | 'gift' | 'lifetime';
+    const passType = ($<HTMLSelectElement>('tier-pass-type').value || 'prepaid') as 'prepaid' | 'gift' | 'lifetime';
     const cred = issueDemoCred(kp, passType, ['Early downloads', 'Encrypted newsletter']);
     const verified = verifySupporterCredential(cred, kp.publicKeyHex);
     showSample('membership-output', MEMBERSHIP_SAMPLE_NOTE, { verified, credential: cred });
