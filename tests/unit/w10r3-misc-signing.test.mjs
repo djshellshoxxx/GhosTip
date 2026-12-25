@@ -47,12 +47,18 @@ function signedOnce() {
   return { h, first: signedFiles(h)[0] };
 }
 
+/** Strips Wave 11 chainSignatureHex to construct a legacy pre-Wave-11 v1 signed profile fixture. */
+function asLegacyV1(signed) {
+  const { chainSignatureHex: _omit, ...legacy } = signed;
+  return legacy;
+}
+
 test('a tampered copy with an attacker certificate in front of the creator key does not make Sign publish that chain', async () => {
   const { h, first } = signedOnce();
   const attacker = generateCreatorKeypair();
-  const tampered = { ...first, rotations: [forgedCertificate(attacker, first.publicKeyHex)] };
+  const tampered = { ...asLegacyV1(first), rotations: [forgedCertificate(attacker, first.publicKeyHex)] };
   const forged = verifySignedProfile(tampered);
-  assert.equal(forged.valid, true, 'the forged copy really does verify, which is why it must not be trusted');
+  assert.equal(forged.valid, true, 'the legacy v1 forged copy really does verify, which is why it must not be trusted');
   assert.equal(forged.genesisPublicKeyHex, attacker.publicKeyHex);
 
   await openCopy(h, tampered);
@@ -70,7 +76,7 @@ test('a tampered copy with an attacker certificate in front of the creator key d
 test('Rotate on a tampered copy extends only the chain made in this tab', async () => {
   const { h, first } = signedOnce();
   const attacker = generateCreatorKeypair();
-  await openCopy(h, { ...first, rotations: [forgedCertificate(attacker, first.publicKeyHex)] });
+  await openCopy(h, { ...asLegacyV1(first), rotations: [forgedCertificate(attacker, first.publicKeyHex)] });
   h.click('rotate-key-btn');
   assert.match(status(h), /1 rotation certs verified/, 'one certificate: the rotation itself');
   h.click('sign-profile-btn');
@@ -98,7 +104,7 @@ test('the chain this tab made survives an import that dropped it (unsigned copy,
   assert.equal(third.rotations.length, 1, 'an unsigned import does not make the tab forget its own chain');
   assert.equal(verifySignedProfile(third).genesisPublicKeyHex, first.publicKeyHex);
 
-  await openCopy(h, { ...third, rotations: [] });
+  await openCopy(h, { ...asLegacyV1(third), rotations: [] });
   h.click('sign-profile-btn');
   const fourth = signedFiles(h)[3];
   assert.equal(fourth.rotations.length, 1, 'a copy with the chain stripped does not shorten it either');

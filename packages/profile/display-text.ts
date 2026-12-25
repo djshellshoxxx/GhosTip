@@ -15,12 +15,15 @@ import { URI_TEXT_FORBIDDEN, detectSecretInput } from '../registry/index.ts';
 
 const FORBIDDEN_GLOBAL = new RegExp(URI_TEXT_FORBIDDEN.source, 'g');
 const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
-/** detectSecretInput inspects at most this many characters; the token scan uses the same bound. */
+/** detectSecretInput inspects at most this many characters; overlapping windows cover longer inputs without skipping padding. */
 const SECRET_SCAN_CHARS = 4096;
+const SECRET_WINDOW_STEP = 2048;
+/** Hard input cap for secret inspection: fail closed on megabyte-scale blobs rather than skipping inspection. */
+const MAX_SECRET_SCAN_INPUT = 1_048_576;
 /** The shortest single-token secret (an XRPL family seed) is 29 characters; shorter tokens are never scanned alone. */
 const MIN_SECRET_TOKEN = 29;
-const MAX_SECRET_TOKENS = 512;
 const EDGE_PUNCTUATION = /^[\p{P}\p{S}]+|[\p{P}\p{S}]+$/gu;
+const ZERO_WIDTH_JOINERS = /[\u200c\u200d]/g;
 
 /** Line-break style controls become one space; every other forbidden character is dropped; runs of spaces collapse. */
 export function normalizeInlineText(raw: unknown): string {
@@ -46,27 +49,60 @@ export function cleanDisplayText(value: unknown, maxCodePoints: number): string 
   return cutByCodePoint(normalizeInlineText(bounded), maxCodePoints);
 }
 
+function throwIfSecretDetected(hit: { detected: boolean; reason?: string }, field: string): void {
+  if (hit.detected) {
+    throw new Error(
+      (hit.reason ?? 'Refused potential secret material.').replace(
+        /^Refused potential secret material/,
+        `Refused potential secret material in ${field}`
+      )
+    );
+  }
+}
+
+function scanCandidateText(text: string, field: string): void {
+  if (!text) return;
+  if (text.length <= SECRET_SCAN_CHARS) {
+    throwIfSecretDetected(detectSecretInput(text), field);
+  } else {
+    for (let offset = 0; offset < text.length; offset += SECRET_WINDOW_STEP) {
+      throwIfSecretDetected(detectSecretInput(text.slice(offset, offset + SECRET_SCAN_CHARS)), field);
+      if (offset + SECRET_SCAN_CHARS >= text.length) break;
+    }
+    throwIfSecretDetected(detectSecretInput(text.slice(-SECRET_SCAN_CHARS)), field);
+  }
+  const tokens = text.split(/\s+/);
+  if (tokens.length > 1) {
+    for (const token of tokens) {
+      if (token.length < MIN_SECRET_TOKEN) continue;
+      const bare = token.replace(EDGE_PUNCTUATION, '');
+      if (bare.length < MIN_SECRET_TOKEN) continue;
+      throwIfSecretDetected(detectSecretInput(bare), field);
+    }
+  }
+}
+
 /**
- * Throws `Refused potential secret material in <field> (<kind>). ...` when `raw` (not a cleaned or truncated copy) is, or
+ * Throws `Refused potential secret material in <field> (<kind>). ...` when `raw` (checked across both the raw input
+ * and normalized/invisible-stripped forms so no whitespace, zero-width, or long-prefix padding can hide a key) is, or
  * contains as a whitespace-separated token, anything detectSecretInput recognises. Non-strings and blank text are ignored.
  */
 export function refuseSecretText(raw: unknown, field: string): void {
-  if (typeof raw !== 'string' || raw.trim() === '') return;
-  const head = raw.length > SECRET_SCAN_CHARS ? raw.slice(0, SECRET_SCAN_CHARS) : raw;
-  let hit = detectSecretInput(head);
-  if (!hit.detected) {
-    const tokens = head.split(/\s+/);
-    if (tokens.length > 1 && tokens.length <= MAX_SECRET_TOKENS) {
-      for (const token of tokens) {
-        if (token.length < MIN_SECRET_TOKEN) continue;
-        const bare = token.replace(EDGE_PUNCTUATION, '');
-        hit = detectSecretInput(bare);
-        if (hit.detected) break;
-      }
-    }
+  if (typeof raw !== 'string' || raw.length === 0) return;
+  if (raw.length > MAX_SECRET_SCAN_INPUT) {
+    throw new Error(`Refused potential secret material in ${field} (input exceeds maximum safe inspection length).`);
   }
-  if (hit.detected) {
-    throw new Error((hit.reason ?? 'Refused potential secret material.').replace(/^Refused potential secret material/, `Refused potential secret material in ${field}`));
+  const trimmedRaw = raw.trim();
+  if (trimmedRaw !== '') {
+    scanCandidateText(trimmedRaw, field);
+  }
+  const normalized = normalizeInlineText(raw);
+  if (normalized !== '' && normalized !== trimmedRaw) {
+    scanCandidateText(normalized, field);
+  }
+  const joinerStripped = normalized.replace(ZERO_WIDTH_JOINERS, '').replace(/\s+/g, ' ').trim();
+  if (joinerStripped !== '' && joinerStripped !== normalized && joinerStripped !== trimmedRaw) {
+    scanCandidateText(joinerStripped, field);
   }
 }
 

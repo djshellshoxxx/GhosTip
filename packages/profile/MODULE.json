@@ -1,7 +1,7 @@
 {
   "name": "profile",
-  "version": "0.1.0",
-  "description": "Signed portable creator profiles: canonical JSON, Ed25519 signing/verification, key-rotation chains, public-profile sanitizer and URL-fragment codec.",
+  "version": "0.2.0",
+  "description": "Signed portable creator profiles: canonical JSON, Ed25519 signing/verification, dual-signed key-rotation chains, key revocation, signed payment requests, signed creator badges, WebCrypto encrypted key recovery, public-profile sanitizer, schema migration and URL-fragment codec.",
   "entry": "index.ts",
   "exports": [
     "canonicalJson",
@@ -9,24 +9,52 @@
     "cleanDisplayTextStrict",
     "computeProfileDigest",
     "decodeProfileFromHash",
+    "decryptSigningKeyBackup",
     "encodeProfileToHash",
+    "encryptSigningKeyBackup",
     "generateCreatorKeypair",
     "isWeakEd25519PublicKey",
+    "migrateProfilePayload",
     "normalizeInlineText",
     "refuseSecretText",
+    "revokeCreatorKey",
     "rotateCreatorKey",
     "sanitizePublicProfile",
+    "signCreatorBadge",
     "signCreatorProfile",
+    "signPaymentRequest",
+    "verifyCreatorBadge",
     "verifyEd25519Strict",
-    "verifySignedProfile"
+    "verifyKeyRevocation",
+    "verifySignedPaymentRequest",
+    "verifySignedProfile",
+    "verifyTargetAgainstSignedProfile"
   ],
   "typeExports": [
+    "CreatorBadgeVerificationResult",
     "CreatorKeypair",
     "CreatorProfile",
     "CreatorTarget",
+    "DecodeProfileFromHashOptions",
+    "EncryptKeyRecoveryOptions",
+    "EncryptedKeyRecoveryBundle",
+    "KeyRevocationCertificate",
+    "KeyRevocationVerificationResult",
     "KeyRotationCertificate",
+    "PaymentRequestVerificationResult",
     "ProfileVerificationResult",
-    "SignedCreatorProfile"
+    "RotateCreatorKeyOptions",
+    "SanitizeProfileOptions",
+    "SignPaymentRequestInput",
+    "SignedCreatorBadge",
+    "SignedCreatorBadgeTargetSummary",
+    "SignedCreatorProfile",
+    "SignedPaymentRequest",
+    "SigningKeyBackupPayload",
+    "SigningKeyRecoveryRole",
+    "TargetProfileVerificationResult",
+    "VerifyPaymentRequestOptions",
+    "VerifySignedProfileOptions"
   ],
   "dependsOn": [
     "registry"
@@ -49,15 +77,20 @@
     }
   ],
   "errors": [
-    "sanitizePublicProfile throws for non-object input, missing display name, secret material in the name, bio, id, theme or privacy notice (`Refused potential secret material in <field> (...)`, detected on the RAW value before truncation, also as a whitespace-separated token; never stripped), unpaired surrogates in those fields, unsupported preferredAsset, invalid targets (address validation failure; destinationTag that is not an integer 0..4294967295 or digit string; requireDestinationTag that is not a boolean, is set off XRPL or has no tag; memos with seed phrases, key material or control/BiDi/invisible characters), unsafe customDomain and prototype-pollution keys. A JSON-number destinationTag is normalised to its decimal string; requireDestinationTag is kept only when true so profiles signed before the field existed keep their canonical form, digest and signature.",
-    "signCreatorProfile/rotateCreatorKey throw for invalid private-key hex, key mismatches, rotation to the same key or an invalid current signed profile.",
-    "verifySignedProfile returns {valid:false, error} for signature, canonical-form, rotation-chain or target failures, and for weak Ed25519 keys (small-order, mixed-order, non-canonical or undecodable) as the profile key or anywhere in the rotation chain. verifyEd25519Strict applies the same refusal to any signature check.",
-    "encodeProfileToHash/decodeProfileFromHash throw for oversized (>4096) or malformed fragments, non-object payloads and tampered signed profiles.",
-    "cleanDisplayTextStrict and refuseSecretText throw `Refused potential secret material in <field> (<kind>)` for seed phrases, WIF/xprv/nsec/hex keys, XRPL seeds, keystores and PEM headers (text that merely contains a whitespace-separated token of that kind too), and cleanDisplayTextStrict throws for unpaired surrogates; cleanDisplayText and normalizeInlineText never throw (ZWNJ/ZWJ kept; other invisible, BiDi and control characters removed; cut by code point then trimmed). rotateCreatorKey and verifySignedProfile apply the same refusal to the rotation reason."
+    "sanitizePublicProfile throws for non-object input, missing display name, secret material in name/bio/id/theme/privacyNotice/customDomain/presets/updatedAtIso (`Refused potential secret material in <field> (...)`), unpaired surrogates, unsupported preferredAsset, invalid or >64 targets (address validation failure, invalid destinationTag/requireDestinationTag, unsafe memos), invalid/zero/>12 presets, trailing-dot .onion./.i2p. or invalid customDomain, non-ISO-8601 updatedAtIso/nowIso and prototype-pollution keys.",
+    "signCreatorProfile and rotateCreatorKey throw for invalid private-key hex, key mismatches, rotation to the same key, backdated rotatedAtIso, non-array/polluted rotations or an invalid current signed profile.",
+    "revokeCreatorKey throws for invalid Ed25519 key hex, weak keys, keypair mismatch, secret material in reason or invalid revokedAtIso; verifyKeyRevocation returns {valid:false, error} without throwing.",
+    "verifySignedProfile returns {valid:false, error} for signature, chainSignatureHex, canonical-form, rotation-chain, counter-signature (newSignatureHex), profileId binding, revocation, genesis mismatch or target failures, and for weak Ed25519 keys. verifyEd25519Strict applies the same weak-key refusal.",
+    "signPaymentRequest throws for invalid profiles, targets absent from the profile, invalid amounts, past/malformed expiresAtIso, malformed nonceHex or mismatched signing keys; verifySignedPaymentRequest and verifyTargetAgainstSignedProfile return {valid:false, error} without throwing.",
+    "signCreatorBadge throws for invalid signed profiles, mismatched private keys, invalid issuedAtIso or unsafe hostedOrigin; verifyCreatorBadge returns {valid:false, error} without throwing.",
+    "encryptSigningKeyBackup and decryptSigningKeyBackup reject with GHOSTIP_WEBCRYPTO_UNAVAILABLE when WebCrypto SubtleCrypto/getRandomValues is absent, and throw for wallet/seed/WIF/xprv/non-32-byte key material, keypair mismatch, unsupported keyRole, short passphrases (<8 chars), out-of-bounds PBKDF2 iterations (outside 100,000..2,000,000), malformed hex, AAD/ciphertext tampering, wrong passphrases or prototype-pollution keys.",
+    "migrateProfilePayload throws for non-object payloads, prototype-pollution keys, invalid signed profiles and unknown or future major schemas (such as ghostip.profile.v2).",
+    "encodeProfileToHash and decodeProfileFromHash throw for oversized (>4096) or malformed fragments, non-object payloads, unsupported schemas, unsigned payloads when requireSigned is true, revoked keys, genesis mismatches and tampered signed profiles.",
+    "cleanDisplayTextStrict and refuseSecretText throw `Refused potential secret material in <field> (<kind>)` across raw, normalized and joiner-stripped scans (closing whitespace/invisible-char/long-prefix padding bypasses) and on oversized (>1 MiB) inputs, and cleanDisplayTextStrict throws for unpaired surrogates; cleanDisplayText and normalizeInlineText never throw."
   ],
   "runtimeRequirements": [
     "ECMAScript 2022 runtime (native BigInt, Uint8Array)",
-    "WebCrypto (globalThis.crypto.getRandomValues, used by noble key generation)"
+    "WebCrypto (globalThis.crypto.getRandomValues for key/nonce generation and globalThis.crypto.subtle PBKDF2-SHA256 + AES-256-GCM for encrypted signing-key recovery)"
   ],
   "determinism": [
     "clock",
@@ -66,7 +99,8 @@
   "status": "experimental",
   "tests": [
     "tests/unit/profile-embed.test.mjs",
-    "tests/unit/w2-round4.test.mjs"
+    "tests/unit/w2-round4.test.mjs",
+    "tests/unit/w11-profile-recovery.test.mjs"
   ],
   "vectors": []
 }

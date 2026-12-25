@@ -328,6 +328,7 @@ test('verifySignedProfile and decodeProfileFromHash reject BiDi, extra-field inj
   const validHash = encodeProfileToHash(rotated);
   const decodedClean = decodeProfileFromHash('#profile=' + validHash);
   assert.deepEqual(Object.keys(decodedClean).sort(), [
+    'chainSignatureHex',
     'profile',
     'profileDigestHex',
     'publicKeyHex',
@@ -337,7 +338,9 @@ test('verifySignedProfile and decodeProfileFromHash reject BiDi, extra-field inj
   ]);
   assert.deepEqual(Object.keys(decodedClean.rotations[0]).sort(), [
     'newPublicKeyHex',
+    'newSignatureHex',
     'oldPublicKeyHex',
+    'profileId',
     'reason',
     'rotatedAtIso',
     'schema',
