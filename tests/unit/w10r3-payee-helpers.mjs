@@ -40,8 +40,9 @@ export function navigate(h, { search = '', hash = '' }) {
   h.location.search = search;
   h.setHash(hash || '#x=1');
 }
+/** Without `profileTargets` this is a backup of the older format, which has no such field; [] is a list the creator emptied. */
 export async function restoreVault(h, payload) {
-  const blob = await encryptDashboardState({ schema: 'ghostip.dashboard.v1', receipts: [], replayClaims: [], signedProfile: null, profileTargets: [], ...payload }, PASS);
+  const blob = await encryptDashboardState({ schema: 'ghostip.dashboard.v1', receipts: [], replayClaims: [], signedProfile: null, ...payload }, PASS);
   h.el('vault-passphrase').value = PASS;
   h.el('import-encrypted-vault-input').files = [{ text: async () => JSON.stringify(blob) }];
   await h.dispatchAsync('import-encrypted-vault-input', 'change');

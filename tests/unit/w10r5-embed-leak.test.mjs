@@ -9,7 +9,8 @@ import { embeds, mine, sign } from './w10r5-helpers.mjs';
 const OWN = [{ assetId: 'BTC', networkId: BTC_NET, address: BTC_ADDR }, { assetId: 'SOL', networkId: SOL_NET, address: SOL_ADDR, memo: 'mine-1' }];
 const EVIL_XRP = 'rEb8TK3gBgk5auZkwc6sHnwrGVJH8DuaLh';
 const EVIL_SOL = 'So11111111111111111111111111111111111111112';
-const TRACES = /rEb8TK3gBgk5|So1111111|987654|EVIL-999|Mallory/;
+// The tag is anchored: the generated code holds a random hex key fingerprint, in which a bare 987654 can occur by chance.
+const TRACES = /rEb8TK3gBgk5|So1111111|(?<![0-9A-Za-z])987654(?![0-9A-Za-z])|EVIL-999|Mallory/;
 const LINKS = {
   'payment link': link('XRP', XRP_NET, EVIL_XRP, '&tag=987654&memo=EVIL-999&name=Mallory'),
   'profile link': hashFor(profileOf({ name: 'Mallory', targets: [{ assetId: 'XRP', networkId: XRP_NET, address: EVIL_XRP, destinationTag: '987654', memo: 'EVIL-999' }, { assetId: 'SOL', networkId: SOL_NET, address: EVIL_SOL }] })),

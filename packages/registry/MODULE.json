@@ -13,6 +13,7 @@
     "NETWORKS",
     "SUPPORTED_PAIRS",
     "URI_TEXT_FORBIDDEN",
+    "accountOf",
     "checkMemoField",
     "cleanUriText",
     "decodeXrpCanonicalAccount",
