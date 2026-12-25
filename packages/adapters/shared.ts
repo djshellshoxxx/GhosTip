@@ -12,6 +12,13 @@ import { formatAtomicToDecimal } from '../core/index.ts';
 export type WalletBridgeMode = 'standard-eip1193' | 'mock-or-custom-bridge' | 'none';
 export type WalletHandoffMode = 'eip1193' | 'uri-qr' | 'copy-verify';
 
+/**
+ * The wallet-handoff limit (docs/PRIVACY_CLAIMS.md L3) as ONE sentence for every surface that passes a payment to an
+ * external wallet: the hosted widget (widget.html carries the same text), the generated embeds and the XRPL adapter.
+ */
+export const WALLET_HANDOFF_NETWORK_NOTE =
+  'Opening a wallet link, scanning a QR code or pasting an address into an external wallet does NOT automatically route that wallet through Tor or I2P; it may connect to its network, and show your IP address, outside them.';
+
 export interface CopyAndVerifySummary {
   mode: WalletHandoffMode;
   bridgeMode: WalletBridgeMode;
@@ -187,6 +194,55 @@ export function encodeQueryParams(entries: Array<[string, string | undefined]>):
     }
   }
   return parts.length > 0 ? '?' + parts.join('&') : '';
+}
+
+/** Chain families whose payment request carries a target memo: Solana Pay `memo`, XRPL and TRON copy-and-verify memo. */
+const MEMO_CARRYING_FAMILIES: ReadonlySet<string> = new Set(['solana', 'xrpl', 'tron']);
+
+/** True when a payment request on this network can carry a target memo. BIP21 (BTC, DOGE), EIP-681 (EVM) and monero: URIs cannot. */
+export function networkCarriesMemo(networkId: string): boolean {
+  const net = getNetwork(networkId);
+  return net !== undefined && MEMO_CARRYING_FAMILIES.has(net.family);
+}
+
+/**
+ * Warning for a target memo that the network's payment request cannot carry, so the donor is never left believing it
+ * travels with the payment. Undefined when there is no memo.
+ */
+export function memoNotCarriedWarning(networkName: string, memo: string | undefined): string | undefined {
+  const text = typeof memo === 'string' ? memo.trim() : '';
+  if (text === '') return undefined;
+  return (
+    `The memo "${Array.from(text).slice(0, 64).join('')}" was NOT included: ${networkName} payments cannot carry a memo. ` +
+    'If the creator needs it to recognise your payment, tell them yourself.'
+  );
+}
+
+/**
+ * The wallet request every adapter returns. The fields that read the same on every chain are filled here; each adapter
+ * passes only what is specific to its chain (`extra`: contract, memo, URI, copy-fallback flag) and its wallet action.
+ */
+export function buildPaymentRequest(
+  params: CreateRequestParams,
+  ctx: { net: { name: string }; recipient: string; amountDecimal: string },
+  extra: Partial<PaymentRequest> & Pick<PaymentRequest, 'copyFallbackRequired'>,
+  walletAction: WalletAction,
+  warnings: string[],
+  privacyLimits: string[]
+): PaymentRequest {
+  return {
+    schema: 'ghostip.wallet-request.v1',
+    assetId: params.assetId,
+    networkId: params.networkId,
+    networkName: ctx.net.name,
+    recipient: ctx.recipient,
+    amountAtomic: params.amountAtomic.toString(),
+    amountDecimal: ctx.amountDecimal,
+    ...extra,
+    walletAction,
+    warnings,
+    privacyLimits,
+  };
 }
 
 export function requireValidPairAndTarget(params: CreateRequestParams) {

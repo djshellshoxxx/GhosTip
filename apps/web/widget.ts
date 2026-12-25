@@ -11,12 +11,11 @@ import {
   planQr,
   registerClipboard,
   signatureAdvice,
-  mountSafeSvg,
   networkBadge,
   renderReviewList,
-  setQrCaption,
+  mountQr,
+  setInvalid,
   setStatus,
-  showNoQr,
   watchStatusRegions,
   type ReviewRow,
 } from './ui-helpers.ts';
@@ -52,6 +51,10 @@ function notifyParentHeight(): void {
 
 function initWidget(): void {
   watchStatusRegions();
+  // The address bar can change without a page load (a pasted `#profile=` for someone else). Reload so the widget never
+  // keeps showing the previous creator's address next to a URL that names another: the new fragment goes through the
+  // same checks as a first visit. Registered first so the "no profile" and "rejected" states follow the URL too.
+  window.addEventListener('hashchange', () => location.reload());
   registerClipboard({
     available: () => typeof navigator.clipboard?.writeText === 'function',
     write: (text) => navigator.clipboard.writeText(text),
@@ -68,7 +71,11 @@ function initWidget(): void {
   const addrEl = $('w-address');
   const copyBtn = $('w-copy-btn') as HTMLButtonElement;
   const copyTagBtn = $('w-copy-tag-btn') as HTMLButtonElement;
+  const copyAmountBtn = $('w-copy-amount-btn') as HTMLButtonElement;
+  const copyContractBtn = $('w-copy-contract-btn') as HTMLButtonElement;
+  const copyMemoBtn = $('w-copy-memo-btn') as HTMLButtonElement;
   const walletLink = $('w-wallet-link') as HTMLAnchorElement;
+  const walletHint = $('w-wallet-hint');
   const statusEl = $('w-status');
   const warningsEl = $('w-warnings');
   const reviewEl = $('w-review');
@@ -159,6 +166,11 @@ function initWidget(): void {
   });
 
   let currentAddress = '';
+  // What the copy buttons hand over; set from the request that was just validated, never re-read from the screen.
+  let currentAmount = '';
+  let currentAmountLabel = '';
+  let currentMemo = '';
+  let currentContract = '';
 
   const renderAmountView = () => {
     const target = validTargets[Number(selectEl.value) || 0]!;
@@ -185,31 +197,30 @@ function initWidget(): void {
         label: toSafeUriLabel(shownName),
       });
 
-      amountInput.removeAttribute('aria-invalid');
+      setInvalid(amountInput, false);
       amountFb.className = 'muted small-text';
       amountFb.textContent = '';
       // A wallet URI is only encoded when the adapter says it is safe to hand to a wallet; otherwise address-only.
       const qrChoice = selectQrPayload({ uri: req.uri, copyFallbackRequired: req.copyFallbackRequired, recipient: currentAddress });
       const qrPayload = qrChoice.payload;
       const qrPlan = planQr(!qrChoice.addressOnly, net.testnet === true, req.destinationTag, net.name, req.memo);
-      if (qrPlan.kind === 'none') {
-        // No wallet URI on a test network, or an address-only QR that would lose the destination tag: text and Copy only.
-        showNoQr(qrEl, $('w-qr-caption'), qrPlan.reason);
-      } else {
-        mountSafeSvg(qrEl, generateQrSvg(qrPayload, `${target.assetId} QR for ${shownName} on ${net.name}`));
-        qrEl.querySelector('svg')?.setAttribute('aria-describedby', 'w-qr-caption');
-        setQrCaption($('w-qr-caption'), qrPayload, {
-          addressOnly: qrChoice.addressOnly,
-          destinationTag: req.destinationTag,
-        });
-      }
+      // No wallet URI on a test network, or an address-only QR that would lose the destination tag: text and Copy only.
+      mountQr(qrEl, $('w-qr-caption'), qrPlan, () => generateQrSvg(qrPayload, `${target.assetId} QR for ${shownName} on ${net.name}`), qrPayload, req.destinationTag);
       if (req.uri && !req.copyFallbackRequired) {
         walletLink.href = req.uri;
         walletLink.textContent = `Open in ${target.assetId} Wallet (${req.amountDecimal} ${target.assetId})`;
         walletLink.classList.remove('hidden');
+        walletHint.classList.remove('hidden');
       } else {
         walletLink.classList.add('hidden');
+        walletHint.classList.add('hidden');
       }
+      currentAmount = req.amountDecimal;
+      currentAmountLabel = `${req.amountDecimal} ${target.assetId}`;
+      copyAmountBtn.textContent = `Copy Exact Amount (${currentAmountLabel})`;
+      copyAmountBtn.classList.remove('hidden');
+      currentMemo = req.memo ?? '';
+      copyMemoBtn.classList.toggle('hidden', !currentMemo);
       warningsEl.replaceChildren();
       if (req.warnings.length > 0) {
         warningsEl.classList.remove('hidden');
@@ -241,6 +252,11 @@ function initWidget(): void {
       if (statusEl.textContent !== okMsg) setStatus(statusEl, 'ok', okMsg);
     } catch (err) {
       walletLink.classList.add('hidden');
+      walletHint.classList.add('hidden');
+      currentAmount = '';
+      currentMemo = '';
+      copyAmountBtn.classList.add('hidden');
+      copyMemoBtn.classList.add('hidden');
       reviewEl.classList.add('hidden');
       warningsEl.replaceChildren();
       warningsEl.classList.add('hidden');
@@ -249,14 +265,11 @@ function initWidget(): void {
         qrEl.replaceChildren();
         $('w-qr-caption').replaceChildren();
       } else {
-        mountSafeSvg(qrEl, generateQrSvg(currentAddress, `${target.assetId} QR for ${shownName} on ${net.name}`));
-        qrEl.querySelector('svg')?.setAttribute('aria-describedby', 'w-qr-caption');
-        setQrCaption($('w-qr-caption'), currentAddress, { addressOnly: true, destinationTag: target.destinationTag });
+        mountQr(qrEl, $('w-qr-caption'), { kind: 'address-only' }, () => generateQrSvg(currentAddress, `${target.assetId} QR for ${shownName} on ${net.name}`), currentAddress, target.destinationTag);
       }
       const technical = err instanceof Error ? err.message : 'Enter a valid positive amount.';
-      amountInput.setAttribute('aria-invalid', 'true');
-      statusEl.className = 'muted small-text';
-      statusEl.textContent = '';
+      setInvalid(amountInput);
+      setStatus(statusEl, 'muted', '');
       setStatus(amountFb, 'err', explainAmountProblem(rawAmt, pair.decimals, technical, { assetId: target.assetId, networkId: target.networkId }));
     }
     notifyParentHeight();
@@ -273,6 +286,8 @@ function initWidget(): void {
     addrEl.textContent = currentAddress;
     copyBtn.disabled = false;
 
+    currentContract = pair.contractOrMint ?? '';
+    copyContractBtn.classList.toggle('hidden', !currentContract);
     if (pair.contractOrMint) {
       contractEl.textContent = `Checked against built-in registry (not issuer-verified) — ${pair.namespace.toUpperCase()} contract/mint: ${pair.contractOrMint}`;
       contractEl.classList.remove('hidden');
@@ -289,11 +304,26 @@ function initWidget(): void {
       copyTagBtn.classList.add('hidden');
     }
 
-    const defaultDec = asset?.isStablecoin
+    const isPrimaryOrPreferred = profile.preferredAsset
+      ? target.assetId === profile.preferredAsset
+      : (Number(selectEl.value) || 0) === 0;
+    const dustFloor = ASSET_DUST_MIN_ATOMIC[target.assetId] ?? 0n;
+    // The creator's suggested amount (when the profile carries one) applies to the preferred coin only, like the presets.
+    let creatorAmount: string | undefined;
+    if (isPrimaryOrPreferred && profile.defaultAmountDecimal) {
+      try {
+        if (parseAmountAtomic(profile.defaultAmountDecimal, pair.decimals, target.assetId, target.networkId) >= dustFloor) {
+          creatorAmount = profile.defaultAmountDecimal;
+        }
+      } catch {
+        creatorAmount = undefined;
+      }
+    }
+    const defaultDec = creatorAmount ?? (asset?.isStablecoin
       ? '10'
       : (target.assetId === 'DOGE' || target.assetId === 'XRP' || target.assetId === 'TRX')
         ? '5'
-        : '0.01';
+        : '0.01');
     if (resetAmount || amountInput.dataset.userEdited !== '1') {
       amountInput.value = defaultDec;
     }
@@ -304,10 +334,6 @@ function initWidget(): void {
       : (target.assetId === 'DOGE' || target.assetId === 'XRP' || target.assetId === 'TRX')
         ? ['1', '5', '25', '100']
         : ['0.005', '0.01', '0.05', '0.1'];
-    const isPrimaryOrPreferred = profile.preferredAsset
-      ? target.assetId === profile.preferredAsset
-      : (Number(selectEl.value) || 0) === 0;
-    const dustFloor = ASSET_DUST_MIN_ATOMIC[target.assetId] ?? 0n;
     const validProfilePresets = (profile.presets ?? []).filter((p) => {
       try {
         return parseAmountAtomic(p, pair.decimals, target.assetId, target.networkId) >= dustFloor;
@@ -346,6 +372,18 @@ function initWidget(): void {
     const tag = tagEl.textContent?.replace(/^.*?:\s*/, '') ?? '';
     if (!tag) return;
     await copyWithFeedback(tag, tagEl, statusEl, 'Destination tag copied. Enter it in the tag field of your wallet or exchange, exactly as shown.', 'destination tag');
+  });
+  copyAmountBtn.addEventListener('click', async () => {
+    if (!currentAmount) return;
+    await copyWithFeedback(currentAmount, amountInput, statusEl, `Exact amount (${currentAmountLabel}) copied.`, 'exact amount');
+  });
+  copyContractBtn.addEventListener('click', async () => {
+    if (!currentContract) return;
+    await copyWithFeedback(currentContract, contractEl, statusEl, 'Token contract / mint copied. Verify against the issuer.', 'token contract / mint');
+  });
+  copyMemoBtn.addEventListener('click', async () => {
+    if (!currentMemo) return;
+    await copyWithFeedback(currentMemo, reviewList, statusEl, 'Payment memo copied. Enter it in your wallet.', 'payment memo');
   });
   copyBtn.addEventListener('click', async () => {
     if (!currentAddress) return;

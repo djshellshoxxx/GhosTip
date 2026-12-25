@@ -9,6 +9,8 @@ Every group was written to FAIL on the build that preceded its fix. Ids:
   PF-5 raw IndexedDB errors, wrong-passphrase lie  F2   demo tool outputs never announced
   F4 field-level errors   F5 preset parsing   SEC-2 test server confinement
   SEC-3 Trusted Types policy vs labels   SEC-5 hashchange re-hydration announced
+  R4-CSS no sideways page scroll at 320/360px after Generate Widget on token coins, a 60-char unbroken creator name, signed share links
+  R5-CSS the same on the hosted widget page (widget.html): unbroken name, bio with an address, long presets, memo plus token contract, signed
 
 Usage (needs `npm run build` first, Playwright for Python):
     python3 tests/e2e/run_ui_regressions.py
@@ -30,6 +32,8 @@ from run_ui_flows import BTC, BTC_NET, DIST, ETH, XRP, Report, fill_studio, serv
 BTC2 = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq"
 RLO = "\u202e"
 XRP_NET = "xrpl:mainnet"
+SOL = "vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36ZEGQp"
+SOL_NET = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
 
 
 def b64url(obj):
@@ -435,6 +439,147 @@ def run_browser(p, name, base, rep):
     unnamed = page.eval_on_selector_all("[aria-label]", "els => els.filter(e => !e.getAttribute('role') && ['PRE','DIV','SPAN','P'].includes(e.tagName)).map(e => e.tagName + '#' + e.id)")
     ok("[F6] no aria-label on role-less generic elements", not unnamed, str(unnamed))
     ctx.close()
+
+    # ------------------------------------------------------------------ WP-1: WordPress roles that strip the snippet
+    ctx, page, errors = new_page()
+    page.goto(f"{base}/index.html", wait_until="networkidle")
+
+    def tab_note():
+        return (page.text_content("#embed-tab-note") or "") if page.query_selector("#embed-tab-note") else ""
+
+    page.click("[data-embed-tab=wordpressBlock]")
+    ok("[WP-1] WordPress tab warns that restricted roles lose the QR, iframe and wallet link",
+       all(word in tab_note() for word in ("unfiltered_html", "QR", "iframe", "wallet")), tab_note())
+    ok("[WP-1] the warning is visible and describes the code box",
+       page.is_visible("#embed-tab-note") and page.get_attribute("#embed-code-output", "aria-describedby") == "embed-tab-note")
+    page.click("[data-embed-tab=styledHtmlCard]")
+    ok("[WP-1] other formats show no WordPress warning", tab_note() == "", tab_note())
+    ctx.close()
+
+    # ------------------------------------------------------------------ R4-CSS: long unbroken text never widens the page on a phone
+    def overflow(page):
+        return page.evaluate("[document.documentElement.scrollWidth, document.documentElement.clientWidth]")
+
+    long_name = "W" * 60
+    for width in (320, 360):
+        # token coins: the warning that quotes the 42-44 character contract/mint appears only AFTER Generate Widget
+        for coin, net, addr in (("USDC", SOL_NET, SOL), ("DAI", "eip155:1", ETH), ("USDC", "eip155:1", ETH)):
+            ctx, page, errors = new_page(viewport={"width": width, "height": 800})
+            page.goto(f"{base}/index.html", wait_until="networkidle")
+            fill_studio(page, addr, coin, net)
+            page.click("#generate-widget-btn")
+            page.wait_for_timeout(400)
+            warned = page.eval_on_selector_all("#embed-warnings p", "els => els.map(e => e.textContent).join(' ')")
+            wide = overflow(page)
+            ok(f"[R4-CSS] {width}px {coin} on {net.split(':')[0]} after Generate Widget: the contract warning is shown and the page does not scroll sideways",
+               len(warned) > 40 and wide[0] <= wide[1], f"{wide} {warned[:70]}")
+            ok(f"[R4-CSS] {width}px {coin} on {net.split(':')[0]}: no page errors", not errors, str(errors))
+            ctx.close()
+
+        # a 60-character unbroken creator name: donor link (before and after Prepare) and the Studio field
+        ctx, page, errors = new_page(viewport={"width": width, "height": 800})
+        page.goto(f"{base}/index.html#asset=BTC&network={BTC_NET}&to={BTC}&name={long_name}", wait_until="networkidle")
+        shown = text(page, "#checkout-creator-name")
+        wide = overflow(page)
+        ok(f"[R4-CSS] {width}px donor link with a 60-char unbroken creator name: the whole name is shown, no sideways scroll", shown == long_name and wide[0] <= wide[1], f"{wide} {shown[:70]}")
+        page.click("#build-request-btn")
+        page.wait_for_timeout(300)
+        wide = overflow(page)
+        ok(f"[R4-CSS] {width}px donor link with a 60-char unbroken creator name after Prepare: no sideways scroll", wide[0] <= wide[1], str(wide))
+        ctx.close()
+        ctx, page, errors = new_page(viewport={"width": width, "height": 800})
+        page.goto(f"{base}/index.html", wait_until="networkidle")
+        fill_studio(page, BTC)
+        page.fill("#studio-name", long_name)
+        page.fill("#studio-bio", "B" * 200)
+        page.click("#generate-widget-btn")
+        page.wait_for_timeout(400)
+        wide = overflow(page)
+        ok(f"[R4-CSS] {width}px Studio with a 60-char unbroken creator name after Generate Widget: no sideways scroll", wide[0] <= wide[1], str(wide))
+        page.click("#apply-checkout-btn")
+        page.wait_for_timeout(300)
+        shown = text(page, "#checkout-creator-name") + text(page, "#checkout-creator-bio")
+        wide = overflow(page)
+        ok(f"[R4-CSS] {width}px Studio name and bio loaded into Donor Checkout: shown in full, no sideways scroll", long_name in shown and "B" * 200 in shown and wide[0] <= wide[1], f"{wide} {shown[:70]}")
+        ctx.close()
+
+        # the signed-link status quotes the address and the origin in one line
+        ctx, page, errors = new_page(viewport={"width": width, "height": 800})
+        page.goto(f"{base}/index.html", wait_until="networkidle")
+        signed_link(page)
+        for button, label in (("#share-hash-btn", "Copy Share Link"), ("#request-link-btn", "Request Link")):
+            page.click(button)
+            page.wait_for_timeout(400)
+            msg = text(page, "#profile-crypto-status") + " " + text(page, "#request-link-status")
+            wide = overflow(page)
+            ok(f"[R4-CSS] {width}px after {label}: the status quotes the address and the page does not scroll sideways", BTC in msg and wide[0] <= wide[1], f"{wide} {msg[:70]}")
+        ctx.close()
+
+    # ------------------------------------------------------------------ R5-CSS: the hosted widget page wraps creator text like the checkout does
+    # widget.html (#w-name, #w-bio, #w-presets, the wallet and exact-amount buttons) was left out of the round-4 rule, so a bio
+    # holding an address, or a long unbroken name, scrolled the iframe sideways. Measured on every theme the page can take.
+    taproot = "bc1p5d7rjq7g6rdk2yhzks9smlaqtedr4dekq08ge8ztwac72sfr9rusxg3297"
+    btc_target = {"assetId": "BTC", "networkId": BTC_NET, "address": BTC}
+    wide_amount = "1" * 30 + "." + "1" * 18  # the longest amount DAI accepts
+    sol_mint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+    eth_usdc = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+    memo = "M" * 60
+    # (label, profile, [(selector, text that must be shown in full)]): the second part keeps a case from passing by hiding the text
+    widget_cases = (
+        ("60-char unbroken name", {"name": "W" * 60, "targets": [btc_target]}, [("#w-name", "W" * 60)]),
+        ("bio with a 42-char ETH address", {"name": "Zed", "bio": "Tip: " + ETH, "targets": [btc_target]}, [("#w-bio", ETH)]),
+        ("bio with a 62-char taproot address", {"name": "Zed", "bio": taproot, "targets": [btc_target]}, [("#w-bio", taproot)]),
+        ("100-char unbroken bio", {"name": "Zed", "bio": "B" * 100, "targets": [btc_target]}, [("#w-bio", "B" * 100)]),
+        ("70-char name and 280-char bio", {"name": "N" * 70, "bio": "B" * 280, "targets": [btc_target]}, [("#w-name", "N" * 70), ("#w-bio", "B" * 280)]),
+        ("checkout: Solana USDC mint and a 60-char memo", {"name": "Zed", "targets": [{"assetId": "USDC", "networkId": SOL_NET, "address": SOL, "memo": memo}]}, [("#w-contract", sol_mint), ("#w-review-list", memo)]),
+        ("checkout: Ethereum USDC contract and a memo the network cannot carry", {"name": "Zed", "targets": [{"assetId": "USDC", "networkId": "eip155:1", "address": ETH, "memo": memo}]}, [("#w-contract", eth_usdc), ("#w-warnings", memo)]),
+        ("checkout: XRP with a tag, a 60-char memo and a 40-char name", {"name": "Z" * 40, "targets": [{"assetId": "XRP", "networkId": XRP_NET, "address": XRP, "destinationTag": "4294967295", "memo": memo}]}, [("#w-tag", "4294967295"), ("#w-review-list", memo)]),
+        ("checkout: 49-char preset and suggested amount", {"name": "Zed", "presets": [wide_amount], "defaultAmountDecimal": wide_amount, "targets": [{"assetId": "DAI", "networkId": "eip155:1", "address": ETH}]}, [("#w-presets", wide_amount)]),
+    )
+    for width in (320, 360):
+        ctx, page, errors = new_page(viewport={"width": width, "height": 800})
+        for label, profile, expected in widget_cases:
+            bad = []
+            for theme in ("midnight-cipher", "emerald-vault", "high-contrast", "paper-light"):
+                # a fresh page each time: the widget reloads itself on a hashchange, so reusing one page would measure the previous profile
+                widget = ctx.new_page()
+                widget.on("pageerror", lambda e: errors.append(str(e)))
+                widget.goto(f"{base}/widget.html#profile={b64url(dict(schema='ghostip.profile.v1', theme=theme, **profile))}", wait_until="networkidle")
+                widget.wait_for_timeout(120)
+                wide = overflow(widget)
+                themed = widget.evaluate("document.documentElement.getAttribute('data-theme')")
+                missing = [sel for sel, needle in expected if needle not in text(widget, sel)]
+                if wide[0] > wide[1] or themed != theme or missing:
+                    bad.append(f"{theme} {wide} theme={themed} missing={missing}")
+                widget.close()
+            ok(f"[R5-CSS] {width}px widget.html, {label}: shown in full, no sideways scroll on all four themes", not bad, "; ".join(bad))
+        ok(f"[R5-CSS] {width}px widget.html: no page errors", not errors, str(errors))
+        ctx.close()
+
+        # a signed profile adds the signer-key rows; same long name and bio, opened through the Generate Widget iframe link
+        ctx, page, errors = new_page(viewport={"width": width, "height": 800})
+        page.goto(f"{base}/index.html", wait_until="networkidle")
+        fill_studio(page, BTC)
+        page.fill("#studio-name", "W" * 60)
+        page.fill("#studio-bio", "Tip: " + ETH)
+        page.click("#gen-keypair-btn")
+        page.wait_for_timeout(200)
+        page.click("#sign-profile-btn")
+        page.wait_for_timeout(400)
+        page.click("#generate-widget-btn")
+        page.wait_for_timeout(300)
+        page.click("#tab-iframeWidget")
+        src = (page.input_value("#embed-code-output").split('src="', 1) + [""])[1].split('"', 1)[0]
+        widget = ctx.new_page()
+        widget.on("pageerror", lambda e: errors.append(str(e)))
+        widget.goto(src, wait_until="networkidle")
+        widget.wait_for_timeout(200)
+        wide = overflow(widget)
+        pill = text(widget, "#w-sig")
+        ok(f"[R5-CSS] {width}px widget.html for a signed profile (long name, ETH address in the bio): verified, shown in full, no sideways scroll",
+           "VERIFIED" in pill and text(widget, "#w-name") == "W" * 60 and ETH in text(widget, "#w-bio") and wide[0] <= wide[1], f"{wide} {pill[:40]}")
+        ok(f"[R5-CSS] {width}px signed widget.html: no page errors", not errors, str(errors))
+        ctx.close()
 
     browser.close()
     rep.check(name, "no unexpected network requests", not leaks, str(leaks))

@@ -37,7 +37,7 @@ All internal links and asset paths use relative URLs (`./assets/site.css`, `./as
 
 | Feature / Artifact | Tor Browser **Standard** | Tor Browser **Safer** | Tor Browser **Safest** (`NoScript` / JS Disabled) |
 |---|---|---|---|
-| **Plain HTML Button / Styled Card / WordPress / Hugo / Markdown** | Full | Full | **Full** (100% zero-JS HTML + inline SVG QR) |
+| **Plain HTML Button / Styled Card / WordPress / Hugo / Markdown** | Full | Full | **Full** (100% zero-JS HTML + inline SVG QR); on WordPress, only for roles with `unfiltered_html`, otherwise the QR and iframe are removed and wallet links break (see [Embedding](./EMBEDDING.md), "WordPress without `unfiltered_html`") |
 | **Offline Standalone HTML Export (`ghostip-standalone-widget.html`)** | Full (1-click copy + URI + `<details>` extra targets) | Full | **Usable** (`<noscript>` fallback, QR code, copyable address box, wallet URI link, `<details>` extra assets; manual `Ctrl+C` selection) |
 | **Printable Offline QR Poster (`ghostip-qr-poster.html`)** | Full | Full | **Full** (zero JavaScript) |
 | **GhosTip Studio (`index.html`), Ed25519 Signing, URI Inspector, ZK Lab, Encrypted IDB Vault** | Full | Full | **Requires JS** (displays explicit `<noscript>` guidance directing visitors/creators to Styled HTML Card or Standalone HTML) |
@@ -107,7 +107,7 @@ Browsers expose `crypto.subtle`, `navigator.clipboard` and `crypto.randomUUID` o
 | Ed25519 signing, key rotation, profile import/export, ZK proofs | works (pure JS, needs only `getRandomValues`) | works |
 | Copy buttons | clipboard API | text is selected with the message "Clipboard blocked; ... Ctrl+C / Cmd+C" (verified in Chromium, `tests/privacy/browser.test.mjs`) |
 | Encrypted IndexedDB vault, encrypted backup, supporter-message encryption | works | **fails closed**: nothing is written, nothing is downloaded, and the on-screen message names the cause (secure context required). Use the Standalone export, or run the Studio from `localhost` or https to create backups. |
-| "Copy Signed Share Link" | clipboard API | the link is displayed and selected so it can be copied by hand (verified in Chromium, `tests/privacy/browser.test.mjs`) |
+| "Copy Share Link" | clipboard API | the link is displayed and selected so it can be copied by hand (verified in Chromium, `tests/privacy/browser.test.mjs`) |
 
 `packages/privacy` ships a read-only probe for the UI: `probeCapabilities()`, `describeDegradation()`, `requireSubtleCrypto()`, `explainVaultError()`. It never writes any storage.
 

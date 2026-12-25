@@ -1,6 +1,8 @@
 import { SUPPORTED_PAIRS, validateAddressForPair, validateEvmAddress } from '../../registry/index.ts';
-import type { AssetId, ReceivingTarget, ValidationResult } from '../../registry/index.ts';
+import type { AssetId } from '../../registry/index.ts';
 import {
+  memoNotCarriedWarning,
+  buildPaymentRequest,
   requireValidPairAndTarget,
   type ChainAdapter,
   type CreateRequestParams,
@@ -157,9 +159,7 @@ export async function executeEip1193Payment(
 export const evmAdapter: ChainAdapter = {
   family: 'evm',
 
-  validateDestination(assetId: AssetId, networkId: string, target: ReceivingTarget): ValidationResult {
-    return validateAddressForPair(assetId, networkId, target);
-  },
+  validateDestination: validateAddressForPair,
 
   createPaymentRequest(params: CreateRequestParams): PaymentRequest {
     const { pair, net, validation, recipient, amountDecimal } = requireValidPairAndTarget(params);
@@ -199,30 +199,18 @@ export const evmAdapter: ChainAdapter = {
       };
     }
 
+    const memoWarning = memoNotCarriedWarning(net.name, params.target.memo);
+    if (memoWarning) warnings.push(memoWarning);
     warnings.push(`Verify network (${net.name}, chainId ${chainId}) and recipient in your wallet before signing.`);
 
-    return {
-      schema: 'ghostip.wallet-request.v1',
-      assetId: params.assetId,
-      networkId: params.networkId,
-      networkName: net.name,
-      recipient,
-      amountAtomic: params.amountAtomic.toString(),
-      amountDecimal,
-      contractOrMint: pair.contractOrMint,
-      uri,
-      copyFallbackRequired: false,
-      walletAction: {
-        kind: 'eip1193',
-        chainId,
-        chainIdHex,
-        tx,
-        recipient,
-        tokenContract: pair.contractOrMint,
-      },
+    return buildPaymentRequest(
+      params,
+      { net, recipient, amountDecimal },
+      { contractOrMint: pair.contractOrMint, uri, copyFallbackRequired: false },
+      { kind: 'eip1193', chainId, chainIdHex, tx, recipient, tokenContract: pair.contractOrMint },
       warnings,
-      privacyLimits: this.describePrivacyLimits(params.assetId),
-    };
+      this.describePrivacyLimits(params.assetId)
+    );
   },
 
   connectExternalWallet(globalObj?: Record<string, unknown>): WalletCapabilities {

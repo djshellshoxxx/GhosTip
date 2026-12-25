@@ -124,7 +124,7 @@ W5-09 is not assigned.
 - Vault envelope `revision` and `updatedAtIso` are not authenticated (no AAD): a party that can write the browser's IndexedDB can roll back to an older ciphertext. Local-only.
 - `restoreVaultPayload` accepts unvalidated `receipts`, `replayClaims`, `profileTargets` from a decrypted backup (requires the passphrase).
 - `hydrateFromUrl` takes `name=` from the query string without BiDi/control stripping; unsigned preview only. Needs a DOM to test, so no test was written.
-- The static "Ed25519 SIGNED CREATOR" SVG badge is plain text and unverifiable by design.
+- The static "Ed25519 SIGNED CREATOR" SVG badge is plain text and unverifiable by design. The Studio button is now called "Download Creator Badge (SVG)", its status says it carries no signature, and a signed badge prints the signer key fingerprint.
 - Maintainer owner-config preview accepts any pasted config with no signature (session-only).
 - Recommended hardening: Trusted Types (`require-trusted-types-for 'script'`) in the CSP, and real response headers (`frame-ancestors`, `Referrer-Policy`) at the host, because `<meta>` CSP cannot set them.
 

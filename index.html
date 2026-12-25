@@ -71,6 +71,7 @@
         <strong>Your money stays yours.</strong> GhosTip never holds funds and never asks for private keys or recovery phrases. Before you send, check three things in your own wallet: the <strong>network</strong>, the <strong>address</strong> and the <strong>amount</strong>.
       </div>
       <div id="env-notice" class="notice hidden" role="note"></div>
+      <div id="locale-notices" class="notice hidden" role="note"></div>
     </section>
 
     <!-- HIGHEST-PRIORITY WORKFLOW: ONE-ADDRESS COPY-PASTE WEBSITE INTEGRATION -->
@@ -167,8 +168,12 @@
 
           <div class="row mt-14">
             <button id="generate-widget-btn" class="button primary" type="button">Generate Widget</button>
+            <button id="request-link-btn" class="button" type="button">Copy Payment Request Link</button>
             <button id="apply-checkout-btn" class="button" type="button">Load into Donor Checkout</button>
           </div>
+          <label for="request-link-output" class="small-text sr-only">Payment request link</label>
+          <input id="request-link-output" class="hidden mt-8" readonly spellcheck="false" autocomplete="off">
+          <p id="request-link-status" data-status class="muted small-text"></p>
 
           <details class="disclosure" id="studio-advanced">
             <summary>Advanced: several coins and a signed profile <span class="hint">(optional)</span></summary>
@@ -187,7 +192,7 @@
                 <button id="gen-keypair-btn" class="button small" type="button">Generate Ed25519 Key</button>
                 <button id="sign-profile-btn" class="button small" type="button">Sign &amp; Download Profile JSON</button>
                 <button id="rotate-key-btn" class="button small" type="button">Rotate Identity Key</button>
-                <button id="share-hash-btn" class="button small" type="button">Copy Signed Share Link</button>
+                <button id="share-hash-btn" class="button small" type="button">Copy Share Link</button>
               </div>
               <label for="share-link-output" class="small-text sr-only">Share link</label>
               <input id="share-link-output" class="hidden mt-8" readonly spellcheck="false" autocomplete="off">
@@ -219,14 +224,15 @@
 
           <div id="embed-panel" role="tabpanel" aria-labelledby="tab-styledHtmlCard">
             <label for="embed-code-output">Generated Copy-and-Paste Code</label>
-            <textarea id="embed-code-output" class="code-out" rows="9" readonly placeholder="Paste a valid public address on the left and click Generate Widget."></textarea>
+            <textarea id="embed-code-output" class="code-out" rows="9" readonly placeholder="Paste a valid public address on the left and click Generate Widget." aria-describedby="embed-tab-note"></textarea>
+            <p id="embed-tab-note" class="muted small-text hidden"></p>
           </div>
 
           <div class="row mt-10">
             <button id="copy-embed-btn" class="button primary" type="button">Copy Code</button>
             <button id="download-standalone-btn" class="button" type="button">Download Standalone HTML</button>
             <button id="download-poster-btn" class="button" type="button">Download Printable QR Poster</button>
-            <button id="download-badge-btn" class="button" type="button">Download Signed SVG Badge</button>
+            <button id="download-badge-btn" class="button" type="button">Download Creator Badge (SVG)</button>
           </div>
           <p id="embed-status" data-status class="muted small-text"></p>
 
@@ -255,6 +261,7 @@
 
       <div class="grid-2">
         <article class="card" aria-labelledby="checkout-creator-name">
+          <p id="checkout-support-label" class="eyebrow">Support this creator</p>
           <h3 id="checkout-creator-name">Independent Creator</h3>
           <p id="checkout-creator-bio" class="muted">Building open-source, privacy-respecting technology.</p>
           <div id="checkout-sig-status" data-status class="muted small-text">No Ed25519 signature loaded. Verify the creator address through an independent channel.</div>
@@ -266,9 +273,10 @@
           </div>
           <div class="separator"></div>
           <p id="checkout-address-label" class="muted small-text"><strong>Immutable Receiving Address:</strong></p>
-          <div id="checkout-address-display" class="mono-box" aria-labelledby="checkout-address-label" role="group">Enter a validated address in Creator Studio or open a creator link (?asset=...&amp;network=...&amp;to=...)</div>
+          <div id="checkout-address-display" class="mono-box" aria-labelledby="checkout-address-label" role="group">Enter a validated address in Creator Studio or open a creator link (#asset=...&amp;network=...&amp;to=...)</div>
           <div id="checkout-contract-display" class="muted small-text hidden"></div>
           <div id="checkout-tag-display" class="notice small-text hidden"></div>
+          <div id="checkout-target-note" class="notice small-text hidden"></div>
           <figure class="qr-figure">
             <div id="checkout-qr-box" class="qr-wrap">
               <span class="muted small-text">Generate a verified payment request to render offline QR.</span>
@@ -360,12 +368,27 @@
       <div class="grid-2">
         <article class="card" aria-labelledby="evidence-h">
           <h3 id="evidence-h">Verify Chain Evidence &amp; Issue Receipt</h3>
-          <p class="muted small-text">Bare transaction hashes are never trusted. Provide full observed chain evidence (from your own node/explorer) to verify recipient, exact token contract, amount, and finality confirmations.</p>
+          <p class="muted small-text">Bare transaction hashes are never trusted. Provide full observed chain evidence (from your own node/explorer) to verify recipient, exact token contract, amount, and finality confirmations. This is a paste-only check: GhosTip contacts no chain and cannot authenticate the JSON, so a recorded receipt means the pasted evidence matched your payment request, not that a node confirmed it.</p>
+          <details class="disclosure" id="evidence-formats">
+            <summary>What to paste for each chain</summary>
+            <div class="disclosure-body">
+              <ul class="muted small-text">
+                <li><strong>EVM (Ethereum, Base, BNB Smart Chain):</strong> {"receipt": eth_getTransactionReceipt result, "tx": eth_getTransactionByHash result, "currentBlockNumber": eth_blockNumber as a decimal number}. Token payments are read from the Transfer log in the receipt. The chain is only bound if tx.chainId (or a top-level "chainId" from eth_chainId) is present; the receipt says so when it is not.</li>
+                <li><strong>Bitcoin, Dogecoin:</strong> a decoded transaction with txid, confirmations and vout entries (value or valueSat, scriptPubKey.address).</li>
+                <li><strong>XRP Ledger:</strong> a validated tx result with Destination, DestinationTag, ledger_index and meta.delivered_amount. Add "currentValidatedLedger" to count confirmations.</li>
+                <li><strong>Solana:</strong> the getTransaction result (or the whole JSON-RPC response), plus a top-level "confirmationStatus" from getSignatureStatuses.</li>
+                <li><strong>TRON:</strong> transaction info with id, "confirmations", receipt.result (or ret[0].contractRet) and, for TRC-20, trc20TransferInfo entries (contract_address, to_address, amount_str) or, for TRX, to_address and amount. GhosTip reads only these keys and does not translate other formats.</li>
+                <li><strong>Solana, TRON, XRP Ledger:</strong> native transfers look identical on mainnet and testnet and these results name no network, so the receipt carries a note that the network was not checked.</li>
+                <li><strong>Monero:</strong> cannot be verified here. Nothing public shows recipient or amount, and GhosTip never handles view keys or tx keys. Check in your own wallet.</li>
+                <li><strong>Any other chain:</strong> hand-written evidence in the shape of the example below is recorded as you wrote it (except Monero, which is never verified here). A "caveat" field in pasted JSON is ignored.</li>
+              </ul>
+            </div>
+          </details>
           <label for="evidence-json">Chain Evidence JSON</label>
           <textarea id="evidence-json" class="code-out" rows="6" placeholder='{"txHash":"...","networkId":"eip155:1","recipient":"0x...","amountAtomic":"10000000000000000","confirmations":12,"txSucceeded":true}'></textarea>
           <div class="row mt-10">
             <button id="verify-evidence-btn" class="button primary small" type="button">Verify Evidence &amp; Record Receipt</button>
-            <button id="fill-sample-evidence-btn" class="button small" type="button">Load Deterministic Testnet Sample</button>
+            <button id="fill-sample-evidence-btn" class="button small" type="button">Load Sample Evidence (fake, dry run)</button>
           </div>
           <p id="evidence-status" data-status class="muted small-text"></p>
           <pre id="evidence-output" class="mono-box small-text scroll-out hidden" tabindex="0" role="group" aria-label="Evidence verification detail"></pre>
@@ -442,7 +465,7 @@
         </div>
         <span class="pill">NON-CUSTODIAL PRIMITIVES</span>
       </div>
-      <p class="lede">Advanced demos for supporter passes, shared payouts and matching-fund maths. They run only in your browser and never move money.</p>
+      <p class="lede">Advanced demos for supporter passes, shared payouts and matching-fund maths. They run only in your browser and never move money. Buttons marked Demo use fixed example data (made-up people, ids and addresses), and their results say so. The credential demos are signed with this tab's session key (the same one Sign Profile uses); the encryption and Nostr demos use throwaway keys that are discarded.</p>
 
       <details class="disclosure" id="ecosystem-details">
         <summary>Show membership and crowdfunding tools <span class="hint">(advanced)</span></summary>
@@ -467,11 +490,11 @@
           <label for="newsletter-secret">Private Early-Access Download / Newsletter Message</label>
           <textarea id="newsletter-secret" rows="2">Early-access release notes and verification digest for supporters.</textarea>
           <div class="row mt-10">
-            <button id="issue-cred-btn" class="button small primary" type="button">Issue &amp; Verify Credential</button>
-            <button id="revoke-cred-btn" class="button small" type="button">Revoke &amp; Re-verify Credential</button>
-            <button id="encrypt-newsletter-btn" class="button small" type="button">Encrypt (X25519 + AES-GCM)</button>
+            <button id="issue-cred-btn" class="button small primary" type="button">Demo: Issue &amp; Verify Sample Credential</button>
+            <button id="revoke-cred-btn" class="button small" type="button">Demo: Revoke &amp; Re-verify Sample Credential</button>
+            <button id="encrypt-newsletter-btn" class="button small" type="button">Demo: Encrypt to a Throwaway Supporter Key (X25519 + AES-GCM)</button>
             <button id="download-ics-btn" class="button small" type="button">Download Manual Renewal .ics</button>
-            <button id="obs-alert-btn" class="button small" type="button">Build Localhost OBS Alert</button>
+            <button id="obs-alert-btn" class="button small" type="button">Demo: Build Sample Localhost OBS Alert</button>
           </div>
           <p id="membership-output-result" data-status class="muted small-text"></p>
           <pre id="membership-output" class="mono-box small-text scroll-out" tabindex="0" role="group" aria-label="Membership tool output">Run any membership action above to inspect signed credentials or encrypted envelopes.</pre>
@@ -492,10 +515,10 @@
           <div class="row mt-10">
             <button id="run-split-btn" class="button small primary" type="button">Compute Exact 70/30 Split</button>
             <button id="run-qf-btn" class="button small" type="button">Run Anti-Sybil QF Demo</button>
-            <button id="run-campaign-btn" class="button small" type="button">Create Campaign &amp; Progress</button>
-            <button id="run-vote-btn" class="button small" type="button">Cast &amp; Tally Ed25519 Votes</button>
-            <button id="run-bounty-btn" class="button small" type="button">Test Bounty Lifecycle</button>
-            <button id="check-escrow-btn" class="button small" type="button">Inspect Escrow Policies</button>
+            <button id="run-campaign-btn" class="button small" type="button">Demo: Create Sample Campaign &amp; Progress</button>
+            <button id="run-vote-btn" class="button small" type="button">Demo: Cast &amp; Tally Sample Ed25519 Votes</button>
+            <button id="run-bounty-btn" class="button small" type="button">Demo: Sample Bounty Lifecycle</button>
+            <button id="check-escrow-btn" class="button small" type="button">Demo: Inspect Sample Escrow Policies</button>
           </div>
           <p id="campaign-output-result" data-status class="muted small-text"></p>
           <pre id="campaign-output" class="mono-box small-text scroll-out" tabindex="0" role="group" aria-label="Campaign tool output">Inspect exact BigInt multi-creator splits, CLR Quadratic Funding, and non-custodial escrow policies.</pre>
@@ -548,7 +571,7 @@
           <input id="priv-endpoint-input" placeholder="http://<56-char-v3-address>.onion/rpc">
           <div class="row mt-10">
             <button id="eval-privacy-btn" class="button small primary" type="button">Evaluate Privacy Policy</button>
-            <button id="gen-nostr-btn" class="button small" type="button">Sign Nostr NIP-01 Event</button>
+            <button id="gen-nostr-btn" class="button small" type="button">Demo: Sign Nostr Event (Throwaway Key)</button>
             <button id="check-privacy-contracts-btn" class="button small" type="button">Inspect GhostPay v1 &amp; PIR</button>
           </div>
           <p id="privacy-output-result" data-status class="muted small-text"></p>

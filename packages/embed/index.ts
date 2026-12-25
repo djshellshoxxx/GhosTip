@@ -1,10 +1,17 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { base64, utf8 } from '@scure/base';
 import { renderSVG } from 'uqr';
-import { getAsset, getNetwork, getSupportedPair } from '../registry/index.ts';
+import { accountOf, getAsset, getNetwork, getSupportedPair } from '../registry/index.ts';
 import type { AssetId, ReceivingTarget } from '../registry/index.ts';
 import { parseDecimalToAtomic } from '../core/index.ts';
-import { createPaymentRequest, encodeRfc3986, toSafeUriLabel, URI_TEXT_FORBIDDEN, validateDestination } from '../adapters/index.ts';
+import {
+  createPaymentRequest,
+  encodeRfc3986,
+  toSafeUriLabel,
+  URI_TEXT_FORBIDDEN,
+  validateDestination,
+  WALLET_HANDOFF_NETWORK_NOTE,
+} from '../adapters/index.ts';
 import {
   encodeProfileToHash,
   verifySignedProfile,
@@ -41,6 +48,8 @@ export interface GeneratedEmbeds {
   normalizedAddress: string;
   contractOrMint?: string;
   destinationTag?: number;
+  /** The memo every format carries (card, Markdown, standalone, poster, hosted link, iframe profile); absent when the target has none or its network cannot carry one. */
+  memo?: string;
   walletUri?: string;
   qrSvg: string;
   /**
@@ -310,12 +319,19 @@ export function generateQrSvg(payload: string, ariaLabel = 'Cryptocurrency payme
   );
 }
 
+/**
+ * A creator badge as a plain picture. It carries NO signature of its own: anyone can edit the text of an SVG, so it proves
+ * nothing by itself. For a verified-signed profile it prints the signer key fingerprint so a reader can compare it with the
+ * key the creator publishes elsewhere (`keyFingerprint`, e.g. "ab12cd34…ef56ab78"). The words "SIGNED CREATOR" are printed only
+ * together with that fingerprint; without one (unsigned, or no valid fingerprint) the badge says only "CRYPTO SUPPORT TARGET".
+ */
 export function generateSignedBadgeSvg(input: {
   creatorName: string;
   assetId: AssetId;
   networkName: string;
   verifiedSigned: boolean;
   accentColor?: string;
+  keyFingerprint?: string;
 }): string {
   refuseSecretText(input.creatorName, 'creator name');
   const name = escapeHtmlText(Array.from(normalizeInlineText(input.creatorName ?? 'Creator')).slice(0, 36).join(''));
@@ -324,10 +340,12 @@ export function generateSignedBadgeSvg(input: {
   const accent = sanitizeHexColor(input.accentColor, '#88ebbf');
   const badgeInk = pickContrastInk(accent);
   const statusColor = contrastRatio(accent, '#0d1c22') >= 4.5 ? accent : '#88ebbf';
-  const statusLabel = input.verifiedSigned ? 'ED25519 SIGNED CREATOR' : 'CRYPTO SUPPORT TARGET';
-  const aria = `${name} — ${asset} on ${network} (${statusLabel})`;
+  const fingerprint = input.verifiedSigned && /^[0-9a-f]{4,20}(?:…[0-9a-f]{4,20})?$/.test(input.keyFingerprint ?? '') ? input.keyFingerprint : undefined;
+  const statusLabel = fingerprint ? `ED25519 SIGNED CREATOR · KEY ${fingerprint}` : 'CRYPTO SUPPORT TARGET';
+  const aria = `${name} — ${asset} on ${network} (${statusLabel}). Picture only, not verifiable by itself.`;
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="380" height="72" viewBox="0 0 380 72" role="img" aria-label="${aria}">` +
+    `<desc>This picture carries no signature and can be edited by anyone. Check the key fingerprint against the creator's signed profile.</desc>` +
     `<rect x="1" y="1" width="378" height="70" rx="12" fill="#0d1c22" stroke="${accent}" stroke-width="2"/>` +
     `<rect x="14" y="16" width="40" height="40" rx="10" fill="${accent}"/>` +
     `<text x="34" y="43" text-anchor="middle" font-family="system-ui,sans-serif" font-size="22" font-weight="900" fill="${badgeInk}">G</text>` +
@@ -336,6 +354,54 @@ export function generateSignedBadgeSvg(input: {
     `<text x="68" y="61" font-family="ui-monospace,monospace" font-size="10" font-weight="700" fill="${statusColor}">${statusLabel}</text>` +
     `</svg>`
   );
+}
+
+/** The only keys a hosted-checkout link carries. `apps/web/main.ts` (hydrateFromUrl) reads exactly these and nothing else. */
+export interface CheckoutLinkParts {
+  asset: string;
+  network: string;
+  to: string;
+  tag?: string | number;
+  /** Written only together with a tag: the checkout then refuses a link whose tag went missing. */
+  requireTag?: boolean;
+  amount?: string;
+  memo?: string;
+  name?: string;
+}
+
+/**
+ * `<origin>/#asset=..&network=..&to=..[&tag=..][&requireTag=1][&amount=..][&memo=..][&name=..]`, every value RFC 3986
+ * encoded. It is a fragment, so it is never sent to the web server. An empty origin gives the bare `#...` part (for a
+ * page that has no public address of its own). The caller passes an already sanitized origin (`sanitizeHostedOrigin`).
+ */
+export function buildCheckoutLink(origin: string, p: CheckoutLinkParts): string {
+  const q = [`asset=${encodeRfc3986(p.asset)}`, `network=${encodeRfc3986(p.network)}`, `to=${encodeRfc3986(p.to)}`];
+  if (p.tag !== undefined) {
+    q.push(`tag=${encodeRfc3986(String(p.tag))}`);
+    if (p.requireTag) q.push('requireTag=1');
+  }
+  if (p.amount) q.push(`amount=${encodeRfc3986(p.amount)}`);
+  if (p.memo) q.push(`memo=${encodeRfc3986(p.memo)}`);
+  if (p.name) q.push(`name=${encodeRfc3986(p.name)}`);
+  return `${origin ? `${origin}/` : ''}#${q.join('&')}`;
+}
+
+/** One labelled line of a generated format. `attrs` is the opening <p> attribute text; `valueHtml` must already be escaped. */
+function labelledRow(attrs: string, label: string, valueHtml: string, code = true): string {
+  return `<p ${attrs}><strong>${label}:</strong> ${code ? `<code>${valueHtml}</code>` : valueHtml}</p>`;
+}
+
+/** The start of a standalone HTML file (up to and including <title>), shared by the downloadable page and the poster. */
+function htmlHead(csp: string, title: string): string {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+${REFERRER_META}
+<meta http-equiv="Content-Security-Policy" content="${csp}">
+<link rel="icon" href="data:,">
+<title>${title}</title>`;
 }
 
 export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
@@ -358,7 +424,9 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
   const normalizedAddress = validation.normalizedAddress;
   const destinationTag = validation.embeddedDestinationTag;
 
-  const amountDecimal = input.defaultAmountDecimal?.trim() || (asset.isStablecoin ? '10' : '0.01');
+  // The amount the creator chose is published in the iframe profile; without one the formats show an example amount and the hosted widget keeps its own per-coin default.
+  const chosenAmount = input.defaultAmountDecimal?.trim();
+  const amountDecimal = chosenAmount || (asset.isStablecoin ? '10' : '0.01');
   const amountAtomic = parseDecimalToAtomic(amountDecimal, pair.decimals);
 
   const paymentReq = createPaymentRequest({
@@ -366,7 +434,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
     networkId: input.networkId,
     target: {
       address: normalizedAddress,
-      destinationTag: destinationTag !== undefined ? String(destinationTag) : undefined,
+      destinationTag: destinationTag?.toString(),
       memo: input.target.memo,
     },
     amountAtomic,
@@ -406,24 +474,26 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
   const qrCaption = qrPlan.kind === 'address-only' ? escapeHtmlText(QR_ADDRESS_ONLY_CAPTION) : '';
   const qrNotice = qrPlan.kind === 'none' ? escapeHtmlText(qrPlan.reason) : '';
 
-  const queryParts = [
-    `asset=${encodeRfc3986(asset.id)}`,
-    `network=${encodeRfc3986(net.id)}`,
-    `to=${encodeRfc3986(normalizedAddress)}`,
-  ];
-  if (destinationTag !== undefined) queryParts.push(`tag=${encodeRfc3986(String(destinationTag))}`);
-  if (amountDecimal) queryParts.push(`amount=${encodeRfc3986(amountDecimal)}`);
-  queryParts.push(`name=${encodeRfc3986(creatorName)}`);
   // Fragment form: a `#...` fragment is never sent in the HTTP request line, so the receiving address, amount and name
   // stay between the donor's browser and the page (the hosting server / its logs never see them). The app reads both
   // forms (hydrateFromUrl -> readLinkParams); the legacy `?asset=` query form is still accepted there.
-  const hostedCheckoutUrl = `${hostedOrigin}/#${queryParts.join('&')}`;
+  const hostedCheckoutUrl = buildCheckoutLink(hostedOrigin, {
+    asset: asset.id,
+    network: net.id,
+    to: normalizedAddress,
+    tag: destinationTag,
+    requireTag: input.target.requireDestinationTag === true,
+    amount: amountDecimal,
+    memo: renderedMemo,
+    name: creatorName,
+  });
 
   const safeName = escapeHtmlText(creatorName);
   const safeBio = escapeHtmlText(bio);
   const safeAddr = escapeHtml(normalizedAddress);
   const safeNetName = escapeHtmlText(net.name);
   const safeAsset = escapeHtml(asset.id);
+  const handoffNote = escapeHtmlText(WALLET_HANDOFF_NETWORK_NOTE);
   const safeContract = pair.contractOrMint ? escapeHtml(pair.contractOrMint) : '';
   const buttonLabel = escapeHtmlText(
     Array.from(customButtonLabel || `Support ${creatorName} with ${asset.id}`).slice(0, 80).join('')
@@ -441,15 +511,11 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
     ? `<p style="margin:6px 0;font-size:12px;color:${muted};overflow-wrap:anywhere">${escapeHtml(pair.namespace.toUpperCase())} contract/mint (${REGISTRY_CHECK_NOTE}): <code>${safeContract}</code></p>`
     : '';
   const tagColor = isLight ? '#7c5200' : '#f0d494';
-  const tagRow = destinationTag !== undefined
-    ? `<p style="margin:6px 0;font-size:12px;color:${tagColor}"><strong>Required Destination Tag:</strong> <code>${escapeHtml(String(destinationTag))}</code></p>`
-    : '';
-  const memoRow = renderedMemo
-    ? `<p style="margin:6px 0;font-size:12px;color:${tagColor}"><strong>Memo:</strong> <code>${escapeHtmlText(renderedMemo)}</code></p>`
-    : '';
-  const suggestedAmountRow = paymentReq.copyFallbackRequired
-    ? `<p style="margin:6px 0;font-size:12px"><strong>Suggested Amount:</strong> <code>${escapeHtml(amountDecimal)} ${safeAsset}</code></p>`
-    : '';
+  const cardRow = (label: string, valueHtml: string, color = ''): string =>
+    labelledRow(`style="margin:6px 0;font-size:12px${color && `;color:${color}`}"`, label, valueHtml);
+  const tagRow = destinationTag !== undefined ? cardRow('Required Destination Tag', escapeHtml(String(destinationTag)), tagColor) : '';
+  const memoRow = renderedMemo ? cardRow('Memo', escapeHtmlText(renderedMemo), tagColor) : '';
+  const suggestedAmountRow = paymentReq.copyFallbackRequired ? cardRow('Suggested Amount', `${escapeHtml(amountDecimal)} ${safeAsset}`) : '';
   const qrBlock = input.includeQr !== false
     ? (qrSvg ? `<div style="margin:12px 0">${qrSvg}</div>` : '') +
       (qrCaption ? `<p style="margin:0 0 8px;font-size:12px;color:${muted}">${qrCaption}</p>` : '') +
@@ -474,6 +540,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
     `<code style="display:block;padding:10px;border-radius:8px;background:${isLight ? '#eef4f5' : '#081418'};border:1px solid ${border};user-select:all;font-size:12px;overflow-wrap:anywhere">${safeAddr}</code>` +
     walletLinkBlock +
     `<p style="margin:10px 0 0;font-size:11px;color:${muted}">Direct non-custodial crypto transfer. No fiat, no middleman. Verify network and address in your wallet before signing.</p>` +
+    `<p style="margin:6px 0 0;font-size:11px;color:${muted}">${handoffNote}</p>` +
     `</aside>`;
 
   // Mode 3: WordPress Custom HTML block
@@ -511,30 +578,45 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
     styledHtmlCard;
 
   // Mode 6: Hosted iframe widget (remotely loaded from hostedOrigin/widget.html; disclosed clearly)
-  const primaryTagStr = destinationTag !== undefined ? String(destinationTag) : undefined;
+  const primaryTagStr = destinationTag?.toString();
   const resolveEffectiveTag = (t: CreatorTarget): string | undefined => {
     const tv = validateDestination(t.assetId, t.networkId, {
       address: t.address,
       destinationTag: t.destinationTag,
       memo: t.memo,
     });
-    return tv.embeddedDestinationTag !== undefined ? String(tv.embeddedDestinationTag) : t.destinationTag;
+    return tv.embeddedDestinationTag?.toString() ?? t.destinationTag;
   };
+  const primaryAccount = accountOf({ assetId: asset.id, networkId: net.id, address: normalizedAddress });
+  const isPrimary = (t: CreatorTarget): boolean =>
+    t.assetId === asset.id && t.networkId === net.id && accountOf(t) === primaryAccount && (resolveEffectiveTag(t) ?? undefined) === primaryTagStr;
   let profilePayloadForHash: Record<string, unknown>;
+  const extraWarnings: string[] = [];
   if (input.signedProfile) {
     const check = verifySignedProfile(input.signedProfile);
     if (!check.valid) {
       throw new Error(`Supplied signedProfile failed Ed25519 signature verification: ${check.error}`);
     }
-    const matchesPrimary = input.signedProfile.profile.targets.some(
-      (t) =>
-        t.assetId === asset.id &&
-        t.networkId === net.id &&
-        t.address === normalizedAddress &&
-        (resolveEffectiveTag(t) ?? undefined) === primaryTagStr
-    );
-    if (matchesPrimary) {
+    if (input.signedProfile.profile.targets.some(isPrimary)) {
       profilePayloadForHash = input.signedProfile as unknown as Record<string, unknown>;
+      // A signed profile is frozen: the hosted widget shows the amount that was signed (or its own default when none was), not the form's.
+      const signedProfileBody = input.signedProfile.profile;
+      if ((signedProfileBody.preferredAsset ?? signedProfileBody.targets[0]?.assetId) === asset.id) {
+        const signedAmount = signedProfileBody.defaultAmountDecimal;
+        let sameAmount = false;
+        try {
+          sameAmount = signedAmount !== undefined && parseDecimalToAtomic(signedAmount, pair.decimals) === amountAtomic;
+        } catch {
+          sameAmount = false;
+        }
+        if (!sameAmount && (chosenAmount || signedAmount !== undefined)) {
+          extraWarnings.push(
+            signedAmount === undefined
+              ? `The signed profile carries no suggested amount, so the hosted iframe widget opens with its own built-in default instead of ${amountDecimal} ${asset.id}. Sign the profile again to include it.`
+              : `The signed profile carries a suggested amount of ${signedAmount} ${asset.id}, so the hosted iframe widget shows that instead of ${chosenAmount ? `${chosenAmount} ${asset.id}` : 'its own default (no amount chosen)'}. Sign the profile again to change it.`
+          );
+        }
+      }
     } else {
       throw new Error('Supplied signedProfile does not contain the currently validated receiving address.');
     }
@@ -561,7 +643,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
       if (!ev.valid || !ev.normalizedAddress) {
         throw new Error(`Invalid extra target ${extra.assetId}@${extra.networkId}: ${ev.error}`);
       }
-      const normTag = ev.embeddedDestinationTag !== undefined ? String(ev.embeddedDestinationTag) : extra.destinationTag;
+      const normTag = ev.embeddedDestinationTag?.toString() ?? extra.destinationTag;
       const key = `${extra.assetId}@${extra.networkId}@${ev.normalizedAddress}@${normTag ?? ''}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -582,6 +664,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
       targets,
       preferredAsset: asset.id,
       presets: input.presets,
+      defaultAmountDecimal: chosenAmount,
       accentColor,
       theme: input.theme,
       updatedAtIso: input.updatedAtIso ?? '2026-12-09T00:00:00Z',
@@ -590,13 +673,16 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
 
   const profileFragment = encodeProfileToHash(profilePayloadForHash);
   const iframeSrc = `${hostedOrigin}/widget.html#profile=${profileFragment}`;
+  // Fixed height (a zero-JS snippet cannot resize itself): tall enough that the address, every Copy button, Open in
+  // Wallet and the status line stay in view for the profiles tests/e2e/run_w10_clipboard_ux.py measures at 320 and 440 px
+  // (tallest: signed Solana USDC with a memo, 1209 px at 320 px); other combinations scroll inside the frame.
   const iframeWidget =
     `<!-- Hosted remotely on ${escapeHtml(hostedOrigin)}/widget.html (disclosed: loads widget UI from that origin; use Standalone HTML for 100% self-hosted zero-remote embedding) -->\n` +
     `<iframe title="Support ${safeName} with ${safeAsset} via GhosTip" ` +
     `src="${escapeHtml(iframeSrc)}" ` +
     `referrerpolicy="no-referrer" loading="lazy" ` +
     `sandbox="allow-scripts allow-popups" allow="clipboard-write" ` +
-    `style="border:0;width:100%;max-width:440px;height:580px;border-radius:14px"></iframe>`;
+    `style="border:0;width:100%;max-width:440px;height:1250px;border-radius:14px"></iframe>`;
 
   // Mode 7: Downloadable single-file self-contained standalone HTML widget
   // Zero external scripts, zero remote fonts, connect-src 'none', SHA-256 hash-pinned minimal copy script!
@@ -614,15 +700,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
   const allTargets = input.signedProfile
     ? input.signedProfile.profile.targets
     : (profilePayloadForHash.targets as CreatorTarget[]);
-  const otherTargets = allTargets.filter(
-    (t) =>
-      !(
-        t.assetId === asset.id &&
-        t.networkId === net.id &&
-        t.address === normalizedAddress &&
-        (resolveEffectiveTag(t) ?? undefined) === primaryTagStr
-      )
-  );
+  const otherTargets = allTargets.filter((t) => !isPrimary(t));
   const signedProfileNotice = input.signedProfile
     ? `<p class="muted" style="font-size:12px;color:${isLight ? '#0b5e3b' : '#88ebbf'}"><strong>Ed25519 Signed Profile (Key: ${escapeHtml(input.signedProfile.publicKeyHex.slice(0, 16))}...)</strong></p>`
     : '';
@@ -640,7 +718,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
         memo: t.memo,
       });
       if (!tv.valid || !tv.normalizedAddress) continue;
-      const tTag = tv.embeddedDestinationTag !== undefined ? String(tv.embeddedDestinationTag) : t.destinationTag;
+      const tTag = tv.embeddedDestinationTag?.toString() ?? t.destinationTag;
       const tDefaultDec = tAsset.isStablecoin ? '10' : '0.01';
       const tReq = createPaymentRequest({
         assetId: t.assetId,
@@ -656,15 +734,10 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
       const contractLine = tPair.contractOrMint
         ? `<p class="muted" style="margin:4px 0">${escapeHtml(tPair.namespace.toUpperCase())} contract/mint (${REGISTRY_CHECK_NOTE}): <code>${escapeHtml(tPair.contractOrMint)}</code></p>`
         : '';
-      const tagLine = tTag !== undefined
-        ? `<p class="muted" style="margin:4px 0"><strong>Required Destination Tag:</strong> <code>${escapeHtml(tTag)}</code></p>`
-        : '';
-      const memoLine = tReq.memo
-        ? `<p class="muted" style="margin:4px 0"><strong>Memo:</strong> <code>${escapeHtmlText(tReq.memo)}</code></p>`
-        : '';
-      const amtLine = tReq.copyFallbackRequired
-        ? `<p class="muted" style="margin:4px 0"><strong>Suggested Amount:</strong> <code>${escapeHtml(tDefaultDec)} ${escapeHtml(t.assetId)}</code></p>`
-        : '';
+      const extraRow = (label: string, valueHtml: string): string => labelledRow('class="muted" style="margin:4px 0"', label, valueHtml);
+      const tagLine = tTag !== undefined ? extraRow('Required Destination Tag', escapeHtml(tTag)) : '';
+      const memoLine = tReq.memo ? extraRow('Memo', escapeHtmlText(tReq.memo)) : '';
+      const amtLine = tReq.copyFallbackRequired ? extraRow('Suggested Amount', `${escapeHtml(tDefaultDec)} ${escapeHtml(t.assetId)}`) : '';
       const uriLine = tReq.uri && !tReq.copyFallbackRequired
         ? `<p style="margin:6px 0 0"><a href="${escapeHtml(tReq.uri)}" ${LINK_PRIVACY_ATTRS} style="color:${fg};font-size:12px;font-weight:700;text-decoration:underline">Open in ${escapeHtml(t.assetId)} Wallet</a></p>`
         : '';
@@ -685,15 +758,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
     }
   }
 
-  const standaloneHtmlFile = `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-${REFERRER_META}
-<meta http-equiv="Content-Security-Policy" content="${standaloneCsp}">
-<link rel="icon" href="data:,">
-<title>Support ${safeName} (${safeAsset}) — GhosTip Standalone</title>
+  const standaloneHtmlFile = `${htmlHead(standaloneCsp, `Support ${safeName} (${safeAsset}) — GhosTip Standalone`)}
 <style>
 :root{color-scheme:${isLight ? 'light' : 'dark'};font-family:system-ui,-apple-system,Segoe UI,sans-serif}
 body{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;background:${isLight ? '#f4f8f8' : '#091317'};color:${fg}}
@@ -713,10 +778,10 @@ h1{font-size:22px;margin:0 0 6px}
   ${signedProfileNotice}
   ${safeBio ? `<p class="muted">${safeBio}</p>` : ''}
   <p class="muted"><strong>Asset:</strong> ${safeAsset} &middot; <strong>Network:</strong> ${safeNetName}</p>
-  ${safeContract ? `<p class="muted"><strong>${escapeHtml(pair.namespace.toUpperCase())} contract/mint (${REGISTRY_CHECK_NOTE}):</strong> <code>${safeContract}</code></p>` : ''}
-  ${destinationTag !== undefined ? `<p class="warn"><strong>Required Destination Tag:</strong> <code>${escapeHtml(String(destinationTag))}</code></p>` : ''}
-  ${renderedMemo ? `<p class="warn"><strong>Memo:</strong> <code>${escapeHtmlText(renderedMemo)}</code></p>` : ''}
-  ${paymentReq.copyFallbackRequired ? `<p class="muted"><strong>Suggested Amount:</strong> <code>${escapeHtml(amountDecimal)} ${safeAsset}</code></p>` : ''}
+  ${safeContract ? labelledRow('class="muted"', `${escapeHtml(pair.namespace.toUpperCase())} contract/mint (${REGISTRY_CHECK_NOTE})`, safeContract) : ''}
+  ${destinationTag !== undefined ? labelledRow('class="warn"', 'Required Destination Tag', escapeHtml(String(destinationTag))) : ''}
+  ${renderedMemo ? labelledRow('class="warn"', 'Memo', escapeHtmlText(renderedMemo)) : ''}
+  ${paymentReq.copyFallbackRequired ? labelledRow('class="muted"', 'Suggested Amount', `${escapeHtml(amountDecimal)} ${safeAsset}`) : ''}
   ${qrSvg ? `<div style="margin:14px 0">${qrSvg}</div>` : ''}
   ${qrCaption ? `<p class="muted">${qrCaption}</p>` : ''}
   ${qrNotice ? `<p class="warn">${qrNotice}</p>` : ''}
@@ -727,22 +792,14 @@ h1{font-size:22px;margin:0 0 6px}
   <p id="copy-status" role="status" class="muted" aria-live="polite"></p>
   <noscript><p class="warn">JavaScript is disabled (e.g., Tor Browser Safest mode). ${qrSvg ? 'Select and copy the address above or scan the QR code' : 'Select and copy the address (and the destination tag or memo, if shown) above'}; all payment details remain usable without JavaScript.</p></noscript>
   ${extraTargetsHtml}
-  <div class="warn"><strong>Security check:</strong> Zero remote scripts, zero trackers, zero network calls. Always verify the exact network, contract, and every address character in your own wallet before signing.</div>
+  <div class="warn"><strong>Security check:</strong> Zero remote scripts, zero trackers, zero network calls. Always verify the exact network, contract, and every address character in your own wallet before signing. ${handoffNote}</div>
 </main>
 <script>${inlineScript}</script>
 </body>
 </html>`;
 
   // Mode 8: Printable QR Poster HTML
-  const printableQrPosterHtml = `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-${REFERRER_META}
-<meta http-equiv="Content-Security-Policy" content="${CSP_DENY_FETCH}; style-src 'unsafe-inline'; img-src data:">
-<link rel="icon" href="data:,">
-<title>Printable Crypto Support Poster — ${safeName}</title>
+  const printableQrPosterHtml = `${htmlHead(`${CSP_DENY_FETCH}; style-src 'unsafe-inline'; img-src data:`, `Printable Crypto Support Poster — ${safeName}`)}
 <style>
 body{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:32px;color:#111;background:#fff;text-align:center}
 .poster{max-width:520px;margin:auto;border:2px solid #111;border-radius:16px;padding:28px}
@@ -757,14 +814,15 @@ code{display:block;padding:12px;background:#f3f5f5;border:1px solid #bbb;border-
   <h1 style="margin:6px 0">${safeName}</h1>
   <p><strong>${safeAsset}</strong> on <strong>${safeNetName}</strong></p>
   ${safeContract ? `<p style="font-size:12px">Contract/mint (${REGISTRY_CHECK_NOTE}): <code>${safeContract}</code></p>` : ''}
-  ${destinationTag !== undefined ? `<p style="font-size:13px"><strong>Required Destination Tag:</strong> ${escapeHtml(String(destinationTag))}</p>` : ''}
-  ${renderedMemo ? `<p style="font-size:13px"><strong>Memo:</strong> <code>${escapeHtmlText(renderedMemo)}</code></p>` : ''}
-  ${paymentReq.copyFallbackRequired ? `<p style="font-size:13px"><strong>Suggested Amount:</strong> <code>${escapeHtml(amountDecimal)} ${safeAsset}</code></p>` : ''}
+  ${destinationTag !== undefined ? labelledRow('style="font-size:13px"', 'Required Destination Tag', escapeHtml(String(destinationTag)), false) : ''}
+  ${renderedMemo ? labelledRow('style="font-size:13px"', 'Memo', escapeHtmlText(renderedMemo)) : ''}
+  ${paymentReq.copyFallbackRequired ? labelledRow('style="font-size:13px"', 'Suggested Amount', `${escapeHtml(amountDecimal)} ${safeAsset}`) : ''}
   ${qrSvg ? `<div class="qr">${qrSvg}</div>` : ''}
   ${qrCaption ? `<p style="font-size:12px;color:#333">${qrCaption}</p>` : ''}
   ${qrNotice ? `<p style="font-size:13px;color:#222">${qrNotice}</p>` : ''}
   <code>${safeAddr}</code>
   <p style="font-size:11px;color:#444;margin-top:14px">Verify the network and address characters in your wallet before sending. Generated offline with GhosTip.</p>
+  <p style="font-size:11px;color:#444;margin-top:8px">${handoffNote}</p>
 </div>
 </body>
 </html>`;
@@ -776,11 +834,12 @@ code{display:block;padding:12px;background:#f3f5f5;border:1px solid #bbb;border-
     normalizedAddress,
     contractOrMint: pair.contractOrMint,
     destinationTag,
+    memo: renderedMemo || undefined,
     walletUri: paymentReq.uri,
     qrSvg,
     qrAddressOnly: qrPlan.kind !== 'payload',
     qrPlan,
-    warnings: paymentReq.warnings,
+    warnings: [...paymentReq.warnings, ...extraWarnings],
     plainHtmlButton,
     styledHtmlCard,
     wordpressBlock,

@@ -340,6 +340,10 @@ label .hint { display: block; margin: 2px 0 0; }
 .stack { display: flex; flex-direction: column; gap: 10px; }
 .muted { color: var(--muted); font-size: 13px; margin: 4px 0; }
 .small-text { font-size: 12px; }
+/* A 42-character token contract, an address or an unbroken creator name is one unbreakable word: wrap it (and every status or warning line that quotes it) instead of widening the page at 320px. overflow-wrap is inherited, so a container covers the <p> children it holds. Same on the hosted widget page: its name, bio, presets and the two buttons that print an amount. */
+#w-contract, #w-tag, #w-warnings, #checkout-contract-display, #studio-contract-info, #checkout-tag-display, #checkout-warnings,
+#embed-warnings, #checkout-creator-name, #checkout-creator-bio, [data-status],
+#w-name, #w-bio, #w-presets, #w-wallet-link, #w-copy-amount-btn { overflow-wrap: anywhere; }
 .mono-box {
   background: var(--input-bg);
   border: 1px solid var(--control-border);
@@ -407,6 +411,7 @@ label .hint { display: block; margin: 2px 0 0; }
 .widget-title { font-size: 21px; margin: 6px 0; }
 .widget-sig { display: inline-block; margin: 6px 0; }
 .mono-input { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+input[data-copy-manual], textarea[data-copy-manual] { margin: 4px 0 10px; }
 
 .support-box {
   background: var(--input-bg);
@@ -512,6 +517,8 @@ footer a { padding: 2px 0; }
 }
 @media (pointer: coarse) {
   .button, .tab-btn, .toolbar-select, details.disclosure > summary { min-height: 44px; }
+  /* iOS Safari zooms the page when a control below 16px gets focus and keeps it zoomed; 16px prevents that without blocking pinch-zoom. */
+  input:not([type="checkbox"]):not([type="color"]):not([type="file"]), select, textarea, textarea.code-out, .toolbar-select { font-size: 16px; }
 }
 
 /* Windows High Contrast / forced colors: keep real borders, system focus colour, and an unmodified QR. */
