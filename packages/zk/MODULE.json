@@ -1,35 +1,51 @@
 {
   "name": "zk",
   "version": "0.1.0",
-  "description": "secp256k1 Pedersen commitments with Schnorr opening/conservation proofs, tier/balance/reputation threshold proofs, LSAG anonymous voting, Merkle root and an unqualified FHE capability gate.",
+  "description": "secp256k1 Pedersen commitments with Schnorr opening/conservation proofs, 64-bit BitOR range and tier/balance/reputation threshold proofs, verified multi-commitment aggregators, domain-separated Merkle inclusion proofs, LSAG anonymous voting with nullifier tallying, capability descriptor and an unqualified FHE capability gate.",
   "entry": "index.ts",
   "exports": [
     "buildMerkleRoot",
     "createFheCapabilityGate",
+    "createMerkleProof",
     "createPedersenCommitment",
+    "describeZkCapabilities",
     "proveAnonymousVote",
     "proveBalanceThreshold",
     "proveCommitmentOpening",
+    "proveCommitmentRange",
     "proveConservation",
     "proveReputationThreshold",
     "proveTierThreshold",
+    "randomSecpScalarHex",
+    "tallyAnonymousVotes",
     "verifyAnonymousVote",
     "verifyBalanceThreshold",
     "verifyCommitmentOpening",
+    "verifyCommitmentRange",
     "verifyConservation",
+    "verifyMerkleProof",
+    "verifyMultiCommitmentBalanceThreshold",
+    "verifyMultiCommitmentConservation",
     "verifyReputationThreshold",
     "verifyTierThreshold"
   ],
   "typeExports": [
     "AnonymousVoteProof",
+    "AnonymousVoteTallyResult",
     "BalanceThresholdProof",
     "BitOrProof",
+    "CommitmentRangeProof",
     "ConservationProof",
+    "ConservationRangeProofs",
     "FheCapabilityGate",
+    "MerkleInclusionProof",
+    "MerkleProofStep",
     "OpeningProof",
     "PedersenCommitmentSecret",
     "ReputationThresholdProof",
-    "TierThresholdProof"
+    "TierThresholdProof",
+    "ZkCapabilitiesDescriptor",
+    "ZkUnsupportedCapability"
   ],
   "dependsOn": [],
   "externalDeps": [
@@ -50,15 +66,18 @@
     }
   ],
   "errors": [
-    "createPedersenCommitment throws for a value outside the non-negative scalar range and for a zero blinding scalar.",
-    "proveCommitmentOpening throws for an invalid or zero blinding scalar, a value outside the scalar range and a commitment point that does not match the committed value and blinding scalar.",
-    "proveConservation throws for empty input or output commitment sets, invalid blinding scalars, values outside the scalar range, commitment points that do not match, totals that overflow the secp256k1 scalar order, unequal input and output totals, and input/output blinding sums that cancel to zero.",
-    "proveTierThreshold throws for a bit width outside 1..64, tierMinAtomic or a committed value outside the scalar range, a committed amount that does not satisfy the threshold range above tierMin, an invalid or zero blinding scalar, and an invalid or non-matching commitment point.",
-    "proveBalanceThreshold throws for an empty commitment list, an invalid or duplicate commitment point, an invalid blinding scalar, a value outside the scalar range, a commitment that does not match, a total at or above the scalar order, a combined blinding scalar that cancels to zero and a combined commitment at infinity; threshold failures from proveTierThreshold propagate. proveReputationThreshold delegates to it and throws the same errors.",
-    "proveAnonymousVote throws for an empty campaign id or choice, an invalid or zero secret key, a ring of fewer than two members or with duplicate keys, an invalid public key point in the ring and a voter key that is not a member of the ring.",
+    "createPedersenCommitment throws for a value outside [0, N), a blinding scalar outside (0, N), or a resulting point at infinity.",
+    "proveCommitmentOpening throws for a non-string context, an invalid or zero blinding scalar, a value outside [0, N), and an invalid, point-at-infinity, or non-matching commitment point.",
+    "proveConservation throws for a non-string context, empty or duplicate input/output commitment sets, invalid or zero blinding scalars, values outside [0, N), invalid or point-at-infinity commitments, input/output sums cancelling to infinity, totals overflowing N, unequal input and output totals, and blinding sums that cancel to zero.",
+    "proveCommitmentRange throws for a bit width outside 1..64, a non-string context, an out-of-range value >= 2^maxBits, an invalid or zero blinding scalar, or an invalid/non-matching commitment point.",
+    "proveTierThreshold throws for a non-string context, a bit width outside 1..64, tierMinAtomic outside [0, N) or tierMinAtomic + (2^bits - 1) >= N, a committed value outside [0, N) or outside [tierMin, tierMin + 2^bits - 1], an invalid or zero blinding scalar, and an invalid or non-matching commitment point.",
+    "proveBalanceThreshold throws for a non-string context, an empty commitment list, an invalid or duplicate commitment point, an invalid or zero blinding scalar, a value outside [0, N), a non-matching commitment point, a total >= N, a combined blinding scalar cancelling to zero, or a combined commitment at infinity; threshold failures propagate. proveReputationThreshold uses the same aggregation checks with its own protocol domain.",
+    "proveAnonymousVote throws for an invalid input object, an empty campaign id, an empty/untrimmed/prohibited-key choice, an invalid or zero secret key, a ring outside 2..4096 distinct valid public keys, and a voter key not present in the ring.",
+    "tallyAnonymousVotes throws for a non-array proofs argument, an empty campaign id, or an expected membership ring outside 2..4096 distinct valid public keys; malformed or invalid proofs are counted in rejectedCount without throwing.",
+    "buildMerkleRoot throws for an empty leaf list.",
+    "createMerkleProof throws for an empty or oversized leaf list, non-string or empty leaves, and an out-of-bounds or non-integer leafIndex.",
     "createFheCapabilityGate itself never throws; encryptConfidentialAmount on the returned gate always throws, because confidential FHE amounts are disabled in static browser mode.",
-    "Verify functions return false (never throw) for malformed or tampered proofs.",
-    "buildMerkleRoot throws for an empty leaf list."
+    "Verify functions (verifyCommitmentOpening, verifyConservation, verifyCommitmentRange, verifyTierThreshold, verifyBalanceThreshold, verifyReputationThreshold, verifyMultiCommitmentBalanceThreshold, verifyMultiCommitmentConservation, verifyMerkleProof, verifyAnonymousVote) return false and never throw for malformed, non-string-context, out-of-bounds, or tampered inputs."
   ],
   "runtimeRequirements": [
     "ECMAScript 2022 runtime (native BigInt, Uint8Array)",
@@ -70,6 +89,7 @@
   "status": "experimental",
   "tests": [
     "tests/unit/privacy-zk.test.mjs",
+    "tests/unit/w11-zk-soundness.test.mjs",
     "tests/security/adversarial.test.mjs"
   ],
   "vectors": []
