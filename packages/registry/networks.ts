@@ -82,48 +82,48 @@ type PairRow = readonly [
   boolean?,
   boolean?,
 ];
+const EV_D6 = ' (6 decimals)';
+const EV_GEN = ' genesis hash';
+const EV_EIP = 'EIP-155 chainId ';
 // Native assets + allowlisted stablecoins (contracts/mints pinned from issuer pages; decimals; freeze-risk disclosure)
 const PAIR_ROWS: readonly PairRow[] = [
   ['BTC', NET_BTC_MAIN, 'native', 8, 'Bitcoin Core mainnet genesis 000000000019d6689c085ae165831e93'],
   ['BTC', NET_BTC_TEST, 'native', 8, 'Bitcoin Core testnet3 genesis'],
-  ['ETH', NET_ETH_MAIN, 'native', 18, 'EIP-155 chainId 1'],
-  ['ETH', NET_BASE_MAIN, 'native', 18, 'Base mainnet EIP-155 chainId 8453'],
+  ['ETH', NET_ETH_MAIN, 'native', 18, `${EV_EIP}1`],
+  ['ETH', NET_BASE_MAIN, 'native', 18, `Base mainnet ${EV_EIP}8453`],
   ['ETH', NET_ETH_SEP, 'native', 18, 'Ethereum Sepolia testnet chainId 11155111'],
   ['XMR', NET_XMR_MAIN, 'native', 12, 'Monero mainnet piconero (1e12)'],
   ['XMR', NET_XMR_STAGE, 'native', 12, 'Monero stagenet piconero (1e12)'],
-  ['BNB', NET_BSC_MAIN, 'native', 18, 'BNB Smart Chain EIP-155 chainId 56'],
-  ['SOL', NET_SOL_MAIN, 'native', 9, 'Solana mainnet-beta genesis hash'],
-  ['SOL', NET_SOL_DEV, 'native', 9, 'Solana devnet genesis hash'],
+  ['BNB', NET_BSC_MAIN, 'native', 18, `BNB Smart Chain ${EV_EIP}56`],
+  ['SOL', NET_SOL_MAIN, 'native', 9, `Solana mainnet-beta${EV_GEN}`],
+  ['SOL', NET_SOL_DEV, 'native', 9, `Solana devnet${EV_GEN}`],
   ['XRP', NET_XRP_MAIN, 'native', 6, 'XRPL mainnet drops (1e6)'],
   ['XRP', NET_XRP_TEST, 'native', 6, 'XRPL testnet drops (1e6)'],
   ['TRX', NET_TRX_MAIN, 'native', 6, 'TRON mainnet sun (1e6)'],
   ['TRX', NET_TRX_SHASTA, 'native', 6, 'TRON Shasta testnet sun (1e6)'],
-  ['DOGE', NET_DOGE_MAIN, 'native', 8, 'Dogecoin mainnet genesis hash'],
-  ['DOGE', NET_DOGE_TEST, 'native', 8, 'Dogecoin testnet genesis hash'],
-  ['USDC', NET_ETH_MAIN, 'erc20', 6, 'Circle official Ethereum USDC ERC-20 contract (6 decimals)', '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', true],
-  ['USDC', NET_BASE_MAIN, 'erc20', 6, 'Circle native Base USDC ERC-20 contract (6 decimals)', '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', true],
-  ['USDC', NET_SOL_MAIN, 'spl', 6, 'Circle official Solana SPL USDC mint (6 decimals)', 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', true],
+  ['DOGE', NET_DOGE_MAIN, 'native', 8, `Dogecoin mainnet${EV_GEN}`],
+  ['DOGE', NET_DOGE_TEST, 'native', 8, `Dogecoin testnet${EV_GEN}`],
+  ['USDC', NET_ETH_MAIN, 'erc20', 6, `Circle official Ethereum USDC ERC-20 contract${EV_D6}`, '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', true],
+  ['USDC', NET_BASE_MAIN, 'erc20', 6, `Circle native Base USDC ERC-20 contract${EV_D6}`, '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', true],
+  ['USDC', NET_SOL_MAIN, 'spl', 6, `Circle official Solana SPL USDC mint${EV_D6}`, 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', true],
   ['USDT', NET_ETH_MAIN, 'erc20', 6, 'Tether official Ethereum USDT contract (6 decimals, void-return transfer)', '0xdAC17F958D2ee523a2206206994597C13D831ec7', true, true],
-  ['USDT', NET_TRX_MAIN, 'trc20', 6, 'Tether official TRON TRC-20 USDT contract (6 decimals)', 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t', true],
+  ['USDT', NET_TRX_MAIN, 'trc20', 6, `Tether official TRON TRC-20 USDT contract${EV_D6}`, 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t', true],
   ['USDT', NET_SOL_MAIN, 'spl', 6, 'Tether official Solana SPL USDT mint (6 decimals; confirmed via Solana mainnet-beta RPC getAccountInfo slot 483704887/483705126 on 2026-12-20)', 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', true],
   ['DAI', NET_ETH_MAIN, 'erc20', 18, 'MakerDAO / Sky official Ethereum Multi-Collateral DAI contract (18 decimals)', '0x6B175474E89094C44Da98b954EedeAC495271d0F', false],
 ];
 
 export const SUPPORTED_PAIRS: readonly AssetNetworkPair[] = Object.freeze(
-  PAIR_ROWS.map(([assetId, networkId, namespace, decimals, sourceEvidence, contractOrMint, issuerFreezeRisk, nonStandardVoidReturn]) => {
-    const pair: AssetNetworkPair = {
-      key: `${assetId}@${networkId}`,
-      assetId,
-      networkId,
-      namespace,
-      decimals,
-      ...(contractOrMint !== undefined ? { contractOrMint } : {}),
-      ...(issuerFreezeRisk !== undefined ? { issuerFreezeRisk } : {}),
-      ...(nonStandardVoidReturn !== undefined ? { nonStandardVoidReturn } : {}),
-      sourceEvidence,
-    };
-    return pair;
-  })
+  PAIR_ROWS.map(([assetId, networkId, namespace, decimals, sourceEvidence, contractOrMint, issuerFreezeRisk, nonStandardVoidReturn]) => ({
+    key: `${assetId}@${networkId}`,
+    assetId,
+    networkId,
+    namespace,
+    decimals,
+    ...(contractOrMint !== undefined ? { contractOrMint } : {}),
+    ...(issuerFreezeRisk !== undefined ? { issuerFreezeRisk } : {}),
+    ...(nonStandardVoidReturn !== undefined ? { nonStandardVoidReturn } : {}),
+    sourceEvidence,
+  }))
 );
 
 // Intentionally empty and disabled until project owner supplies and verifies per-network public addresses.
@@ -176,8 +176,7 @@ export function getSupportedPair(assetId: string, networkId: string): AssetNetwo
 }
 
 export function listSupportedPairs(assetId?: AssetId): readonly AssetNetworkPair[] {
-  if (!assetId) return SUPPORTED_PAIRS;
-  return SUPPORTED_PAIRS.filter((p) => p.assetId === assetId);
+  return assetId ? SUPPORTED_PAIRS.filter((p) => p.assetId === assetId) : SUPPORTED_PAIRS;
 }
 
 type EconomicAssessment = { belowDust: boolean; highUnitValue: boolean; feeToDonationWarning: boolean; note: string };
@@ -187,18 +186,20 @@ const econ = (belowDust: boolean, highUnitValue: boolean, feeToDonationWarning: 
   feeToDonationWarning,
   note,
 });
-const hiNote = (sym: string, tail: string) => `${MAINTAINER_SUGGESTED_UNITS} ${sym} is a fixed high-unit-value contribution (not a percentage)${tail}`;
+const hiNote = (sym: string, tail: string) =>
+  `${MAINTAINER_SUGGESTED_UNITS} ${sym} is a fixed high-unit-value contribution (not a percentage)${tail}`;
+const stableLead = (sym: string) => `${MAINTAINER_SUGGESTED_UNITS} ${sym} (~$0.0055) `;
 const l1Note = (sym: string) =>
-  `${MAINTAINER_SUGGESTED_UNITS} ${sym} (~$0.0055) on Ethereum L1 requires a separate ERC-20 transfer whose L1 gas fee typically exceeds the $0.0055 contribution itself.`;
+  `${stableLead(sym)}on Ethereum L1 requires a separate ERC-20 transfer whose L1 gas fee typically exceeds the $0.0055 contribution itself.`;
 const splNote = (sym: string) =>
-  `${MAINTAINER_SUGGESTED_UNITS} ${sym} (~$0.0055) on Solana requires a separate SPL transfer; if the recipient lacks an ATA, ~0.00204 SOL rent-exemption may apply.`;
+  `${stableLead(sym)}on Solana requires a separate SPL transfer; if the recipient lacks an ATA, ~0.00204 SOL rent-exemption may apply.`;
 
 export function getMaintainerEconomicAssessment(assetId: AssetId, networkId: string): EconomicAssessment {
   switch (assetId) {
     case 'DOGE':
-      return econ(true, false, true, '0.0055 DOGE (550,000 koinu) is below the 1,000,000 koinu (0.01 DOGE) network dust threshold; maintainer support is safely disabled on Dogecoin.');
+      return econ(true, false, true, `${MAINTAINER_SUGGESTED_UNITS} DOGE (550,000 koinu) is below the 1,000,000 koinu (0.01 DOGE) network dust threshold; maintainer support is safely disabled on Dogecoin.`);
     case 'BTC':
-      return econ(false, true, false, '0.0055 BTC (550,000 sats) exceeds the 546-satoshi dust limit, but as a fixed unit amount on a high-value asset it can represent substantial financial value.');
+      return econ(false, true, false, `${MAINTAINER_SUGGESTED_UNITS} BTC (550,000 sats) exceeds the 546-satoshi dust limit, but as a fixed unit amount on a high-value asset it can represent substantial financial value.`);
     case 'ETH':
       return econ(false, true, false, hiNote('ETH', ` and requires a separate ${networkId === NET_BASE_MAIN ? 'Base L2' : 'EVM'} transaction with gas.`));
     case 'XMR':
@@ -208,19 +209,19 @@ export function getMaintainerEconomicAssessment(assetId: AssetId, networkId: str
     case 'SOL':
       return econ(false, true, false, hiNote('SOL', '; funded Solana recipient accounts must maintain ~0.00089 SOL rent exemption.'));
     case 'XRP':
-      return econ(false, false, false, '0.0055 XRP (5,500 drops) clears the XRPL fee on funded accounts, though unfunded XRPL accounts require a 1 XRP base reserve.');
+      return econ(false, false, false, `${MAINTAINER_SUGGESTED_UNITS} XRP (5,500 drops) clears the XRPL fee on funded accounts, though unfunded XRPL accounts require a 1 XRP base reserve.`);
     case 'TRX':
-      return econ(false, false, false, '0.0055 TRX (5,500 sun) is deliverable to activated TRON accounts with free Bandwidth, though activating a new TRON account costs 1 TRX.');
+      return econ(false, false, false, `${MAINTAINER_SUGGESTED_UNITS} TRX (5,500 sun) is deliverable to activated TRON accounts with free Bandwidth, though activating a new TRON account costs 1 TRX.`);
     case 'USDC':
       if (networkId === NET_ETH_MAIN) return econ(false, false, true, l1Note('USDC'));
       if (networkId === NET_BASE_MAIN) {
-        return econ(false, false, false, '0.0055 USDC (~$0.0055) on Base L2 has lower gas than Ethereum L1, though it still executes as a separate ERC-20 transaction.');
+        return econ(false, false, false, `${stableLead('USDC')}on Base L2 has lower gas than Ethereum L1, though it still executes as a separate ERC-20 transaction.`);
       }
       return econ(false, false, false, splNote('USDC'));
     case 'USDT':
       if (networkId === NET_ETH_MAIN) return econ(false, false, true, l1Note('USDT'));
       if (networkId === NET_TRX_MAIN || networkId === NET_TRX_SHASTA) {
-        return econ(false, false, true, '0.0055 USDT (~$0.0055) as TRON TRC-20 consumes Energy/Bandwidth (or TRX burn) that typically exceeds the $0.0055 contribution itself.');
+        return econ(false, false, true, `${stableLead('USDT')}as TRON TRC-20 consumes Energy/Bandwidth (or TRX burn) that typically exceeds the $0.0055 contribution itself.`);
       }
       return econ(false, false, false, splNote('USDT'));
     case 'DAI':
