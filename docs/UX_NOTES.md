@@ -130,14 +130,22 @@ A payment link or profile link opened in a tab only changes what the donor check
 address list, signed profile, saved vault, share link, request link or generated embed code.
 
 - A plain `#asset=` or `?asset=` link leaves the list alone. The coin menu then offers only that link's payee until the creator
-  loads, signs, imports or restores their own list.
+  loads, signs, imports or restores their own list. From then on the menu offers only the creator's own listed addresses; the
+  link's payees never come back through it. An address added while a link is open appears in the menu after Load, Sign or
+  Prepare from the form.
 - A `#profile=` link (signed or not) does the same when the tab already holds a non-empty list or a signed profile; the banner
   and the profile status say so. In an empty tab it fills the list, as before. A file import still replaces both.
 - When the creator's list holds the same payee (same coin, network, address and tag), the creator's memo is the one that
   counts, even if it is empty. A different memo carried by a link is ignored and the status says which memo was used. A memo
   from a link is used on an explicit Add only for a payee that is not in the list yet, and the status names it.
 - Restoring a vault brings back the working list that was saved, including addresses and memos added after signing. If it
-  differs from the signed copy the status says so and Share refuses until the profile is signed again.
+  differs from the signed copy the status says so and Share refuses until the profile is signed again. A list the creator
+  emptied after signing stays empty on restore (the status says the signed profile still lists N addresses). The signed
+  suggested amount and presets are kept only when the first working address is still the first signed one; otherwise the
+  status names what was left out. A vault from before the working list was saved still restores the signed addresses.
+- An XRP X-address and its classic address with the same tag count as one payee for the memo, Add, Share, Generate, Sign and
+  Remove rules above. The checkout can therefore show "verified" for an X-address when the signed profile holds the classic
+  spelling of the same account and tag.
 - The Sign status gives the name and suggested amount being signed (with the previous values when they differ), and the
   addresses with their tags. When the list, a memo or "require tag" differs from the signed copy, Share makes no link and
   asks for a new signature, and Generate produces an "Unsigned Preview".
