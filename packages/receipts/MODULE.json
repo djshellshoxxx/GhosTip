@@ -1,32 +1,55 @@
 {
   "name": "receipts",
   "version": "0.1.0",
-  "description": "Chain-evidence verification and donation receipts: per-family read-only RPC evidence parsers (EVM, UTXO, Solana, XRPL, TRON, Monero proof), ReplayGuard, guarded read-only RPC provider and AES-GCM/PBKDF2 receipt bundle encryption.",
+  "description": "Chain-evidence verification and donation receipts: per-family read-only RPC evidence parsers (EVM, UTXO/Esplora, Solana, XRPL, TRON/TronGrid, Monero proof), shared multi-chain sniffer, chain-reorg detection and lifecycle reconciliation, multi-provider quorum verification, ReplayGuard, Ed25519 portable receipts, and AES-GCM/PBKDF2 encrypted receipt bundles.",
   "entry": "index.ts",
   "exports": [
     "ReplayGuard",
     "WebCryptoUnavailableError",
     "canonicalTxHash",
     "canonicalTxKey",
+    "computeReceiptDigest",
     "createGuardedRpcProvider",
     "createReceipt",
+    "createTrackedReceipt",
     "decryptReceiptBundle",
+    "detectChainReorg",
     "encryptReceiptBundle",
+    "isPlausibleTxHash",
     "parseEvmReceiptEvidence",
     "parseMoneroTxProofEvidence",
     "parseSolanaTxEvidence",
     "parseTronTxEvidence",
     "parseUtxoTxEvidence",
     "parseXrplTxEvidence",
+    "reconcileChainEvidence",
+    "reconcileReceiptUpdate",
     "requireSubtleCrypto",
+    "signPortableReceipt",
+    "sniffAndParseEvidence",
+    "sniffEvidenceFamily",
     "verifyChainEvidence",
-    "verifyViaProvider"
+    "verifyPortableReceipt",
+    "verifyViaProvider",
+    "verifyViaProviders"
   ],
   "typeExports": [
     "ChainEvidence",
+    "ChainReorgDetection",
     "DonationReceipt",
     "EncryptedReceiptBundle",
+    "EvidenceFamily",
+    "PortableReceiptVerificationResult",
+    "ProviderEvidenceObservation",
     "ReadOnlyRpcProvider",
+    "ReceiptReconciliationResult",
+    "ReconcileQuorumOptions",
+    "ReconciledPayment",
+    "ReorgComparable",
+    "ReplayImportCollision",
+    "ReplayStrictImportReport",
+    "SignedPortableReceipt",
+    "TrackedReceiptOptions",
     "VerificationStatus",
     "VerifiedPayment"
   ],
@@ -37,16 +60,27 @@
   ],
   "externalDeps": [
     {
+      "name": "@noble/curves",
+      "version": "2.5.0",
+      "license": "MIT"
+    },
+    {
+      "name": "@noble/hashes",
+      "version": "2.5.0",
+      "license": "MIT"
+    },
+    {
       "name": "@scure/base",
       "version": "2.4.0",
       "license": "MIT"
     }
   ],
   "errors": [
-    "createReceipt throws when asked to issue a receipt for an unverified payment.",
-    "createGuardedRpcProvider/verifyViaProvider throw for endpoints blocked by the transport policy or a provider network that differs from the intent network.",
-    "encryptReceiptBundle/decryptReceiptBundle throw WebCryptoUnavailableError (a typed error with a user-facing message) when crypto.subtle is missing (non-secure origin), and Error for passphrases shorter than 8 characters, unsupported bundle format or KDF, invalid AAD binding markers, iteration counts outside 100,000..2,000,000, malformed salt/IV/ciphertext and corrupt payloads. New bundles bind header metadata via AES-GCM AAD (aadBound: true) with 600,000 PBKDF2-SHA256 iterations; legacy v1 bundles without aadBound (including 310,000 iterations) still decrypt.",
-    "verifyChainEvidence and parse*Evidence return unverified/failed statuses (not exceptions) for mismatched recipients, amounts, assets, networks, confirmations or replayed transaction keys. Evidence a parser cannot trust carries unverifiableReason and verifies as 'unverified': UTXO outputs paid to the recipient whose amount is not an exact satoshi value (non-finite, over-precise or above 2^53 satoshi floats), native EVM evidence whose transaction object and receipt do not carry the same transaction hash, an EVM receipt whose current block number is missing or lower than the receipt block (confirmations cannot be counted), and an invalid EVM chainId. An EVM tx.chainId (or chainId) that differs from the intent network is reported as that other eip155 network, so verifyChainEvidence returns the 'Chain substitution detected' failure; EVM evidence with no chainId verifies as before but carries a caveat that the chain is not bound."
+    "createReceipt throws when asked to issue a finalized receipt for an unverified or non-finalized payment; createTrackedReceipt throws for unverified/failed statuses or missing txHash; reconcileReceiptUpdate throws when the existing receipt schema, intentId, networkId, or txHash does not match.",
+    "computeReceiptDigest throws for non-receipt objects or prototype-pollution keys; signPortableReceipt throws for invalid/incomplete receipts, malformed or all-zero Ed25519 private keys, or weak derived public keys (verifyPortableReceipt never throws and returns { valid: false, error }).",
+    "createGuardedRpcProvider, verifyViaProvider, and verifyViaProviders throw for endpoints blocked by the transport policy, non-array provider lists, or a provider network that differs from the intent network.",
+    "encryptReceiptBundle/decryptReceiptBundle throw WebCryptoUnavailableError (a typed error with a user-facing message) when crypto.subtle is missing (non-secure origin), and Error for passphrases shorter than 8 characters, unsupported bundle format or KDF, invalid AAD binding markers, iteration counts outside 100,000..2,000,000, malformed salt/IV/ciphertext and corrupt restored receipt payloads. New bundles bind header metadata via AES-GCM AAD (aadBound: true) with 600,000 PBKDF2-SHA256 iterations; legacy v1 bundles without aadBound (including 310,000 iterations) still decrypt.",
+    "verifyChainEvidence, reconcileChainEvidence, detectChainReorg, sniffAndParseEvidence, and parse*Evidence return structured unverified/failed/reorged statuses (not exceptions) for implausible/all-zero hashes, mismatched recipients, amounts, memos, destination tags, assets, networks, confirmations, quorum contradictions, Monero secret-key payloads, or replayed transaction keys. Evidence a parser cannot trust carries unverifiableReason and verifies as 'unverified'."
   ],
   "runtimeRequirements": [
     "ECMAScript 2022 runtime (native BigInt, Uint8Array)",
@@ -59,7 +93,8 @@
   ],
   "status": "experimental",
   "tests": [
-    "tests/unit/receipts.test.mjs"
+    "tests/unit/receipts.test.mjs",
+    "tests/unit/w11-receipts-verification.test.mjs"
   ],
   "vectors": []
 }
