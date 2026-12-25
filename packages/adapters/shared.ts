@@ -9,7 +9,7 @@ import {
 import type { AssetId, ReceivingTarget, ValidationResult } from '../registry/index.ts';
 import { formatAtomicToDecimal } from '../core/index.ts';
 
-export type WalletBridgeMode = 'standard-eip1193' | 'mock-or-custom-bridge' | 'none';
+export type WalletBridgeMode = 'standard-eip1193' | 'wallet-standard' | 'tronweb' | 'mock-or-custom-bridge' | 'none';
 export type WalletHandoffMode = 'eip1193' | 'uri-qr' | 'copy-verify';
 
 /**
@@ -57,6 +57,7 @@ export interface SolanaWalletAction {
   amountAtomic: string;
   splMint?: string;
   cluster: 'mainnet-beta' | 'devnet';
+  memo?: string;
 }
 
 export interface TronWalletAction {
@@ -65,6 +66,7 @@ export interface TronWalletAction {
   amountAtomic: string;
   trc20Contract?: string;
   network: 'mainnet' | 'shasta';
+  memo?: string;
 }
 
 export interface UriWalletAction {
@@ -144,16 +146,23 @@ export function describeCopyAndVerify(req: PaymentRequest, caps?: WalletCapabili
         : 'copy-verify';
 
   const noDirect = 'extensions do NOT support offline direct send here). Nothing has been sent.';
+  const bridge = (label: string) =>
+    caps?.supportsDirectSend ? `Custom/mock ${label} bridge active` : 'Direct send is mock/custom-bridge-only';
   let handoffNotice: string;
   if (mode === 'eip1193') {
     handoffNotice = 'Handoff: EIP-1193 wallet, EIP-681 URI, QR, or Copy-and-Verify. Confirm network, contract, recipient, and amount in your wallet.';
   } else if (req.walletAction.kind === 'solana-wallet-standard') {
     const lead = mode === 'uri-qr' ? 'Solana Pay URI/QR or Copy-and-Verify.' : 'Copy-and-Verify (no Solana Pay URI/QR on this request).';
-    const bridge = caps?.supportsDirectSend ? 'Custom/mock Solana bridge active' : 'Direct send is mock/custom-bridge-only';
-    handoffNotice = `Handoff: ${lead} ${bridge} (standard Phantom/Solflare ${noDirect}`;
+    handoffNotice =
+      bridgeMode === 'wallet-standard'
+        ? `Handoff: ${lead} Solana Wallet Standard detected (needs recentBlockhash under zero-network CSP). Nothing has been sent.`
+        : `Handoff: ${lead} ${bridge('Solana')} (standard Phantom/Solflare ${noDirect}`;
   } else if (req.walletAction.kind === 'tronlink') {
-    const bridge = caps?.supportsDirectSend ? 'Custom/mock TRON bridge active' : 'Direct send is mock/custom-bridge-only';
-    handoffNotice = `Handoff: Copy-and-Verify (no TRON browser URI/QR). ${bridge} (standard TronLink/tronWeb ${noDirect}`;
+    const lead = 'Handoff: Copy-and-Verify (no TRON browser URI/QR).';
+    handoffNotice =
+      bridgeMode === 'tronweb'
+        ? `${lead} TronWeb detected (CSP may block broadcast; Copy-and-Verify always works). Nothing has been sent.`
+        : `${lead} ${bridge('TRON')} (standard TronLink/tronWeb ${noDirect}`;
   } else if (mode === 'uri-qr') {
     handoffNotice = 'Handoff: Payment URI/QR or Copy-and-Verify. Open in your wallet or copy all fields. Nothing has been sent.';
   } else {
