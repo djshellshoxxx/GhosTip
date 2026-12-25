@@ -159,6 +159,10 @@
               <p id="studio-presets-help" class="hint">Up to six amounts with a dot for decimals, separated by a comma and a space or by semicolons. Example: 0.5, 1, 5</p>
               <div id="studio-presets-feedback" data-status="debounce" class="muted small-text"></div>
 
+              <label for="studio-memo">Payment Memo (optional; supported on XRP, Solana, TRON)</label>
+              <input id="studio-memo" autocomplete="off" maxlength="120" placeholder="e.g. invoice-42 (never paste a secret)" aria-describedby="studio-memo-feedback">
+              <div id="studio-memo-feedback" data-status="debounce" class="muted small-text"></div>
+
               <label for="studio-origin">Hosted Origin (GitHub Pages, custom domain, .onion, .i2p)</label>
               <input id="studio-origin" autocomplete="off" spellcheck="false" aria-describedby="studio-origin-help studio-origin-note">
               <p id="studio-origin-help" class="hint">Where the checkout and widget pages are served from. It is filled in with the address of this page, so a widget made on your own Tor, I2P or https site points back to that same site.</p>
@@ -332,12 +336,19 @@
             <button id="build-request-btn" class="button primary wide" type="button">Prepare Verified Payment Request</button>
           </div>
           <p id="checkout-status" data-status class="muted small-text"></p>
+          <div id="checkout-wallet-event" data-status class="notice small-text hidden"></div>
           <div id="checkout-handoff-note" class="notice small-text hidden"></div>
+          <div id="eip6963-picker-wrap" class="hidden">
+            <label for="eip6963-wallet-select" class="small-text">Detected EVM Wallet (EIP-6963)</label>
+            <select id="eip6963-wallet-select"></select>
+          </div>
           <div class="stack">
             <a id="open-wallet-uri-link" class="button wide hidden" href="#" rel="noopener noreferrer">Open in External Wallet (URI)</a>
             <button id="eip1193-send-btn" class="button wide hidden" type="button">Authorize via Injected EVM Wallet (EIP-1193)</button>
             <button id="solana-send-btn" class="button wide hidden" type="button">Authorize via Custom/Mock Solana Bridge (Test Bridge Only)</button>
             <button id="tronlink-send-btn" class="button wide hidden" type="button">Authorize via Custom/Mock TRON Bridge (Test Bridge Only)</button>
+            <button id="cancel-wallet-send-btn" class="button wide hidden" type="button">Cancel / Reset Hung Wallet Request</button>
+            <button id="use-broadcast-tx-btn" class="button wide hidden" type="button">Load Broadcast Tx Hash into Evidence Verifier</button>
             <button id="copy-checkout-addr-btn" class="button wide" type="button">Copy Verified Public Address</button>
             <button id="copy-checkout-tag-btn" class="button wide hidden" type="button">Copy Destination Tag</button>
             <button id="copy-checkout-amount-btn" class="button wide hidden" type="button">Copy Exact Amount</button>
@@ -441,6 +452,7 @@
           <input id="vault-passphrase" type="password" autocomplete="off" placeholder="Enter strong passphrase for local vault">
           <div class="row mt-8">
             <button id="save-idb-vault-btn" class="button small primary" type="button">Save to Encrypted Browser Vault</button>
+            <button id="merge-idb-vault-btn" class="button small hidden" type="button">Merge &amp; Save Conflict</button>
             <button id="load-idb-vault-btn" class="button small" type="button">Unlock Browser Vault</button>
             <button id="clear-idb-vault-btn" class="button small" type="button">Clear Browser Vault</button>
           </div>
@@ -562,13 +574,19 @@
                 <option value="offline-only">Offline Only (Default)</option>
                 <option value="tor-only">Tor .onion v3 Only</option>
                 <option value="i2p-only">I2P .i2p Only</option>
+                <option value="tor-or-i2p">Tor .onion or I2P .i2p</option>
                 <option value="user-rpc-opt-in">User Opt-In HTTPS RPC</option>
               </select>
             </div>
           </div>
           <p id="priv-transport-help" class="hint">Whether this page counts as hosted on Tor or I2P is read from its own address, not from this menu.</p>
+          <label for="priv-xmr-addr-type">Monero Address Type (for Anonymous profile check)</label>
+          <select id="priv-xmr-addr-type">
+            <option value="subaddress">Subaddress (8... &mdash; recommended)</option>
+            <option value="standard">Primary / Standard (4...)</option>
+          </select>
           <label for="priv-endpoint-input">Test RPC / Relay Endpoint URL</label>
-          <input id="priv-endpoint-input" placeholder="http://<56-char-v3-address>.onion/rpc">
+          <input id="priv-endpoint-input" placeholder="http://<56-char-v3-address>.onion/rpc or wss://...">
           <div class="row mt-10">
             <button id="eval-privacy-btn" class="button small primary" type="button">Evaluate Privacy Policy</button>
             <button id="gen-nostr-btn" class="button small" type="button">Demo: Sign Nostr Event (Throwaway Key)</button>
@@ -601,6 +619,18 @@
           <pre id="zk-output" class="mono-box small-text scroll-out" tabindex="0" role="group" aria-label="Zero-knowledge proof output">Click a ZK verification tool above to generate and independently verify a cryptographic proof.</pre>
         </article>
       </div>
+        </div>
+      </details>
+
+      <details class="disclosure" id="w11-workbench-details">
+        <summary>Wave 11 Advanced Workbench: Recovery, Quorum, Signed Requests &amp; Tools <span class="hint">(on-demand)</span></summary>
+        <div class="disclosure-body">
+          <p class="muted small-text">Loads the local, same-origin workbench bundle (<code>./assets/ghostip-workbench.js</code>) only when requested. Zero external requests.</p>
+          <div class="row mt-8">
+            <button id="load-workbench-btn" class="button small primary" type="button">Load Advanced Workbench</button>
+          </div>
+          <p id="w11-workbench-status" data-status class="muted small-text"></p>
+          <div id="w11-workbench-root" class="stack mt-10"></div>
         </div>
       </details>
     </section>

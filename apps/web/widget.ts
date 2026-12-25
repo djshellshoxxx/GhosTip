@@ -94,6 +94,8 @@ function initWidget(): void {
   let profile: CreatorProfile;
   let signedVerified = false;
   let signerKeyHex = '';
+  let rotationCount = 0;
+  let genesisKeyHex = '';
   try {
     const decoded = decodeProfileFromHash(rawHash);
     if (decoded.schema === 'ghostip.signed-profile.v1') {
@@ -101,7 +103,9 @@ function initWidget(): void {
       if (!check.valid) throw new Error(check.error ?? 'Signature invalid');
       profile = (decoded as SignedCreatorProfile).profile;
       signedVerified = true;
-      signerKeyHex = (decoded as SignedCreatorProfile).publicKeyHex;
+      signerKeyHex = check.activePublicKeyHex ?? (decoded as SignedCreatorProfile).publicKeyHex;
+      rotationCount = check.rotationCount;
+      genesisKeyHex = check.genesisPublicKeyHex ?? '';
     } else {
       profile = decoded as CreatorProfile;
     }
@@ -120,9 +124,10 @@ function initWidget(): void {
   bioEl.textContent = cleanDisplayText(profile.bio, 280);
   if (signedVerified) {
     const fp = keyFingerprint(signerKeyHex);
-    sigEl.textContent = `ED25519 SIGNATURE VERIFIED · KEY ${fp}`;
+    const genesisFp = rotationCount > 0 && genesisKeyHex ? keyFingerprint(genesisKeyHex) : '';
+    sigEl.textContent = `ED25519 SIGNATURE VERIFIED · KEY ${fp}${genesisFp ? ` · ROTATED x${rotationCount} (GENESIS ${genesisFp})` : ''}`;
     const note = $('w-sig-note');
-    note.textContent = signatureAdvice(fp);
+    note.textContent = signatureAdvice(fp) + (genesisFp ? ` Key rotated ${rotationCount} time(s) from genesis key ${genesisFp}.` : '');
     note.classList.remove('hidden');
     const keyField = $('w-sig-key') as HTMLInputElement;
     keyField.value = signerKeyHex;
@@ -164,6 +169,10 @@ function initWidget(): void {
     opt.textContent = `${t.assetId} — ${net?.name ?? t.networkId}`;
     selectEl.appendChild(opt);
   });
+  if (profile.preferredAsset) {
+    const prefIdx = validTargets.findIndex((t) => t.assetId === profile.preferredAsset);
+    if (prefIdx >= 0) selectEl.value = String(prefIdx);
+  }
 
   let currentAddress = '';
   // What the copy buttons hand over; set from the request that was just validated, never re-read from the screen.
