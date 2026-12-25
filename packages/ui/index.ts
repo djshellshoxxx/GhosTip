@@ -4,6 +4,8 @@ import { formatAtomicToDecimal } from '../core/index.ts';
 import { canonicalTxKey } from '../receipts/index.ts';
 import type { DonationReceipt, VerificationStatus } from '../receipts/index.ts';
 
+import { decryptAnyEncryptedBackup } from './vault.ts';
+
 export * from './vault.ts';
 
 export const SUPPORTED_LOCALES = ['en', 'es', 'fr', 'de', 'ja'] as const;
@@ -245,6 +247,7 @@ export const THEMES: Readonly<Record<string, ThemeSpec>> = Object.freeze({
 export interface ReceiptRecord extends DonationReceipt {
   note?: string;
   campaignId?: string;
+  membershipTierId?: string;
 }
 
 export interface CoinAccountingSummary {
@@ -260,6 +263,15 @@ export interface CoinAccountingSummary {
   finalizedDecimal: string;
   confirmedAtomic: string;
   confirmedDecimal: string;
+  /** Present only when at least one finalized real receipt had maintainerAuthorized === true. */
+  maintainerAuthorizedCount?: number;
+  maintainerTotalAtomic?: string;
+  maintainerTotalDecimal?: string;
+}
+
+export interface CampaignAccountingSummary extends CoinAccountingSummary {
+  campaignId: string;
+  membershipTierId?: string;
 }
 
 /** Note prefix that marks a receipt as a fixture: its hash is made up and no chain was consulted. */
@@ -289,139 +301,174 @@ function uniqueByTransaction<T extends ReceiptRecord>(receipts: readonly T[]): T
   return out;
 }
 
+function parseUnsignedAtomic(raw: unknown): bigint {
+  return /^\d+$/.test(String(raw ?? '')) ? BigInt(String(raw)) : 0n;
+}
+
 function receiptScale(r: ReceiptRecord): { decimals: number; atomic: bigint } {
   return {
     decimals: getSupportedPair(r.assetId, r.networkId)?.decimals ?? getAsset(r.assetId)?.decimals ?? 8,
-    atomic: /^\d+$/.test(String(r.verifiedAmountAtomic ?? '')) ? BigInt(r.verifiedAmountAtomic) : 0n,
+    atomic: parseUnsignedAtomic(r.verifiedAmountAtomic),
+  };
+}
+
+interface RollupBucket {
+  assetId: AssetId;
+  networkId: string;
+  decimals: number;
+  campaignId?: string;
+  membershipTierId?: string;
+  finN: number;
+  confN: number;
+  pendN: number;
+  reorgN: number;
+  sampN: number;
+  finSum: bigint;
+  confSum: bigint;
+  maintN: number;
+  maintSum: bigint;
+}
+
+function rollupReceipts(
+  receipts: readonly ReceiptRecord[],
+  keyFn?: (r: ReceiptRecord) => { key: string; campaignId?: string; membershipTierId?: string }
+): RollupBucket[] {
+  const map = new Map<string, RollupBucket>();
+  const real = uniqueByTransaction(receipts.filter((r) => !isSampleReceipt(r)));
+  for (const r of [...real, ...receipts.filter(isSampleReceipt)]) {
+    const meta = keyFn ? keyFn(r) : { key: `${r.assetId}@${r.networkId}` };
+    const { decimals, atomic } = receiptScale(r);
+    let b = map.get(meta.key);
+    if (!b) {
+      b = {
+        assetId: r.assetId,
+        networkId: r.networkId,
+        decimals,
+        ...(meta.campaignId !== undefined ? { campaignId: meta.campaignId } : {}),
+        ...(meta.membershipTierId !== undefined ? { membershipTierId: meta.membershipTierId } : {}),
+        finN: 0,
+        confN: 0,
+        pendN: 0,
+        reorgN: 0,
+        sampN: 0,
+        finSum: 0n,
+        confSum: 0n,
+        maintN: 0,
+        maintSum: 0n,
+      };
+      map.set(meta.key, b);
+    }
+    if (isSampleReceipt(r)) b.sampN += 1;
+    else if (r.status === 'finalized') {
+      b.finN += 1;
+      b.finSum += atomic;
+      if (r.maintainerAuthorized === true) {
+        b.maintN += 1;
+        b.maintSum += parseUnsignedAtomic(r.maintainerAmountAtomic);
+      }
+    } else if (r.status === 'confirmed') {
+      b.confN += 1;
+      b.confSum += atomic;
+    } else if (r.status === 'reorged') b.reorgN += 1;
+    else b.pendN += 1;
+  }
+  return Array.from(map.values());
+}
+
+function formatBucket(b: RollupBucket): CoinAccountingSummary {
+  return {
+    assetId: b.assetId,
+    networkId: b.networkId,
+    ...(b.sampN > 0 ? { sampleCount: b.sampN } : {}),
+    finalizedCount: b.finN,
+    confirmedCount: b.confN,
+    pendingCount: b.pendN,
+    reorgedCount: b.reorgN,
+    finalizedAtomic: b.finSum.toString(),
+    finalizedDecimal: formatAtomicToDecimal(b.finSum, b.decimals),
+    confirmedAtomic: b.confSum.toString(),
+    confirmedDecimal: formatAtomicToDecimal(b.confSum, b.decimals),
+    ...(b.maintN > 0
+      ? {
+          maintainerAuthorizedCount: b.maintN,
+          maintainerTotalAtomic: b.maintSum.toString(),
+          maintainerTotalDecimal: formatAtomicToDecimal(b.maintSum, b.decimals),
+        }
+      : {}),
   };
 }
 
 export function summarizeAccounting(receipts: readonly ReceiptRecord[]): CoinAccountingSummary[] {
-  const map = new Map<string, {
-    assetId: AssetId;
-    networkId: string;
-    decimals: number;
-    finalizedCount: number;
-    confirmedCount: number;
-    pendingCount: number;
-    reorgedCount: number;
-    sampleCount: number;
-    finalizedSum: bigint;
-    confirmedSum: bigint;
-  }>();
-
-  const real = uniqueByTransaction(receipts.filter((r) => !isSampleReceipt(r)));
-  for (const r of [...real, ...receipts.filter(isSampleReceipt)]) {
-    const key = `${r.assetId}@${r.networkId}`;
-    const { decimals, atomic } = receiptScale(r);
-    let bucket = map.get(key);
-    if (!bucket) {
-      bucket = {
-        assetId: r.assetId,
-        networkId: r.networkId,
-        decimals,
-        finalizedCount: 0,
-        confirmedCount: 0,
-        pendingCount: 0,
-        reorgedCount: 0,
-        sampleCount: 0,
-        finalizedSum: 0n,
-        confirmedSum: 0n,
-      };
-      map.set(key, bucket);
-    }
-    if (isSampleReceipt(r)) {
-      bucket.sampleCount += 1;
-    } else if (r.status === 'finalized') {
-      bucket.finalizedCount += 1;
-      bucket.finalizedSum += atomic;
-    } else if (r.status === 'confirmed') {
-      bucket.confirmedCount += 1;
-      bucket.confirmedSum += atomic;
-    } else if (r.status === 'reorged') {
-      bucket.reorgedCount += 1;
-    } else {
-      bucket.pendingCount += 1;
-    }
-  }
-
-  return Array.from(map.values())
+  return rollupReceipts(receipts)
     .sort((a, b) => `${a.assetId}@${a.networkId}`.localeCompare(`${b.assetId}@${b.networkId}`))
+    .map(formatBucket);
+}
+
+export function summarizeAccountingByCampaign(receipts: readonly ReceiptRecord[]): CampaignAccountingSummary[] {
+  return rollupReceipts(receipts, (r) => {
+    const campaignId = typeof r.campaignId === 'string' && r.campaignId.trim() ? r.campaignId.trim() : 'unassigned';
+    const membershipTierId =
+      typeof r.membershipTierId === 'string' && r.membershipTierId.trim() ? r.membershipTierId.trim() : undefined;
+    return {
+      key: `${campaignId}\u0000${membershipTierId ?? ''}\u0000${r.assetId}@${r.networkId}`,
+      campaignId,
+      membershipTierId,
+    };
+  })
+    .sort((a, b) =>
+      `${a.campaignId ?? ''}\u0000${a.membershipTierId ?? ''}\u0000${a.assetId}@${a.networkId}`.localeCompare(
+        `${b.campaignId ?? ''}\u0000${b.membershipTierId ?? ''}\u0000${b.assetId}@${b.networkId}`
+      )
+    )
     .map((b) => ({
-      assetId: b.assetId,
-      networkId: b.networkId,
-      ...(b.sampleCount > 0 ? { sampleCount: b.sampleCount } : {}),
-      finalizedCount: b.finalizedCount,
-      confirmedCount: b.confirmedCount,
-      pendingCount: b.pendingCount,
-      reorgedCount: b.reorgedCount,
-      finalizedAtomic: b.finalizedSum.toString(),
-      finalizedDecimal: formatAtomicToDecimal(b.finalizedSum, b.decimals),
-      confirmedAtomic: b.confirmedSum.toString(),
-      confirmedDecimal: formatAtomicToDecimal(b.confirmedSum, b.decimals),
+      campaignId: b.campaignId!,
+      ...(b.membershipTierId !== undefined ? { membershipTierId: b.membershipTierId } : {}),
+      ...formatBucket(b),
     }));
 }
 
-function csvSafeCell(value: unknown): string {
+export function csvSafeCell(value: unknown): string {
   let s = String(value ?? '');
-  // Neutralize spreadsheet CSV formula injection (=, +, -, @, tab, CR)
-  if (/^[=+\-@\t\r]/.test(s)) {
-    s = "'" + s;
-  }
-  if (/[",\n\r]/.test(s)) {
-    return '"' + s.replace(/"/g, '""') + '"';
-  }
-  return s;
+  // Neutralize embedded newline-formula injections (\n=, \r=, \n+, \n-, \n@, \n| with optional leading spaces/tabs)
+  s = s.replace(/(\r\n|\r|\n)([ \t]*[=+\-@|])/g, "$1'$2");
+  // Neutralize leading spreadsheet formula injection (=, +, -, @, |, tab, CR, LF — including after leading whitespace)
+  if (/^(?:[\t\r\n]|[ \t\r\n\f\v]*[=+\-@|])/.test(s)) s = "'" + s;
+  return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 }
 
-export function exportReceiptsCsv(receipts: readonly ReceiptRecord[]): string {
-  const header = 'receiptId,intentId,assetId,networkId,contractOrMint,recipient,amountDecimal,amountAtomic,status,confirmations,txHash,issuedAtIso,campaignId,note';
-  const rows = receipts.filter((r) => !isSampleReceipt(r)).map((r) => {
+function buildCsvLines(
+  header: string,
+  list: readonly ReceiptRecord[],
+  cols: (r: ReceiptRecord, decimal: string, atomicStr: string) => unknown[]
+): string {
+  const rows = uniqueByTransaction(list).map((r) => {
     const { decimals, atomic } = receiptScale(r);
-    return [
-      r.receiptId,
-      r.intentId,
-      r.assetId,
-      r.networkId,
-      r.contractOrMint ?? '',
-      r.recipient,
-      formatAtomicToDecimal(atomic, decimals),
-      atomic.toString(),
-      r.status,
-      r.confirmations,
-      r.txHash,
-      r.issuedAtIso,
-      r.campaignId ?? '',
-      r.note ?? '',
-    ]
-      .map(csvSafeCell)
-      .join(',');
+    return cols(r, formatAtomicToDecimal(atomic, decimals), atomic.toString()).map(csvSafeCell).join(',');
   });
-
   return [header, ...rows].join('\n') + '\n';
 }
 
-export function exportTaxLedgerCsv(receipts: readonly ReceiptRecord[]): string {
-  const finalized = uniqueByTransaction(receipts.filter((r) => r.status === 'finalized' && !isSampleReceipt(r)));
-  const preamble = '# Informational coin-level ledger exported by GhosTip (no fiat FX valuation implied; consult a qualified tax advisor)\n';
-  const header = 'dateUtc,type,asset,network,quantity,atomicUnits,txHash,recipient,notes';
-  const rows = finalized.map((r) => {
-    const { decimals, atomic } = receiptScale(r);
-    return [
-      r.issuedAtIso,
-      'CREATOR_DONATION_IN',
-      r.assetId,
-      r.networkId,
-      formatAtomicToDecimal(atomic, decimals),
-      atomic.toString(),
-      r.txHash,
-      r.recipient,
-      r.note ?? '',
+export function exportReceiptsCsv(receipts: readonly ReceiptRecord[]): string {
+  return buildCsvLines(
+    'receiptId,intentId,assetId,networkId,contractOrMint,recipient,amountDecimal,amountAtomic,status,confirmations,txHash,issuedAtIso,campaignId,note',
+    receipts.filter((r) => !isSampleReceipt(r)),
+    (r, dec, atom) => [
+      r.receiptId, r.intentId, r.assetId, r.networkId, r.contractOrMint ?? '', r.recipient,
+      dec, atom, r.status, r.confirmations, r.txHash, r.issuedAtIso, r.campaignId ?? '', r.note ?? '',
     ]
-      .map(csvSafeCell)
-      .join(',');
-  });
-  return preamble + [header, ...rows].join('\n') + '\n';
+  );
+}
+
+export function exportTaxLedgerCsv(receipts: readonly ReceiptRecord[]): string {
+  const preamble = '# Informational coin-level ledger exported by GhosTip (no fiat FX valuation implied; consult a qualified tax advisor)\n';
+  return (
+    preamble +
+    buildCsvLines(
+      'dateUtc,type,asset,network,quantity,atomicUnits,txHash,recipient,notes',
+      receipts.filter((r) => r.status === 'finalized' && !isSampleReceipt(r)),
+      (r, dec, atom) => [r.issuedAtIso, 'CREATOR_DONATION_IN', r.assetId, r.networkId, dec, atom, r.txHash, r.recipient, r.note ?? '']
+    )
+  );
 }
 
 export interface VaultProfileTarget {
@@ -439,6 +486,11 @@ export interface ValidatedVaultPayload {
   profileTargets: VaultProfileTarget[];
   signedProfile: unknown | null;
   legacyRequireTagKeys: string[];
+  campaigns?: Record<string, unknown>[];
+  memberships?: Record<string, unknown>[];
+  pendingIntents?: Record<string, unknown>[];
+  profileMeta?: Record<string, unknown> | null;
+  encryptedSigningKeys?: Record<string, unknown>[];
   skipped: {
     receipts: number;
     replayClaims: number;
@@ -447,14 +499,55 @@ export interface ValidatedVaultPayload {
   warnings: string[];
 }
 
-const VAULT_BAD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const RECEIPT_STATUSES = new Set<VerificationStatus>(['unverified', 'observed', 'confirmed', 'finalized', 'reorged', 'failed']);
+export interface MigratedVaultPayload {
+  schema: 'ghostip.dashboard.v2';
+  sourceSchema: 'ghostip.dashboard.v1' | 'ghostip.dashboard.v2';
+  migrated: boolean;
+  receipts: ReceiptRecord[];
+  replayClaims: Array<[string, string]>;
+  profileTargets: VaultProfileTarget[];
+  signedProfile: unknown | null;
+  legacyRequireTagKeys: string[];
+  campaigns: Record<string, unknown>[];
+  memberships: Record<string, unknown>[];
+  pendingIntents: Record<string, unknown>[];
+  profileMeta: Record<string, unknown> | null;
+  encryptedSigningKeys: Record<string, unknown>[];
+  skipped: {
+    receipts: number;
+    replayClaims: number;
+    profileTargets: number;
+  };
+  warnings: string[];
+}
+
+export interface BackupVerificationResult {
+  valid: boolean;
+  schema: string;
+  payloadSchema?: 'ghostip.dashboard.v1' | 'ghostip.dashboard.v2';
+  receiptCount: number;
+  targetCount: number;
+  hasSignedProfile: boolean;
+  warnings?: string[];
+  error?: string;
+}
+
+export interface VaultMergeResult {
+  merged: MigratedVaultPayload;
+  addedReceiptsFromLocal: number;
+  addedReceiptsFromRemote: number;
+  mergedTargets: VaultProfileTarget[];
+}
+
+const VAULT_BAD_KEYS = /*#__PURE__*/ new Set(['__proto__', 'constructor', 'prototype']);
+const RECEIPT_STATUSES = /*#__PURE__*/ new Set<VerificationStatus>(['unverified', 'observed', 'confirmed', 'finalized', 'reorged', 'failed']);
 const POS_INT_RE = /^[1-9]\d{0,77}$/;
 const NONNEG_INT_RE = /^(?:0|[1-9]\d{0,77})$/;
 const CTRL_RE = /[\u0000-\u001f\u007f]/;
 
 const isRec = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const isStr = (v: unknown, max: number, min = 1): v is string => typeof v === 'string' && v.trim().length >= min && v.length <= max;
+const optStr = (v: unknown, max: number): v is string | undefined => v === undefined || (typeof v === 'string' && v.length <= max);
 
 function assertSafeVaultTree(val: unknown, depth = 0): void {
   if (depth > 32) throw new Error('Vault payload exceeds maximum nesting depth.');
@@ -476,7 +569,7 @@ function checkReceipt(raw: unknown): ReceiptRecord | null {
   const {
     schema, receiptId, intentId, assetId, networkId, recipient, contractOrMint: cm,
     expectedAmountAtomic, verifiedAmountAtomic, txHash, confirmations, status,
-    issuedAtIso, maintainerAuthorized, maintainerAmountAtomic, note, campaignId,
+    issuedAtIso, maintainerAuthorized, maintainerAmountAtomic, note, campaignId, membershipTierId,
   } = raw;
   if (schema !== 'ghostip.receipt.v1' || !isStr(receiptId, 128) || !isStr(intentId, 128) || !isStr(assetId, 16) || !isStr(networkId, 80)) return null;
   const pair = getSupportedPair(assetId, networkId);
@@ -497,8 +590,7 @@ function checkReceipt(raw: unknown): ReceiptRecord | null {
     typeof issuedAtIso !== 'string' || Number.isNaN(Date.parse(issuedAtIso)) ||
     typeof maintainerAuthorized !== 'boolean' ||
     typeof maintainerAmountAtomic !== 'string' || !NONNEG_INT_RE.test(maintainerAmountAtomic) ||
-    (note !== undefined && (typeof note !== 'string' || note.length > 500)) ||
-    (campaignId !== undefined && (typeof campaignId !== 'string' || campaignId.length > 128))
+    !optStr(note, 500) || !optStr(campaignId, 128) || !optStr(membershipTierId, 128)
   ) return null;
   const out: ReceiptRecord = {
     schema: 'ghostip.receipt.v1',
@@ -519,6 +611,7 @@ function checkReceipt(raw: unknown): ReceiptRecord | null {
   if (contractOrMint !== undefined) out.contractOrMint = contractOrMint;
   if (note !== undefined) out.note = note;
   if (campaignId !== undefined) out.campaignId = campaignId;
+  if (membershipTierId !== undefined) out.membershipTierId = membershipTierId;
   return out;
 }
 
@@ -575,16 +668,29 @@ function filterVaultArray<T>(raw: unknown, check: (item: unknown) => T | null): 
   return [out, skipped];
 }
 
+const VAULT_SECRET_KEY_RE = /^(?:(?:private|secret)Key(?:Hex)?|mnemonic|seed(?:Phrase)?)$/;
+const V2_LIST_SPECS = [
+  ['campaigns', 'campaign record', false],
+  ['memberships', 'membership record', false],
+  ['pendingIntents', 'pending intent', false],
+  ['encryptedSigningKeys', 'signing key entry', true],
+] as const;
+
 /**
  * Validates a decrypted dashboard vault snapshot before restoring UI state (SECURITY_AUDIT_REPORT §6.3).
- * Throws on non-object roots, unsupported schemas, or prototype-pollution keys; filters invalid entries
- * out of receipts, replayClaims and profileTargets while reporting non-fatal warnings for skipped items.
+ * Accepts ghostip.dashboard.v1 and ghostip.dashboard.v2. Throws on non-object roots, unsupported schemas,
+ * or prototype-pollution keys; filters invalid entries while reporting non-fatal warnings for skipped items.
  */
 export function validateVaultPayload(raw: unknown): ValidatedVaultPayload {
   if (!isRec(raw)) throw new Error('Vault payload must be a plain object.');
   assertSafeVaultTree(raw);
-  if (raw.schema !== undefined && raw.schema !== 'ghostip.dashboard.v1') throw new Error('Unsupported vault payload schema.');
+  if (raw.schema !== undefined && raw.schema !== 'ghostip.dashboard.v1' && raw.schema !== 'ghostip.dashboard.v2') {
+    throw new Error('Unsupported vault payload schema.');
+  }
   const warnings: string[] = [];
+  const noteSkip = (n: number, label: string): void => {
+    if (n > 0) warnings.push(`Skipped ${n} ${label}(s).`);
+  };
   const [receipts, skipReceipts] = filterVaultArray(raw.receipts, checkReceipt);
   const [replayClaims, skipClaims] = filterVaultArray<[string, string]>(raw.replayClaims, (e) =>
     Array.isArray(e) && e.length === 2 && isStr(e[0], 256) && isStr(e[1], 128) && !CTRL_RE.test(e[0]) && !CTRL_RE.test(e[1])
@@ -599,10 +705,11 @@ export function validateVaultPayload(raw: unknown): ValidatedVaultPayload {
     if (isRec(raw.signedProfile)) signedProfile = raw.signedProfile;
     else warnings.push('Ignored malformed signed profile entry in vault.');
   }
-  if (skipReceipts > 0) warnings.push(`Skipped ${skipReceipts} corrupt receipt(s).`);
-  if (skipClaims > 0) warnings.push(`Skipped ${skipClaims} corrupt replay claim(s).`);
-  if (skipTargets > 0) warnings.push(`Skipped ${skipTargets} invalid profile target(s).`);
-  return {
+  noteSkip(skipReceipts, 'corrupt receipt');
+  noteSkip(skipClaims, 'corrupt replay claim');
+  noteSkip(skipTargets, 'invalid profile target');
+
+  const out: ValidatedVaultPayload = {
     receipts,
     replayClaims,
     profileTargets,
@@ -610,6 +717,300 @@ export function validateVaultPayload(raw: unknown): ValidatedVaultPayload {
     legacyRequireTagKeys,
     skipped: { receipts: skipReceipts, replayClaims: skipClaims, profileTargets: skipTargets },
     warnings,
+  };
+
+  if (
+    raw.schema === 'ghostip.dashboard.v2' ||
+    raw.profileMeta !== undefined ||
+    V2_LIST_SPECS.some(([k]) => raw[k] !== undefined)
+  ) {
+    for (const [field, label, isKey] of V2_LIST_SPECS) {
+      const [items, skip] = filterVaultArray(raw[field], (v) => {
+        if (!isRec(v)) return null;
+        if (isKey) {
+          if (Object.keys(v).some((k) => VAULT_SECRET_KEY_RE.test(k))) return null;
+          if (!isStr(v.ciphertextB64, 65536) || !isStr(v.saltB64, 256) || !isStr(v.ivB64, 256)) return null;
+        }
+        return { ...v };
+      });
+      noteSkip(skip, `invalid ${label}`);
+      out[field] = items;
+    }
+    let profileMeta: Record<string, unknown> | null = null;
+    if (raw.profileMeta !== undefined && raw.profileMeta !== null) {
+      if (isRec(raw.profileMeta)) profileMeta = { ...raw.profileMeta };
+      else warnings.push('Ignored malformed profileMeta entry in vault.');
+    }
+    out.profileMeta = profileMeta;
+  }
+
+  return out;
+}
+
+/**
+ * Normalizes and migrates a validated ghostip.dashboard.v1 or ghostip.dashboard.v2 payload into the canonical
+ * ghostip.dashboard.v2 structure without mutating the input.
+ */
+export function migrateVaultPayload(raw: unknown): MigratedVaultPayload {
+  const validated = validateVaultPayload(raw);
+  const sourceSchema: 'ghostip.dashboard.v1' | 'ghostip.dashboard.v2' =
+    isRec(raw) && raw.schema === 'ghostip.dashboard.v2' ? 'ghostip.dashboard.v2' : 'ghostip.dashboard.v1';
+  return {
+    schema: 'ghostip.dashboard.v2',
+    sourceSchema,
+    migrated: sourceSchema !== 'ghostip.dashboard.v2',
+    receipts: validated.receipts,
+    replayClaims: validated.replayClaims,
+    profileTargets: validated.profileTargets,
+    signedProfile: validated.signedProfile,
+    legacyRequireTagKeys: validated.legacyRequireTagKeys,
+    campaigns: validated.campaigns ?? [],
+    memberships: validated.memberships ?? [],
+    pendingIntents: validated.pendingIntents ?? [],
+    profileMeta: validated.profileMeta ?? null,
+    encryptedSigningKeys: validated.encryptedSigningKeys ?? [],
+    skipped: validated.skipped,
+    warnings: validated.warnings,
+  };
+}
+
+/**
+ * Non-destructive dry-run verification of any encrypted GhosTip backup (ghostip.encrypted-dashboard.v1,
+ * ghostip.vault-record.v1, or ghostip.encrypted-receipts.v1). Never throws and never mutates state.
+ */
+export async function verifyEncryptedBackup(
+  blob: unknown,
+  passphrase: string
+): Promise<BackupVerificationResult> {
+  const fallbackSchema =
+    isRec(blob) && typeof blob.schema === 'string'
+      ? blob.schema
+      : typeof blob === 'string'
+        ? 'json-string'
+        : 'unknown';
+  try {
+    const decrypted = await decryptAnyEncryptedBackup(blob, passphrase);
+    const migrated = migrateVaultPayload(decrypted.payload);
+    return {
+      valid: true,
+      schema: decrypted.sourceSchema,
+      payloadSchema: migrated.sourceSchema,
+      receiptCount: migrated.receipts.length,
+      targetCount: migrated.profileTargets.length,
+      hasSignedProfile: migrated.signedProfile !== null,
+      ...(migrated.warnings.length > 0 ? { warnings: migrated.warnings } : {}),
+    };
+  } catch (err) {
+    return {
+      valid: false,
+      schema: fallbackSchema,
+      receiptCount: 0,
+      targetCount: 0,
+      hasSignedProfile: false,
+      error: err instanceof Error ? err.message : 'Encrypted backup verification failed.',
+    };
+  }
+}
+
+const MERGE_STATUS_RANK: Readonly<Record<VerificationStatus, number>> = Object.freeze({
+  unverified: 0,
+  failed: 0,
+  observed: 1,
+  confirmed: 2,
+  finalized: 3,
+  reorged: 4,
+});
+
+function pickPreferredReceipt(a: ReceiptRecord, b: ReceiptRecord): ReceiptRecord {
+  const aSample = isSampleReceipt(a);
+  const bSample = isSampleReceipt(b);
+  if (aSample !== bSample) return aSample ? { ...b } : { ...a };
+
+  let winner: ReceiptRecord;
+  let loser: ReceiptRecord;
+  // Preserve reorged transitions fail-safe; otherwise upgrade observed -> confirmed -> finalized
+  if (a.status === 'reorged' && b.status !== 'reorged') {
+    winner = a;
+    loser = b;
+  } else if (b.status === 'reorged' && a.status !== 'reorged') {
+    winner = b;
+    loser = a;
+  } else {
+    const ra = MERGE_STATUS_RANK[a.status] ?? 0;
+    const rb = MERGE_STATUS_RANK[b.status] ?? 0;
+    if (rb > ra) {
+      winner = b;
+      loser = a;
+    } else if (ra > rb) {
+      winner = a;
+      loser = b;
+    } else if (b.confirmations > a.confirmations) {
+      winner = b;
+      loser = a;
+    } else if (a.confirmations > b.confirmations) {
+      winner = a;
+      loser = b;
+    } else {
+      const ta = Date.parse(a.issuedAtIso);
+      const tb = Date.parse(b.issuedAtIso);
+      if (Number.isFinite(tb) && (!Number.isFinite(ta) || tb > ta)) {
+        winner = b;
+        loser = a;
+      } else {
+        winner = a;
+        loser = b;
+      }
+    }
+  }
+
+  const merged: ReceiptRecord = { ...winner };
+  if (!merged.note && loser.note && !isSampleReceipt(loser)) merged.note = loser.note;
+  if (!merged.campaignId && loser.campaignId) merged.campaignId = loser.campaignId;
+  if (!merged.membershipTierId && loser.membershipTierId) merged.membershipTierId = loser.membershipTierId;
+  return merged;
+}
+
+function mergeRecordCollection(
+  localItems: readonly Record<string, unknown>[],
+  remoteItems: readonly Record<string, unknown>[],
+  idFields: readonly string[]
+): Record<string, unknown>[] {
+  const keyOf = (item: Record<string, unknown>): string => {
+    for (const f of idFields) {
+      if (typeof item[f] === 'string' && item[f].trim()) return `${f}:${item[f].trim()}`;
+    }
+    return JSON.stringify(item);
+  };
+  const map = new Map<string, Record<string, unknown>>();
+  for (const item of localItems) map.set(keyOf(item), { ...item });
+  for (const item of remoteItems) {
+    const k = keyOf(item);
+    if (!map.has(k)) map.set(k, { ...item });
+  }
+  return Array.from(map.values());
+}
+
+function signedProfileTimestamp(sp: unknown): number {
+  if (!isRec(sp) || !isRec(sp.profile) || typeof sp.profile.updatedAtIso !== 'string') return NaN;
+  return Date.parse(sp.profile.updatedAtIso);
+}
+
+/**
+ * Non-destructive conflict merge between two vault snapshots (e.g. after VaultConflictError across tabs).
+ * Deduplicates receipts by canonicalTxKey (upgrading observed -> confirmed -> finalized, preserving reorged
+ * transitions and non-sample receipts), merges creator targets without dropping edits, preserves signed profiles
+ * and replay claims monotonically, and never mutates inputs.
+ */
+export function mergeVaultPayloads(local: unknown, remote: unknown): VaultMergeResult {
+  const loc = migrateVaultPayload(local);
+  const rem = migrateVaultPayload(remote);
+
+  const localMap = new Map<string, ReceiptRecord>();
+  for (const r of loc.receipts) {
+    const k = canonicalTxKey(r.networkId, r.txHash);
+    const prev = localMap.get(k);
+    localMap.set(k, prev ? pickPreferredReceipt(prev, r) : { ...r });
+  }
+  const remoteMap = new Map<string, ReceiptRecord>();
+  for (const r of rem.receipts) {
+    const k = canonicalTxKey(r.networkId, r.txHash);
+    const prev = remoteMap.get(k);
+    remoteMap.set(k, prev ? pickPreferredReceipt(prev, r) : { ...r });
+  }
+
+  let addedReceiptsFromLocal = 0;
+  let addedReceiptsFromRemote = 0;
+  const mergedReceiptMap = new Map<string, ReceiptRecord>();
+
+  for (const [k, r] of localMap) {
+    const remoteMatch = remoteMap.get(k);
+    if (!remoteMatch) {
+      addedReceiptsFromLocal += 1;
+      mergedReceiptMap.set(k, { ...r });
+    } else {
+      mergedReceiptMap.set(k, pickPreferredReceipt(r, remoteMatch));
+    }
+  }
+  for (const [k, r] of remoteMap) {
+    if (!localMap.has(k)) {
+      addedReceiptsFromRemote += 1;
+      mergedReceiptMap.set(k, { ...r });
+    }
+  }
+
+  // Merge creator targets preserving order and non-destructively combining requireDestinationTag / memo edits
+  const targetKey = (t: VaultProfileTarget): string =>
+    `${t.assetId}@${t.networkId}@${t.address}@${t.destinationTag ?? ''}`;
+  const targetMap = new Map<string, VaultProfileTarget>();
+  for (const t of loc.profileTargets) {
+    targetMap.set(targetKey(t), { ...t });
+  }
+  for (const t of rem.profileTargets) {
+    const k = targetKey(t);
+    const prev = targetMap.get(k);
+    if (!prev) {
+      targetMap.set(k, { ...t });
+    } else {
+      const combined: VaultProfileTarget = { ...prev };
+      if (t.requireDestinationTag === true) combined.requireDestinationTag = true;
+      if (!combined.memo && t.memo) combined.memo = t.memo;
+      targetMap.set(k, combined);
+    }
+  }
+  const mergedTargets = Array.from(targetMap.values());
+
+  // Monotonic union of replay claims
+  const claimMap = new Map<string, string>();
+  for (const [k, v] of [...loc.replayClaims, ...rem.replayClaims]) {
+    if (!claimMap.has(k)) claimMap.set(k, v);
+  }
+  const replayClaims = Array.from(claimMap.entries());
+
+  // Preserve newer signed profile if both present
+  let signedProfile: unknown | null = loc.signedProfile ?? rem.signedProfile;
+  if (loc.signedProfile && rem.signedProfile) {
+    const lt = signedProfileTimestamp(loc.signedProfile);
+    const rt = signedProfileTimestamp(rem.signedProfile);
+    signedProfile = Number.isFinite(rt) && (!Number.isFinite(lt) || rt > lt) ? rem.signedProfile : loc.signedProfile;
+  }
+
+  const legacyRequireTagKeys = Array.from(new Set([...loc.legacyRequireTagKeys, ...rem.legacyRequireTagKeys]));
+  const campaigns = mergeRecordCollection(loc.campaigns, rem.campaigns, ['id', 'campaignId']);
+  const memberships = mergeRecordCollection(loc.memberships, rem.memberships, ['id', 'tierId']);
+  const pendingIntents = mergeRecordCollection(loc.pendingIntents, rem.pendingIntents, ['intentId', 'id']);
+  const encryptedSigningKeys = mergeRecordCollection(loc.encryptedSigningKeys, rem.encryptedSigningKeys, ['keyId', 'id', 'publicKeyHex']);
+  const profileMeta =
+    loc.profileMeta || rem.profileMeta
+      ? { ...(rem.profileMeta ?? {}), ...(loc.profileMeta ?? {}) }
+      : null;
+
+  const merged: MigratedVaultPayload = {
+    schema: 'ghostip.dashboard.v2',
+    sourceSchema: 'ghostip.dashboard.v2',
+    migrated: false,
+    receipts: Array.from(mergedReceiptMap.values()),
+    replayClaims,
+    profileTargets: mergedTargets,
+    signedProfile,
+    legacyRequireTagKeys,
+    campaigns,
+    memberships,
+    pendingIntents,
+    profileMeta,
+    encryptedSigningKeys,
+    skipped: {
+      receipts: loc.skipped.receipts + rem.skipped.receipts,
+      replayClaims: loc.skipped.replayClaims + rem.skipped.replayClaims,
+      profileTargets: loc.skipped.profileTargets + rem.skipped.profileTargets,
+    },
+    warnings: [...loc.warnings, ...rem.warnings],
+  };
+
+  return {
+    merged,
+    addedReceiptsFromLocal,
+    addedReceiptsFromRemote,
+    mergedTargets,
   };
 }
 

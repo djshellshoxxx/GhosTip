@@ -229,10 +229,10 @@ test('summarizeAccounting and CSV exporters safely default malformed verifiedAmo
     maintainerAmountAtomic: '0',
   };
   const malformedReceipts = [
-    { ...baseReceipt, receiptId: 'gtr_nan', status: 'finalized', verifiedAmountAtomic: 'not-a-number' },
-    { ...baseReceipt, receiptId: 'gtr_neg', status: 'confirmed', verifiedAmountAtomic: '-500' },
-    { ...baseReceipt, receiptId: 'gtr_dec', status: 'finalized', verifiedAmountAtomic: '12.34' },
-    { ...baseReceipt, receiptId: 'gtr_undef', status: 'finalized', verifiedAmountAtomic: undefined },
+    { ...baseReceipt, receiptId: 'gtr_nan', txHash: '0x' + '4'.repeat(64), status: 'finalized', verifiedAmountAtomic: 'not-a-number' },
+    { ...baseReceipt, receiptId: 'gtr_neg', txHash: '0x' + '5'.repeat(64), status: 'confirmed', verifiedAmountAtomic: '-500' },
+    { ...baseReceipt, receiptId: 'gtr_dec', txHash: '0x' + '6'.repeat(64), status: 'finalized', verifiedAmountAtomic: '12.34' },
+    { ...baseReceipt, receiptId: 'gtr_undef', txHash: '0x' + '7'.repeat(64), status: 'finalized', verifiedAmountAtomic: undefined },
   ];
 
   const summary = summarizeAccounting(malformedReceipts);
