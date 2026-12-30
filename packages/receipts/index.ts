@@ -185,43 +185,81 @@ export interface EncryptedReceiptBundle {
   aadBound?: true;
 }
 
-const VALID_VERIFICATION_STATUSES: ReadonlySet<string> = new Set([
-  'unverified',
-  'observed',
-  'confirmed',
-  'finalized',
-  'reorged',
-  'failed',
-]);
+const REC_SCHEMA = 'ghostip.receipt.v1' as const;
+const BUNDLE_SCHEMA = 'ghostip.encrypted-receipts.v1' as const;
+const SIGNED_SCHEMA = 'ghostip.signed-receipt.v1' as const;
+const AES_256 = 'AES-256-GCM' as const;
+const AES_GCM = 'AES-GCM' as const;
+const KDF_ALG = 'PBKDF2-SHA256' as const;
 
-const PROTOTYPE_POLLUTION_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+const ST_UNV = 'unverified' as const;
+const ST_OBS = 'observed' as const;
+const ST_CONF = 'confirmed' as const;
+const ST_FIN = 'finalized' as const;
+const ST_REORG = 'reorged' as const;
+const ST_FAIL = 'failed' as const;
 
-const isNonNegInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
-const isNonEmptyStr = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
+const VALID_VERIFICATION_STATUSES: ReadonlySet<string> = /*#__PURE__*/ new Set([ST_UNV, ST_OBS, ST_CONF, ST_FIN, ST_REORG, ST_FAIL]);
+const TRACKABLE_STATUSES: ReadonlySet<VerificationStatus> = /*#__PURE__*/ new Set([ST_OBS, ST_CONF, ST_FIN, ST_REORG]);
+const PROTOTYPE_POLLUTION_KEYS: ReadonlySet<string> = /*#__PURE__*/ new Set(['__proto__', 'constructor', 'prototype']);
+const HEX_FAMILIES: ReadonlySet<string> = /*#__PURE__*/ new Set(['utxo', 'xmr', 'xrpl', 'tron']);
+
+const DIGITS_RE = /^\d+$/;
+const POS_INT_RE = /^[1-9]\d*$/;
+const NONNEG_INT_RE = /^(?:0|[1-9]\d*)$/;
+const HEX64_RE = /^[0-9a-f]{64}$/i;
+const HEX64_0X_RE = /^0x[0-9a-f]{64}$/i;
+const LOWER_HEX64_RE = /^[0-9a-f]{64}$/;
+const LOWER_HEX128_RE = /^[0-9a-f]{128}$/;
+const TRON_HEX41_RE = /^41[0-9a-f]{40}$/i;
+
+const isS = (v: unknown): v is string => typeof v === 'string';
+const isN = (v: unknown): v is number => typeof v === 'number';
+const isA = Array.isArray;
+const arrOf = <T>(v: unknown): T[] => (isA(v) ? (v as T[]) : []);
+const isInt = Number.isInteger;
+const isSafeInt = Number.isSafeInteger;
+const isNonNegInt = (v: unknown): v is number => isN(v) && isSafeInt(v) && v >= 0;
+const trimS = (v: unknown): string => (isS(v) ? v.trim() : '');
+const lowS = (v: unknown): string => trimS(v).toLowerCase();
+const isNonEmptyStr = (v: unknown): v is string => trimS(v).length > 0;
+const isO = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object';
+const isObj = (v: unknown): v is Record<string, unknown> => isO(v) && !isA(v);
+const isDigits = (v: unknown): v is string => isS(v) && DIGITS_RE.test(v);
+const isPosInt = (v: unknown): v is string => isS(v) && POS_INT_RE.test(v);
+const isNonNegDigits = (v: unknown): v is string => isS(v) && NONNEG_INT_RE.test(v);
+const isIsoDate = (v: unknown): v is string => isS(v) && !Number.isNaN(Date.parse(v));
+const strip0x = (s: string): string => s.replace(/^0x/i, '');
+const encUtf8 = (s: string): Uint8Array => new TextEncoder().encode(s);
+const randBytes = (n: number): Uint8Array<ArrayBuffer> => globalThis.crypto.getRandomValues(new Uint8Array(n));
+const validIso = (v: unknown): string => (isIsoDate(v) ? v : new Date().toISOString());
+const optCheck = (v: unknown, fn: (x: unknown) => boolean): boolean => v === undefined || fn(v);
+const b64d = (s: string): Uint8Array => base64.decode(s);
+function failErr(m: string): never {
+  throw new Error(m);
+}
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
-  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
-  const proto = Object.getPrototypeOf(v);
-  return proto === Object.prototype || proto === null;
+  if (!isObj(v)) return false;
+  const p = Object.getPrototypeOf(v);
+  return p === Object.prototype || p === null;
 }
 
 function hasPrototypePollutionKeys(val: unknown, depth = 0): boolean {
-  if (!val || typeof val !== 'object') return false;
+  if (!isO(val)) return false;
   if (depth > 64) return true;
-  if (Array.isArray(val)) return val.some((item) => hasPrototypePollutionKeys(item, depth + 1));
-  for (const key of Object.keys(val as Record<string, unknown>)) {
-    if (PROTOTYPE_POLLUTION_KEYS.has(key) || hasPrototypePollutionKeys((val as Record<string, unknown>)[key], depth + 1)) {
-      return true;
-    }
+  if (isA(val)) return val.some((item) => hasPrototypePollutionKeys(item, depth + 1));
+  for (const k of Object.keys(val)) {
+    if (PROTOTYPE_POLLUTION_KEYS.has(k) || hasPrototypePollutionKeys(val[k], depth + 1)) return true;
   }
   return false;
 }
 
 function canonicalJson(value: unknown, depth = 0): string {
-  if (depth > 64) throw new Error('Receipt payload exceeds maximum nesting depth.');
-  if (value === null || typeof value !== 'object') return JSON.stringify(value);
-  if (Array.isArray(value)) return '[' + value.map((item) => canonicalJson(item, depth + 1)).join(',') + ']';
-  const entries = Object.entries(value as Record<string, unknown>)
+  if (depth > 64) failErr('Receipt payload exceeds maximum nesting depth.');
+  if (!isO(value)) return JSON.stringify(value);
+  if (isA(value)) return '[' + value.map((x) => canonicalJson(x, depth + 1)).join(',') + ']';
+  const entries = Object.entries(value)
     .filter(([, v]) => v !== undefined)
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   return '{' + entries.map(([k, v]) => JSON.stringify(k) + ':' + canonicalJson(v, depth + 1)).join(',') + '}';
@@ -230,36 +268,27 @@ function canonicalJson(value: unknown, depth = 0): string {
 function isWeakEd25519PublicKey(publicKey: unknown): boolean {
   if (!(publicKey instanceof Uint8Array) || publicKey.length !== 32) return true;
   try {
-    const point = ed25519.Point.fromBytes(publicKey);
-    return point.is0() || point.isSmallOrder() || !point.isTorsionFree();
+    const pt = ed25519.Point.fromBytes(publicKey);
+    return pt.is0() || pt.isSmallOrder() || !pt.isTorsionFree();
   } catch {
     return true;
   }
 }
 
 function hasTxHashShape(family: string, txHash: string, allowZero = false): boolean {
-  if (typeof txHash !== 'string') return false;
-  const s = txHash.trim();
-  switch (family) {
-    case 'evm':
-      return /^0x[0-9a-fA-F]{64}$/.test(s) && (allowZero || !/^0x0{64}$/.test(s));
-    case 'utxo':
-    case 'xmr':
-    case 'xrpl':
-    case 'tron':
-      return /^[0-9a-fA-F]{64}$/.test(s) && (allowZero || !/^0{64}$/.test(s));
-    case 'solana': {
-      if (!/^[1-9A-HJ-NP-Za-km-z]{64,90}$/.test(s) || (!allowZero && /^1+$/.test(s))) return false;
-      try {
-        const bytes = base58.decode(s);
-        return bytes.length === 64 && (allowZero || bytes.some((b) => b !== 0));
-      } catch {
-        return false;
-      }
-    }
-    default:
+  const s = trimS(txHash);
+  if (!s) return false;
+  if (family === 'evm') return HEX64_0X_RE.test(s) && (allowZero || !/^0x0{64}$/.test(s));
+  if (family === 'solana') {
+    if (!/^[1-9A-HJ-NP-Za-km-z]{64,90}$/.test(s) || (!allowZero && /^1+$/.test(s))) return false;
+    try {
+      const b = base58.decode(s);
+      return b.length === 64 && (allowZero || b.some((x) => x !== 0));
+    } catch {
       return false;
+    }
   }
+  return HEX_FAMILIES.has(family) && HEX64_RE.test(s) && (allowZero || !/^0{64}$/.test(s));
 }
 
 export function isPlausibleTxHash(family: string, txHash: string): boolean {
@@ -272,289 +301,229 @@ export function canonicalTxHash(family: string, txHash: string): string {
 }
 
 export function canonicalTxKey(networkId: string, txHash: string): string {
-  const net = getNetwork(networkId);
-  const fam = net?.family ?? (networkId.startsWith('solana:') ? 'solana' : 'evm');
+  const fam = getNetwork(networkId)?.family ?? (networkId.startsWith('solana:') ? 'solana' : 'evm');
   return `${networkId}:${canonicalTxHash(fam, txHash)}`;
 }
 
 function tronAddressToHex20(address: unknown): string | undefined {
-  if (typeof address !== 'string') return undefined;
-  const s = address.trim();
+  const s = trimS(address);
   if (s.startsWith('T') && s.length === 34) {
     try {
-      const decoded = b58check.decode(s);
-      return decoded.length === 21 && decoded[0] === 0x41 ? hex.encode(decoded.slice(1)) : undefined;
+      const d = b58check.decode(s);
+      return d.length === 21 && d[0] === 0x41 ? hex.encode(d.slice(1)) : undefined;
     } catch {
       return undefined;
     }
   }
-  if (/^41[0-9a-f]{40}$/i.test(s)) return s.slice(2).toLowerCase();
-  if (/^(?:0x)?[0-9a-f]{40}$/i.test(s)) return s.replace(/^0x/i, '').toLowerCase();
+  if (TRON_HEX41_RE.test(s)) return s.slice(2).toLowerCase();
+  if (/^(?:0x)?[0-9a-f]{40}$/i.test(s)) return strip0x(s).toLowerCase();
   return undefined;
 }
 
 function hex20ToTronBase58(hex20: string): string {
-  const payload = new Uint8Array(21);
-  payload[0] = 0x41;
-  payload.set(hex.decode(hex20.toLowerCase()), 1);
-  return b58check.encode(payload);
+  const p = new Uint8Array(21);
+  p[0] = 0x41;
+  p.set(hex.decode(hex20.toLowerCase()), 1);
+  return b58check.encode(p);
 }
 
 function addressesEqual(family: string, a: string, b: string, testnet = false): boolean {
   const sa = a.trim();
   const sb = b.trim();
   if (family === 'evm') return sa.toLowerCase() === sb.toLowerCase();
-  if (family === 'utxo' && (sa.toLowerCase().startsWith('bc1') || sa.toLowerCase().startsWith('tb1'))) {
-    return sa.toLowerCase() === sb.toLowerCase();
+  if (family === 'utxo') {
+    const la = sa.toLowerCase();
+    return la.startsWith('bc1') || la.startsWith('tb1') ? la === sb.toLowerCase() : sa === sb;
   }
+  if (sa === sb) return true;
   if (family === 'xrpl') {
-    if (sa === sb) return true;
     const da = decodeXrpCanonicalAccount(sa, testnet);
     const db = decodeXrpCanonicalAccount(sb, testnet);
-    return Boolean(da.valid && db.valid && da.accountIdHex && da.accountIdHex === db.accountIdHex);
+    return !!(da.valid && db.valid && da.accountIdHex && da.accountIdHex === db.accountIdHex);
   }
   if (family === 'tron') {
-    if (sa === sb) return true;
     const ha = tronAddressToHex20(sa);
     const hb = tronAddressToHex20(sb);
-    return Boolean(ha && hb && ha === hb);
+    return !!(ha && hb && ha === hb);
   }
-  return sa === sb;
+  return false;
 }
 
-function decodeHexUtf8(rawHex: unknown): string | undefined {
-  if (typeof rawHex !== 'string') return undefined;
-  const cleaned = rawHex.trim().replace(/^0x/i, '');
-  if (!cleaned || cleaned.length > 4096 || (cleaned.length & 1) !== 0 || !/^[0-9a-f]+$/i.test(cleaned)) {
-    return undefined;
-  }
+function decodeFatalUtf8(bytes: Uint8Array): string | undefined {
   try {
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(hex.decode(cleaned.toLowerCase()));
-    return text.length > 0 ? text : undefined;
+    const t = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    return t.length > 0 ? t : undefined;
   } catch {
     return undefined;
   }
 }
 
+function decodeHexUtf8(rawHex: unknown): string | undefined {
+  const c = strip0x(trimS(rawHex));
+  return c && c.length <= 4096 && !(c.length & 1) && /^[0-9a-f]+$/i.test(c) ? decodeFatalUtf8(hex.decode(c.toLowerCase())) : undefined;
+}
+
 function normalizeBlockHash(raw: unknown, with0x: boolean): string | undefined {
-  if (typeof raw !== 'string') return undefined;
-  const s = raw.trim();
-  if (with0x) return /^0x[0-9a-f]{64}$/i.test(s) ? s.toLowerCase() : undefined;
-  const stripped = s.replace(/^0x/i, '');
-  return /^[0-9a-f]{64}$/i.test(stripped) ? stripped.toLowerCase() : undefined;
+  const s = trimS(raw);
+  if (with0x) return HEX64_0X_RE.test(s) ? s.toLowerCase() : undefined;
+  const st = strip0x(s);
+  return HEX64_RE.test(st) ? st.toLowerCase() : undefined;
+}
+
+function metaOf(blockHeight?: unknown, blockHash?: string, memo?: string): Partial<ChainEvidence> {
+  const o: Partial<ChainEvidence> = {};
+  if (isNonNegInt(blockHeight)) o.blockHeight = blockHeight;
+  if (blockHash) o.blockHash = blockHash;
+  if (memo !== undefined) o.memo = memo;
+  return o;
 }
 
 export function verifyChainEvidence(intent: DonationIntent, evidence: ChainEvidence): VerifiedPayment {
-  const net = getNetwork(intent.networkId);
-  if (!net) {
-    return {
-      verified: false,
-      status: 'unverified',
-      confirmations: 0,
-      requiredFinalityConfirmations: 1,
-      reason: `Unknown network ${intent.networkId}.`,
-    };
-  }
+  const { networkId, contractOrMint, creatorRecipient, creatorAmountAtomic } = intent;
+  const { address: expAddr, destinationTag: expTagRaw, memo: expMemoRaw } = creatorRecipient;
+  const net = getNetwork(networkId);
+  const reqFin = net?.finalityConfirmations ?? 1;
+  const mk = (
+    verified: boolean,
+    status: VerificationStatus,
+    reason: string,
+    confirmations = 0,
+    extra?: Partial<VerifiedPayment>
+  ): VerifiedPayment => ({ verified, status, confirmations, requiredFinalityConfirmations: reqFin, reason, ...extra });
 
-  const requiredFinality = net.finalityConfirmations;
-  const rawHash = typeof evidence?.txHash === 'string' ? evidence.txHash.trim() : '';
-  const hasPlausibleHash = Boolean(rawHash && isPlausibleTxHash(net.family, rawHash));
-  const maybeTxHash = hasPlausibleHash ? canonicalTxHash(net.family, rawHash) : undefined;
-  const blockMeta: { blockHeight?: number; blockHash?: string } = {
-    ...(isNonNegInt(evidence?.blockHeight) ? { blockHeight: evidence.blockHeight } : {}),
-    ...(isNonEmptyStr(evidence?.blockHash) ? { blockHash: evidence.blockHash.trim().toLowerCase() } : {}),
-  };
+  if (!net) return mk(false, ST_UNV, `Unknown network ${networkId}.`);
 
-  if (typeof evidence?.unverifiableReason === 'string' && evidence.unverifiableReason.length > 0) {
-    return {
-      verified: false,
-      status: 'unverified',
-      ...(maybeTxHash ? { txHash: maybeTxHash } : {}),
-      confirmations: 0,
-      requiredFinalityConfirmations: requiredFinality,
-      ...blockMeta,
-      reason: evidence.unverifiableReason,
-    };
-  }
+  const {
+    txHash: rawTxHash,
+    networkId: evNet,
+    recipient,
+    contractOrMint: evContract,
+    destinationTag,
+    memo: evMemo,
+    amountAtomic,
+    confirmations: rawConf,
+    blockHeight,
+    blockHash,
+    txSucceeded,
+    reorged,
+    pending,
+    unverifiableReason,
+    caveat,
+  } = evidence ?? {};
 
-  if (!hasPlausibleHash) {
-    return {
-      verified: false,
-      status: 'unverified',
-      confirmations: 0,
-      requiredFinalityConfirmations: requiredFinality,
-      reason: 'Missing or malformed transaction hash for this chain family.',
-    };
-  }
-  const txHash = maybeTxHash!;
-  // Every refusal below carries the same fields; only the status, reason and the confirmations seen so far differ.
-  const no = (status: VerificationStatus, reason: string, confirmations = 0): VerifiedPayment => ({
-    verified: false,
-    status,
-    txHash,
-    confirmations,
-    requiredFinalityConfirmations: requiredFinality,
-    ...blockMeta,
-    reason,
-  });
+  const rawHash = trimS(rawTxHash);
+  const fam = net.family;
+  const txHash = rawHash && isPlausibleTxHash(fam, rawHash) ? canonicalTxHash(fam, rawHash) : undefined;
+  const bMeta = metaOf(blockHeight, lowS(blockHash) || undefined);
 
-  if (evidence.reorged === true) {
-    return no('reorged', 'Transaction was displaced by a blockchain reorganization and is no longer confirmed.');
-  }
+  if (isS(unverifiableReason) && unverifiableReason) return mk(false, ST_UNV, unverifiableReason, 0, { ...(txHash ? { txHash } : {}), ...bMeta });
+  if (!txHash) return mk(false, ST_UNV, 'Missing or malformed transaction hash for this chain family.');
 
-  if (evidence.pending === true) {
-    return no('observed', 'Transaction is pending: not yet included in a validated ledger, so it is not proof of donation.');
-  }
+  const no = (status: VerificationStatus, reason: string, conf = 0) => mk(false, status, reason, conf, { txHash, ...bMeta });
+  if (reorged === true) return no(ST_REORG, 'Transaction displaced by blockchain reorganization.');
+  if (pending === true) return no(ST_OBS, 'Transaction is pending (not yet in a validated ledger).');
 
-  if (
-    !evidence.networkId ||
-    !evidence.recipient ||
-    !evidence.amountAtomic ||
-    evidence.confirmations === undefined ||
-    evidence.txSucceeded === undefined
-  ) {
-    // A parser that read the whole transaction but found no output/log paying the expected recipient leaves only the
-    // recipient blank. That is "nothing was paid to you in this evidence", not a bare hash.
-    const onlyRecipientMissing =
-      !evidence.recipient &&
-      Boolean(evidence.networkId && evidence.amountAtomic) &&
-      evidence.confirmations !== undefined &&
-      evidence.txSucceeded !== undefined;
+  if (!evNet || !recipient || !amountAtomic || rawConf === undefined || txSucceeded === undefined) {
     return no(
-      'unverified',
-      onlyRecipientMissing
-        ? 'No transfer to the expected recipient/contract was found in the supplied evidence, so it is not proof of this donation.'
-        : 'Bare transaction hash is never proof of donation; full chain evidence (network, recipient, amount, status, confirmations) is required.'
+      ST_UNV,
+      !recipient && !!(evNet && amountAtomic) && rawConf !== undefined && txSucceeded !== undefined
+        ? 'No transfer to the expected recipient/contract found in evidence.'
+        : 'Bare transaction hash is never proof of donation; full chain evidence required.'
     );
   }
+  if (!isNonNegInt(rawConf)) return no(ST_UNV, 'Invalid confirmations count.');
 
-  if (!isNonNegInt(evidence.confirmations)) {
-    return no('unverified', 'Invalid confirmations count (must be a non-negative safe integer).');
+  const fail = (r: string) => no(ST_FAIL, r, rawConf);
+  const eq = (a: string, b: string) => addressesEqual(fam, a, b, net.testnet);
+
+  if (txSucceeded !== true) return fail('Transaction execution failed/reverted.');
+  if (evNet !== networkId) return fail(`Chain substitution detected: ${evNet} != ${networkId}.`);
+  if (!eq(recipient, expAddr)) return fail('Recipient mismatch.');
+  if (contractOrMint) {
+    if (!evContract || !eq(evContract, contractOrMint)) return fail('Token/contract substitution detected.');
+  } else if (evContract) {
+    return fail('Expected native asset, got token contract transfer.');
   }
-  const confirmations = evidence.confirmations;
-
-  if (evidence.txSucceeded !== true) {
-    return no('failed', 'On-chain transaction execution failed/reverted.', confirmations);
-  }
-
-  if (evidence.networkId !== intent.networkId) {
-    return no('failed', `Chain substitution detected: evidence network ${evidence.networkId} != intent network ${intent.networkId}.`, confirmations);
-  }
-
-  if (!addressesEqual(net.family, evidence.recipient, intent.creatorRecipient.address, net.testnet)) {
-    return no('failed', 'Recipient mismatch: observed transfer recipient does not match creator destination.', confirmations);
-  }
-
-  if (intent.contractOrMint) {
-    if (!evidence.contractOrMint || !addressesEqual(net.family, evidence.contractOrMint, intent.contractOrMint, net.testnet)) {
-      return no('failed', 'Token/contract substitution detected: observed contract/mint does not match allowlisted asset.', confirmations);
-    }
-  } else if (evidence.contractOrMint) {
-    return no('failed', 'Expected native asset transfer, but chain evidence indicates a token contract transfer.', confirmations);
-  }
-
-  if (intent.creatorRecipient.destinationTag !== undefined) {
-    const expectedTag = Number(intent.creatorRecipient.destinationTag);
-    if (
-      typeof evidence.destinationTag !== 'number' ||
-      !Number.isSafeInteger(evidence.destinationTag) ||
-      evidence.destinationTag !== expectedTag
-    ) {
-      return no('failed', `Destination tag mismatch: expected ${expectedTag}, observed ${String(evidence.destinationTag)}.`, confirmations);
+  if (expTagRaw !== undefined) {
+    const expTag = Number(expTagRaw);
+    if (!isN(destinationTag) || !isSafeInt(destinationTag) || destinationTag !== expTag) {
+      return fail(`Destination tag mismatch: expected ${expTag}, observed ${String(destinationTag)}.`);
     }
   }
 
-  const expectedMemo = typeof intent.creatorRecipient.memo === 'string' ? intent.creatorRecipient.memo.trim() : '';
-  const observedMemo = typeof evidence.memo === 'string' ? evidence.memo.trim() : '';
-  if (expectedMemo.length > 0) {
-    if (!observedMemo) {
-      return no('unverified', `Missing required payment memo "${expectedMemo}" in chain evidence.`, confirmations);
-    }
-    if (observedMemo !== expectedMemo) {
-      return no('unverified', `Memo mismatch: expected "${expectedMemo}", observed "${observedMemo}".`, confirmations);
-    }
+  const expMemo = trimS(expMemoRaw);
+  const obsMemo = trimS(evMemo);
+  if (expMemo) {
+    if (!obsMemo) return no(ST_UNV, `Missing required memo "${expMemo}".`, rawConf);
+    if (obsMemo !== expMemo) return no(ST_UNV, `Memo mismatch: expected "${expMemo}", observed "${obsMemo}".`, rawConf);
   }
 
-  if (typeof evidence.amountAtomic !== 'string' || !/^[1-9]\d*$/.test(evidence.amountAtomic.trim())) {
-    return no('unverified', 'Invalid atomic amount in chain evidence (expected positive canonical decimal integer string).', confirmations);
-  }
-  const observedAmount = BigInt(evidence.amountAtomic.trim());
-  const expectedAmount = BigInt(intent.creatorAmountAtomic);
-  if (observedAmount < expectedAmount) {
-    return no('failed', `Underpaid transfer: observed ${observedAmount.toString()} < expected ${expectedAmount.toString()} atomic units.`, confirmations);
-  }
+  const amtStr = trimS(amountAtomic);
+  if (!isPosInt(amtStr)) return no(ST_UNV, 'Invalid atomic amount.', rawConf);
+  const obsAmt = BigInt(amtStr);
+  const expAmt = BigInt(creatorAmountAtomic);
+  if (obsAmt < expAmt) return fail(`Underpaid: observed ${obsAmt} < expected ${expAmt} atomic units.`);
 
-  const observedAmountAtomic = observedAmount.toString();
-  const caveat = typeof evidence.caveat === 'string' && evidence.caveat.length > 0 ? { caveat: evidence.caveat } : {};
-  const memoField = observedMemo.length > 0 ? { memo: observedMemo } : {};
-  const seen = (verified: boolean, status: VerificationStatus, reason: string): VerifiedPayment => ({
-    verified,
-    status,
-    txHash,
-    observedAmountAtomic,
-    confirmations,
-    requiredFinalityConfirmations: requiredFinality,
-    ...blockMeta,
-    ...memoField,
-    reason,
-    ...caveat,
-  });
-  if (confirmations >= requiredFinality) {
-    return seen(true, 'finalized', `Verified and finalized with ${confirmations}/${requiredFinality} confirmations.`);
-  }
-  if (confirmations >= net.confirmedThreshold) {
-    return seen(false, 'confirmed', `Confirmed (${confirmations} confirmations), awaiting finality threshold (${requiredFinality}).`);
-  }
-  // "Mempool" is only true at exactly 0 confirmations; a mined transaction below the confirmed threshold is not unconfirmed.
-  return seen(
+  const ok = (verified: boolean, status: VerificationStatus, reason: string) =>
+    mk(verified, status, reason, rawConf, {
+      txHash,
+      observedAmountAtomic: '' + obsAmt,
+      ...bMeta,
+      ...(obsMemo ? { memo: obsMemo } : {}),
+      ...(isS(caveat) && caveat ? { caveat } : {}),
+    });
+
+  if (rawConf >= reqFin) return ok(true, ST_FIN, `Verified and finalized (${rawConf}/${reqFin} confirmations).`);
+  if (rawConf >= net.confirmedThreshold) return ok(false, ST_CONF, `Confirmed (${rawConf} confirmations), awaiting finality (${reqFin}).`);
+  return ok(
     false,
-    'observed',
-    confirmations === 0
+    ST_OBS,
+    rawConf === 0
       ? 'Transaction observed with 0 confirmations; not yet confirmed.'
-      : `Included in a block with ${confirmations} confirmation${confirmations === 1 ? '' : 's'}; needs ${net.confirmedThreshold} to count as confirmed and ${requiredFinality} for finality.`
+      : `Included in a block with ${rawConf} confirmation${rawConf === 1 ? '' : 's'}; needs ${net.confirmedThreshold} to count as confirmed and ${reqFin} for finality.`
   );
 }
 
 function normalizeReplayKey(txKey: string): string {
   const raw = String(txKey ?? '').trim();
-  const lastColon = raw.lastIndexOf(':');
-  if (lastColon <= 0) return raw;
-  const prefix = raw.slice(0, lastColon);
-  const hash = raw.slice(lastColon + 1);
-  return prefix.startsWith('solana:') ? `${prefix}:${hash}` : `${prefix}:${hash.toLowerCase()}`;
+  const i = raw.lastIndexOf(':');
+  if (i <= 0) return raw;
+  const pfx = raw.slice(0, i);
+  const h = raw.slice(i + 1);
+  return pfx.startsWith('solana:') ? `${pfx}:${h}` : `${pfx}:${h.toLowerCase()}`;
 }
 
 export class ReplayGuard {
-  private readonly claimed = new Map<string, string>();
-  private readonly statuses = new Map<string, VerificationStatus>();
+  readonly #c = new Map<string, string>();
+  readonly #s = new Map<string, VerificationStatus>();
 
   claim(txKey: string, intentId: string): boolean {
-    const key = normalizeReplayKey(txKey);
-    const existing = this.claimed.get(key);
-    if (existing !== undefined && existing !== intentId) return false;
-    this.claimed.set(key, intentId);
+    const k = normalizeReplayKey(txKey);
+    const ex = this.#c.get(k);
+    if (ex !== undefined && ex !== intentId) return false;
+    this.#c.set(k, intentId);
     return true;
   }
 
   isClaimedByOther(txKey: string, intentId: string): boolean {
-    const existing = this.claimed.get(normalizeReplayKey(txKey));
-    return existing !== undefined && existing !== intentId;
+    const ex = this.getClaimant(txKey);
+    return ex !== undefined && ex !== intentId;
   }
 
   getClaimant(txKey: string): string | undefined {
-    return this.claimed.get(normalizeReplayKey(txKey));
+    return this.#c.get(normalizeReplayKey(txKey));
   }
 
   updateStatus(txKey: string, intentId: string, status: VerificationStatus): boolean {
     if (!VALID_VERIFICATION_STATUSES.has(status)) return false;
-    const key = normalizeReplayKey(txKey);
-    if (this.claimed.get(key) !== intentId) return false;
-    this.statuses.set(key, status);
+    const k = normalizeReplayKey(txKey);
+    if (this.#c.get(k) !== intentId) return false;
+    this.#s.set(k, status);
     return true;
   }
 
   getStatus(txKey: string): VerificationStatus | undefined {
-    return this.statuses.get(normalizeReplayKey(txKey));
+    return this.#s.get(normalizeReplayKey(txKey));
   }
 
   /**
@@ -562,23 +531,20 @@ export class ReplayGuard {
    * Finalized, confirmed, or other-intent claims can never be released through this method.
    */
   releaseReorged(txKey: string, intentId: string): boolean {
-    const key = normalizeReplayKey(txKey);
-    if (this.claimed.get(key) !== intentId || this.statuses.get(key) !== 'reorged') return false;
-    this.claimed.delete(key);
-    this.statuses.delete(key);
+    const k = normalizeReplayKey(txKey);
+    if (this.#c.get(k) !== intentId || this.#s.get(k) !== ST_REORG) return false;
+    this.#c.delete(k);
+    this.#s.delete(k);
     return true;
   }
 
   exportEntries(): Array<[string, string]> {
-    return Array.from(this.claimed.entries());
+    return [...this.#c.entries()];
   }
 
   importEntries(entries: ReadonlyArray<readonly [string, string]>): void {
-    if (!Array.isArray(entries)) return;
-    for (const entry of entries) {
-      if (Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && typeof entry[1] === 'string' && entry[0] && entry[1]) {
-        this.claim(entry[0], entry[1]);
-      }
+    for (const e of arrOf<readonly [string, string]>(entries)) {
+      if (isA(e) && e.length === 2 && isS(e[0]) && isS(e[1]) && e[0] && e[1]) this.claim(e[0], e[1]);
     }
   }
 
@@ -586,122 +552,98 @@ export class ReplayGuard {
     const collisions: ReplayImportCollision[] = [];
     let imported = 0;
     let skipped = 0;
-    if (!Array.isArray(entries)) return { imported, skipped, collisions };
-    for (const entry of entries) {
-      if (!Array.isArray(entry) || entry.length !== 2 || !isNonEmptyStr(entry[0]) || !isNonEmptyStr(entry[1])) {
+    for (const e of arrOf<readonly [string, string]>(entries)) {
+      if (!isA(e) || e.length !== 2 || !isNonEmptyStr(e[0]) || !isNonEmptyStr(e[1])) {
         skipped++;
         continue;
       }
-      const key = normalizeReplayKey(entry[0]);
-      const existing = this.claimed.get(key);
-      if (existing !== undefined && existing !== entry[1]) {
-        collisions.push({ txKey: key, existingIntentId: existing, incomingIntentId: entry[1] });
-        continue;
+      const k = normalizeReplayKey(e[0]);
+      const id = e[1];
+      const ex = this.#c.get(k);
+      if (ex !== undefined && ex !== id) collisions.push({ txKey: k, existingIntentId: ex, incomingIntentId: id });
+      else {
+        this.#c.set(k, id);
+        imported++;
       }
-      this.claimed.set(key, entry[1]);
-      imported++;
     }
     return { imported, skipped, collisions };
   }
 
   size(): number {
-    return this.claimed.size;
+    return this.#c.size;
   }
 }
 
-function generateReceiptId(): string {
-  const idBytes = new Uint8Array(12);
-  globalThis.crypto.getRandomValues(idBytes);
-  return 'gtr_' + Array.from(idBytes).map((b) => b.toString(16).padStart(2, '0')).join('');
-}
+const generateReceiptId = (): string => 'gtr_' + hex.encode(randBytes(12));
 
-function buildReceiptRecord(
-  intent: DonationIntent,
-  verified: VerifiedPayment,
-  options?: TrackedReceiptOptions
-): DonationReceipt {
-  const receiptId = isNonEmptyStr(options?.receiptId) ? options!.receiptId.trim() : generateReceiptId();
-  const issuedAtIso =
-    typeof options?.issuedAtIso === 'string' && !Number.isNaN(Date.parse(options.issuedAtIso))
-      ? options.issuedAtIso
-      : new Date().toISOString();
-  const note = isNonEmptyStr(options?.note)
-    ? options!.note.trim()
-    : verified.status !== 'finalized'
-      ? `Non-finalized receipt (${verified.status}): ${verified.reason}`
+function buildReceiptRecord(intent: DonationIntent, v: VerifiedPayment, opt?: TrackedReceiptOptions): DonationReceipt {
+  const { intentId, assetId, networkId, contractOrMint, creatorRecipient, creatorAmountAtomic, maintainerSupport } = intent;
+  const { status, reason, observedAmountAtomic, txHash, confirmations, blockHeight, blockHash, memo } = v;
+  const note = isNonEmptyStr(opt?.note)
+    ? opt!.note.trim()
+    : status !== ST_FIN
+      ? `Non-finalized receipt (${status}): ${reason}`
       : undefined;
   return {
-    schema: 'ghostip.receipt.v1',
-    receiptId,
-    intentId: intent.intentId,
-    assetId: intent.assetId,
-    networkId: intent.networkId,
-    contractOrMint: intent.contractOrMint,
-    recipient: intent.creatorRecipient.address,
-    expectedAmountAtomic: intent.creatorAmountAtomic,
-    verifiedAmountAtomic: verified.observedAmountAtomic ?? (verified.status === 'reorged' ? '0' : intent.creatorAmountAtomic),
-    txHash: verified.txHash!,
-    confirmations: verified.confirmations,
-    status: verified.status,
-    ...(verified.blockHeight !== undefined ? { blockHeight: verified.blockHeight } : {}),
-    ...(verified.blockHash !== undefined ? { blockHash: verified.blockHash } : {}),
-    ...(verified.memo !== undefined ? { memo: verified.memo } : {}),
-    issuedAtIso,
-    maintainerAuthorized: intent.maintainerSupport.authorized,
-    maintainerAmountAtomic: intent.maintainerSupport.amountAtomic,
+    schema: REC_SCHEMA,
+    receiptId: isNonEmptyStr(opt?.receiptId) ? opt!.receiptId.trim() : generateReceiptId(),
+    intentId,
+    assetId,
+    networkId,
+    contractOrMint,
+    recipient: creatorRecipient.address,
+    expectedAmountAtomic: creatorAmountAtomic,
+    verifiedAmountAtomic: observedAmountAtomic ?? (status === ST_REORG ? '0' : creatorAmountAtomic),
+    txHash: txHash!,
+    confirmations,
+    status,
+    ...metaOf(blockHeight, blockHash, memo),
+    issuedAtIso: validIso(opt?.issuedAtIso),
+    maintainerAuthorized: maintainerSupport.authorized,
+    maintainerAmountAtomic: maintainerSupport.amountAtomic,
     ...(note !== undefined ? { note } : {}),
   };
 }
 
 export function createReceipt(intent: DonationIntent, verified: VerifiedPayment): DonationReceipt {
-  if (!verified.verified || verified.status !== 'finalized' || !verified.txHash) {
-    throw new Error(`Cannot issue finalized receipt for unverified payment: ${verified.reason}`);
+  if (!verified.verified || verified.status !== ST_FIN || !verified.txHash) {
+    failErr(`Cannot issue finalized receipt for unverified payment: ${verified.reason}`);
   }
   return buildReceiptRecord(intent, verified);
 }
 
-const TRACKABLE_STATUSES: ReadonlySet<VerificationStatus> = new Set(['observed', 'confirmed', 'finalized', 'reorged']);
-
-export function createTrackedReceipt(
-  intent: DonationIntent,
-  verified: VerifiedPayment,
-  options?: TrackedReceiptOptions
-): DonationReceipt {
+export function createTrackedReceipt(intent: DonationIntent, verified: VerifiedPayment, options?: TrackedReceiptOptions): DonationReceipt {
   if (!verified || !verified.txHash || !TRACKABLE_STATUSES.has(verified.status)) {
-    throw new Error(`Cannot create tracked receipt for status "${String(verified?.status)}": ${verified?.reason ?? 'missing txHash'}`);
+    failErr(`Cannot create tracked receipt for status "${String(verified?.status)}": ${verified?.reason ?? 'missing txHash'}`);
   }
   return buildReceiptRecord(intent, verified, options);
 }
 
 export function detectChainReorg(prior: ReorgComparable, current: ReorgComparable): ChainReorgDetection {
-  if (!prior || !current || typeof prior !== 'object' || typeof current !== 'object') {
-    return { reorged: false, sameTransaction: false, reasons: ['Missing prior or current observation.'] };
+  if (!prior || typeof prior !== 'object' || !current || typeof current !== 'object') {
+    return { reorged: false, sameTransaction: false, reasons: ['Missing observation.'] };
   }
   if (prior.networkId && current.networkId && prior.networkId !== current.networkId) {
     return { reorged: false, sameTransaction: false, reasons: ['Different networks.'] };
   }
   const refNet = prior.networkId ?? current.networkId ?? 'eip155:1';
   if (prior.txHash && current.txHash && canonicalTxKey(refNet, prior.txHash) !== canonicalTxKey(refNet, current.txHash)) {
-    return { reorged: false, sameTransaction: false, reasons: ['Different transaction hashes.'] };
+    return { reorged: false, sameTransaction: false, reasons: ['Different tx hashes.'] };
   }
 
   const reasons: string[] = [];
-  if (current.reorged === true || current.status === 'reorged') {
-    reasons.push('Current observation is flagged as reorged.');
-  }
-  const pHash = typeof prior.blockHash === 'string' ? prior.blockHash.trim().toLowerCase() : '';
-  const cHash = typeof current.blockHash === 'string' ? current.blockHash.trim().toLowerCase() : '';
-  if (pHash && cHash && pHash !== cHash) reasons.push(`Block hash changed (${pHash} -> ${cHash}).`);
+  if (current.reorged === true || current.status === ST_REORG) reasons.push('Flagged as reorged.');
+  const pH = lowS(prior.blockHash);
+  const cH = lowS(current.blockHash);
+  if (pH && cH && pH !== cH) reasons.push(`Block hash changed (${pH} -> ${cH}).`);
   if (isNonNegInt(prior.blockHeight) && isNonNegInt(current.blockHeight) && prior.blockHeight !== current.blockHeight) {
     reasons.push(`Block height shifted (${prior.blockHeight} -> ${current.blockHeight}).`);
   }
   if (isNonNegInt(prior.confirmations) && isNonNegInt(current.confirmations) && current.confirmations < prior.confirmations) {
     reasons.push(`Confirmations regressed (${prior.confirmations} -> ${current.confirmations}).`);
   }
-  const priorOk = prior.txSucceeded === true || prior.status === 'observed' || prior.status === 'confirmed' || prior.status === 'finalized';
-  if (priorOk && (current.txSucceeded === false || current.status === 'failed')) {
-    reasons.push('Transaction execution flipped to failed/reverted.');
-  }
+  const priorOk = prior.txSucceeded === true || prior.status === ST_OBS || prior.status === ST_CONF || prior.status === ST_FIN;
+  if (priorOk && (current.txSucceeded === false || current.status === ST_FAIL)) reasons.push('Execution flipped to failed/reverted.');
   return { reorged: reasons.length > 0, sameTransaction: true, reasons };
 }
 
@@ -720,46 +662,24 @@ export function reconcileReceiptUpdate(
   newVerified: VerifiedPayment,
   options?: { updatedAtIso?: string }
 ): ReceiptReconciliationResult {
-  if (!existingReceipt || existingReceipt.schema !== 'ghostip.receipt.v1') {
-    throw new Error('Cannot reconcile update: invalid ghostip.receipt.v1 record.');
-  }
+  if (!existingReceipt || existingReceipt.schema !== REC_SCHEMA) failErr('Invalid ghostip.receipt.v1 record.');
   if (existingReceipt.intentId !== intent.intentId || existingReceipt.networkId !== intent.networkId) {
-    throw new Error('Cannot reconcile update: receipt intentId or networkId mismatch.');
+    failErr('Receipt intentId or networkId mismatch.');
   }
   if (!newVerified?.txHash || canonicalTxKey(intent.networkId, newVerified.txHash) !== canonicalTxKey(intent.networkId, existingReceipt.txHash)) {
-    throw new Error('Cannot reconcile update: verification txHash missing or mismatched.');
+    failErr('Verification txHash missing or mismatched.');
   }
 
-  const updatedAtIso =
-    typeof options?.updatedAtIso === 'string' && !Number.isNaN(Date.parse(options.updatedAtIso))
-      ? options.updatedAtIso
-      : new Date().toISOString();
-
-  const reorg = detectChainReorg(
-    {
-      networkId: existingReceipt.networkId,
-      txHash: existingReceipt.txHash,
-      confirmations: existingReceipt.confirmations,
-      blockHeight: existingReceipt.blockHeight,
-      blockHash: existingReceipt.blockHash,
-      status: existingReceipt.status,
-    },
-    {
-      networkId: intent.networkId,
-      txHash: newVerified.txHash,
-      confirmations: newVerified.confirmations,
-      blockHeight: newVerified.blockHeight,
-      blockHash: newVerified.blockHash,
-      status: newVerified.status,
-      reorged: newVerified.status === 'reorged',
-    }
-  );
+  const updatedAtIso = validIso(options?.updatedAtIso);
+  const curStatus = existingReceipt.status;
+  const newStatus = newVerified.status;
+  const reorg = detectChainReorg(existingReceipt, { ...newVerified, networkId: intent.networkId, reorged: newStatus === ST_REORG });
   const reorgReasons = [...reorg.reasons];
   if (
     newVerified.observedAmountAtomic !== undefined &&
     existingReceipt.verifiedAmountAtomic !== '0' &&
     newVerified.observedAmountAtomic !== existingReceipt.verifiedAmountAtomic &&
-    (existingReceipt.status === 'confirmed' || existingReceipt.status === 'finalized')
+    (curStatus === ST_CONF || curStatus === ST_FIN)
   ) {
     reorgReasons.push(`Observed amount changed (${existingReceipt.verifiedAmountAtomic} -> ${newVerified.observedAmountAtomic}).`);
   }
@@ -768,38 +688,37 @@ export function reconcileReceiptUpdate(
     return {
       receipt: {
         ...existingReceipt,
-        status: 'reorged',
+        status: ST_REORG,
         confirmations: newVerified.confirmations,
-        ...(newVerified.blockHeight !== undefined ? { blockHeight: newVerified.blockHeight } : {}),
-        ...(newVerified.blockHash !== undefined ? { blockHash: newVerified.blockHash } : {}),
+        ...metaOf(newVerified.blockHeight, newVerified.blockHash),
         updatedAtIso,
         reorgReasons,
         note: `Reorg detected: ${reorgReasons.join(' ')}`,
       },
       changed: true,
-      transition: `${existingReceipt.status}->reorged`,
+      transition: `${curStatus}->${ST_REORG}`,
       reorged: true,
       reorgReasons,
     };
   }
 
-  if (newVerified.status === 'unverified') {
-    return { receipt: existingReceipt, changed: false, transition: `${existingReceipt.status}->${existingReceipt.status}`, reorged: false, reorgReasons: [] };
+  if (newStatus === ST_UNV) {
+    return { receipt: existingReceipt, changed: false, transition: `${curStatus}->${curStatus}`, reorged: false, reorgReasons: [] };
   }
-  if (existingReceipt.status === 'reorged') {
-    return { receipt: existingReceipt, changed: false, transition: 'reorged->reorged', reorged: true, reorgReasons: existingReceipt.reorgReasons ?? ['Previously reorged.'] };
+  if (curStatus === ST_REORG) {
+    return { receipt: existingReceipt, changed: false, transition: `${ST_REORG}->${ST_REORG}`, reorged: true, reorgReasons: existingReceipt.reorgReasons ?? ['Previously reorged.'] };
   }
 
-  const nextStatus: VerificationStatus = LIFECYCLE_RANK[newVerified.status] >= LIFECYCLE_RANK[existingReceipt.status] ? newVerified.status : existingReceipt.status;
+  const nextStatus: VerificationStatus = LIFECYCLE_RANK[newStatus] >= LIFECYCLE_RANK[curStatus] ? newStatus : curStatus;
   const nextConf = Math.max(existingReceipt.confirmations, newVerified.confirmations);
-  const nextBlockHeight = newVerified.blockHeight ?? existingReceipt.blockHeight;
-  const nextBlockHash = newVerified.blockHash ?? existingReceipt.blockHash;
+  const nextH = newVerified.blockHeight ?? existingReceipt.blockHeight;
+  const nextBH = newVerified.blockHash ?? existingReceipt.blockHash;
   const nextMemo = newVerified.memo ?? existingReceipt.memo;
   const changed =
-    nextStatus !== existingReceipt.status ||
+    nextStatus !== curStatus ||
     nextConf !== existingReceipt.confirmations ||
-    nextBlockHeight !== existingReceipt.blockHeight ||
-    nextBlockHash !== existingReceipt.blockHash ||
+    nextH !== existingReceipt.blockHeight ||
+    nextBH !== existingReceipt.blockHash ||
     nextMemo !== existingReceipt.memo;
 
   const updated: DonationReceipt = {
@@ -810,13 +729,11 @@ export function reconcileReceiptUpdate(
       existingReceipt.verifiedAmountAtomic === '0' && newVerified.observedAmountAtomic
         ? newVerified.observedAmountAtomic
         : existingReceipt.verifiedAmountAtomic,
-    ...(nextBlockHeight !== undefined ? { blockHeight: nextBlockHeight } : {}),
-    ...(nextBlockHash !== undefined ? { blockHash: nextBlockHash } : {}),
-    ...(nextMemo !== undefined ? { memo: nextMemo } : {}),
+    ...metaOf(nextH, nextBH, nextMemo),
     ...(changed ? { updatedAtIso } : {}),
   };
-  if (nextStatus === 'finalized' && existingReceipt.status !== 'finalized') delete updated.note;
-  return { receipt: updated, changed, transition: `${existingReceipt.status}->${nextStatus}`, reorged: false, reorgReasons: [] };
+  if (nextStatus === ST_FIN && curStatus !== ST_FIN) delete updated.note;
+  return { receipt: updated, changed, transition: `${curStatus}->${nextStatus}`, reorged: false, reorgReasons: [] };
 }
 
 // ---------------------------------------------------------------------------
@@ -824,79 +741,62 @@ export function reconcileReceiptUpdate(
 // ---------------------------------------------------------------------------
 
 const DOMAIN_RECEIPT = 'GhosTip-Receipt-v1:';
-const LOWER_HEX64_RE = /^[0-9a-f]{64}$/;
-const LOWER_HEX128_RE = /^[0-9a-f]{128}$/;
-const ALLOWED_SIGNED_RECEIPT_KEYS: ReadonlySet<string> = new Set([
-  'schema',
-  'receipt',
-  'receiptDigestHex',
-  'issuerPublicKeyHex',
-  'signatureHex',
+const ALLOWED_SIGNED_RECEIPT_KEYS: ReadonlySet<string> = /*#__PURE__*/ new Set([
+  'schema', 'receipt', 'receiptDigestHex', 'issuerPublicKeyHex', 'signatureHex',
 ]);
 
 function isValidFullReceiptObject(r: Record<string, unknown>, strictHash: boolean): boolean {
-  if (r.schema !== 'ghostip.receipt.v1' || !isNonEmptyStr(r.receiptId) || !isNonEmptyStr(r.intentId)) return false;
-  if (typeof r.networkId !== 'string') return false;
-  const net = getNetwork(r.networkId);
-  if (!net) return false;
-  if (typeof r.assetId !== 'string' || !getAsset(r.assetId) || !getSupportedPair(r.assetId, r.networkId)) return false;
-  if (!isNonEmptyStr(r.recipient)) return false;
-  if (typeof r.txHash !== 'string' || !hasTxHashShape(net.family, r.txHash, !strictHash)) return false;
-  if (typeof r.status !== 'string' || !VALID_VERIFICATION_STATUSES.has(r.status)) return false;
-  if (!isNonNegInt(r.confirmations)) return false;
-  if (typeof r.expectedAmountAtomic !== 'string' || !/^[1-9]\d*$/.test(r.expectedAmountAtomic)) return false;
-  if (typeof r.verifiedAmountAtomic !== 'string' || !/^(?:0|[1-9]\d*)$/.test(r.verifiedAmountAtomic)) return false;
-  if ((r.status === 'observed' || r.status === 'confirmed' || r.status === 'finalized') && !/^[1-9]\d*$/.test(r.verifiedAmountAtomic)) {
-    return false;
-  }
-  if (r.amountAtomic !== undefined && (typeof r.amountAtomic !== 'string' || !/^(?:0|[1-9]\d*)$/.test(r.amountAtomic))) return false;
-  if (r.issuedAtIso !== undefined && (typeof r.issuedAtIso !== 'string' || Number.isNaN(Date.parse(r.issuedAtIso)))) return false;
-  if (r.maintainerAmountAtomic !== undefined && (typeof r.maintainerAmountAtomic !== 'string' || !/^(?:0|[1-9]\d*)$/.test(r.maintainerAmountAtomic))) return false;
-  if (r.maintainerAuthorized !== undefined && typeof r.maintainerAuthorized !== 'boolean') return false;
-  if (r.blockHeight !== undefined && !isNonNegInt(r.blockHeight)) return false;
-  if (r.blockHash !== undefined && !isNonEmptyStr(r.blockHash)) return false;
-  if (r.memo !== undefined && typeof r.memo !== 'string') return false;
-  return true;
+  const {
+    schema, receiptId, intentId, networkId, assetId, recipient, txHash, status, confirmations,
+    expectedAmountAtomic, verifiedAmountAtomic, amountAtomic, issuedAtIso,
+    maintainerAmountAtomic, maintainerAuthorized, blockHeight, blockHash, memo,
+  } = r;
+  if (schema !== REC_SCHEMA || !isNonEmptyStr(receiptId) || !isNonEmptyStr(intentId) || !isS(networkId)) return false;
+  const net = getNetwork(networkId);
+  if (!net || !isS(assetId) || !getAsset(assetId) || !getSupportedPair(assetId, networkId)) return false;
+  if (!isNonEmptyStr(recipient) || !isS(txHash) || !hasTxHashShape(net.family, txHash, !strictHash)) return false;
+  if (!isS(status) || !VALID_VERIFICATION_STATUSES.has(status) || !isNonNegInt(confirmations)) return false;
+  if (!isPosInt(expectedAmountAtomic) || !isNonNegDigits(verifiedAmountAtomic)) return false;
+  if ((status === ST_OBS || status === ST_CONF || status === ST_FIN) && !isPosInt(verifiedAmountAtomic)) return false;
+  return (
+    optCheck(amountAtomic, isNonNegDigits) &&
+    optCheck(issuedAtIso, isIsoDate) &&
+    optCheck(maintainerAmountAtomic, isNonNegDigits) &&
+    optCheck(maintainerAuthorized, (v) => typeof v === 'boolean') &&
+    optCheck(blockHeight, isNonNegInt) &&
+    optCheck(blockHash, isNonEmptyStr) &&
+    optCheck(memo, isS)
+  );
 }
 
 export function computeReceiptDigest(receipt: DonationReceipt): string {
-  if (!isPlainObject(receipt) || receipt.schema !== 'ghostip.receipt.v1') {
-    throw new Error('computeReceiptDigest requires a valid ghostip.receipt.v1 object.');
-  }
-  if (hasPrototypePollutionKeys(receipt)) {
-    throw new Error('Prohibited prototype-pollution key in receipt payload.');
-  }
+  if (!isPlainObject(receipt) || receipt.schema !== REC_SCHEMA) failErr('computeReceiptDigest requires a ghostip.receipt.v1 object.');
+  if (hasPrototypePollutionKeys(receipt)) failErr('Prohibited prototype-pollution key in receipt.');
   return hex.encode(sha256(utf8.decode(DOMAIN_RECEIPT + canonicalJson(receipt))));
 }
 
 export function signPortableReceipt(receipt: DonationReceipt, privateKeyHex: string): SignedPortableReceipt {
   if (!isPlainObject(receipt) || hasPrototypePollutionKeys(receipt) || !isValidFullReceiptObject(receipt, true)) {
-    throw new Error('Cannot sign invalid or incomplete DonationReceipt.');
+    failErr('Cannot sign invalid or incomplete DonationReceipt.');
   }
-  if (typeof privateKeyHex !== 'string' || !/^[0-9a-fA-F]{64}$/.test(privateKeyHex.trim())) {
-    throw new Error('Ed25519 private key must be 32 bytes (64 hex characters).');
-  }
-  const privBytes = hex.decode(privateKeyHex.trim().toLowerCase());
+  const keyHex = lowS(privateKeyHex);
+  if (!LOWER_HEX64_RE.test(keyHex)) failErr('Ed25519 private key must be 32 bytes (64 hex chars).');
+  const privBytes = hex.decode(keyHex);
   try {
-    if (privBytes.length !== 32 || privBytes.every((b) => b === 0)) {
-      throw new Error('Refusing invalid or all-zero Ed25519 private key.');
-    }
+    if (privBytes.length !== 32 || privBytes.every((b) => b === 0)) failErr('Refusing invalid or all-zero Ed25519 private key.');
     const pubBytes = ed25519.getPublicKey(privBytes);
-    if (isWeakEd25519PublicKey(pubBytes)) {
-      throw new Error('Derived Ed25519 public key failed subgroup validity.');
-    }
+    if (isWeakEd25519PublicKey(pubBytes)) failErr('Derived Ed25519 public key failed subgroup validity.');
     const receiptCopy: DonationReceipt = {
       ...receipt,
-      ...(Array.isArray(receipt.reorgReasons) ? { reorgReasons: [...receipt.reorgReasons] } : {}),
+      ...(isA(receipt.reorgReasons) ? { reorgReasons: [...receipt.reorgReasons] } : {}),
     };
     const receiptDigestHex = computeReceiptDigest(receiptCopy);
-    const sigBytes = ed25519.sign(hex.decode(receiptDigestHex), privBytes);
     return {
-      schema: 'ghostip.signed-receipt.v1',
+      schema: SIGNED_SCHEMA,
       receipt: receiptCopy,
       receiptDigestHex,
       issuerPublicKeyHex: hex.encode(pubBytes),
-      signatureHex: hex.encode(sigBytes),
+      signatureHex: hex.encode(ed25519.sign(hex.decode(receiptDigestHex), privBytes)),
     };
   } finally {
     privBytes.fill(0);
@@ -907,60 +807,39 @@ export function verifyPortableReceipt(
   signed: SignedPortableReceipt,
   expectedIssuerPublicKeyHex?: string
 ): PortableReceiptVerificationResult {
+  const bad = (error: string, receiptDigestHex?: string): PortableReceiptVerificationResult => ({
+    valid: false,
+    ...(receiptDigestHex ? { receiptDigestHex } : {}),
+    error,
+  });
   try {
-    if (!isPlainObject(signed) || signed.schema !== 'ghostip.signed-receipt.v1') {
-      return { valid: false, error: 'Unsupported signed portable receipt schema.' };
-    }
-    if (hasPrototypePollutionKeys(signed)) {
-      return { valid: false, error: 'Prohibited prototype-pollution key in signed portable receipt.' };
-    }
+    if (!isPlainObject(signed) || signed.schema !== SIGNED_SCHEMA) return bad('Unsupported signed portable receipt schema.');
+    if (hasPrototypePollutionKeys(signed)) return bad('Prohibited prototype-pollution key.');
     for (const k of Object.keys(signed)) {
-      if (!ALLOWED_SIGNED_RECEIPT_KEYS.has(k)) {
-        return { valid: false, error: `Unauthenticated extra field "${k}" in signed portable receipt envelope.` };
-      }
+      if (!ALLOWED_SIGNED_RECEIPT_KEYS.has(k)) return bad(`Unauthenticated extra field "${k}".`);
     }
-    if (
-      typeof signed.receiptDigestHex !== 'string' ||
-      typeof signed.issuerPublicKeyHex !== 'string' ||
-      typeof signed.signatureHex !== 'string' ||
-      !LOWER_HEX64_RE.test(signed.receiptDigestHex) ||
-      !LOWER_HEX64_RE.test(signed.issuerPublicKeyHex) ||
-      !LOWER_HEX128_RE.test(signed.signatureHex)
-    ) {
-      return { valid: false, error: 'Malformed lowercase Ed25519 key, digest, or signature hex.' };
+    const { receiptDigestHex: dig, issuerPublicKeyHex: pub, signatureHex: sig, receipt } = signed;
+    if (!isS(dig) || !isS(pub) || !isS(sig) || !LOWER_HEX64_RE.test(dig) || !LOWER_HEX64_RE.test(pub) || !LOWER_HEX128_RE.test(sig)) {
+      return bad('Malformed lowercase Ed25519 hex.');
     }
     if (expectedIssuerPublicKeyHex !== undefined) {
-      const exp = typeof expectedIssuerPublicKeyHex === 'string' ? expectedIssuerPublicKeyHex.trim().toLowerCase() : '';
-      if (!LOWER_HEX64_RE.test(exp) || signed.issuerPublicKeyHex !== exp) {
-        return { valid: false, error: 'Issuer public key does not match expected creator public key.' };
-      }
+      const exp = lowS(expectedIssuerPublicKeyHex);
+      if (!LOWER_HEX64_RE.test(exp) || pub !== exp) return bad('Issuer public key mismatch.');
     }
-    if (!isPlainObject(signed.receipt) || !isValidFullReceiptObject(signed.receipt as unknown as Record<string, unknown>, true)) {
-      return { valid: false, error: 'Signed receipt payload failed structural validation.' };
+    if (!isPlainObject(receipt) || !isValidFullReceiptObject(receipt as unknown as Record<string, unknown>, true)) {
+      return bad('Signed receipt payload invalid.');
     }
-    const expectedDigest = computeReceiptDigest(signed.receipt);
-    if (expectedDigest !== signed.receiptDigestHex) {
-      return { valid: false, receiptDigestHex: expectedDigest, error: 'Receipt digest mismatch (receipt contents modified).' };
+    const expectedDigest = computeReceiptDigest(receipt);
+    if (expectedDigest !== dig) return bad('Receipt digest mismatch.', expectedDigest);
+    const pubBytes = hex.decode(pub);
+    if (isWeakEd25519PublicKey(pubBytes)) return bad('Weak Ed25519 public key refused.', expectedDigest);
+    if (!ed25519.verify(hex.decode(sig), hex.decode(expectedDigest), pubBytes)) {
+      return bad('Ed25519 signature verification failed.', expectedDigest);
     }
-    const pubBytes = hex.decode(signed.issuerPublicKeyHex);
-    if (isWeakEd25519PublicKey(pubBytes)) {
-      return { valid: false, receiptDigestHex: expectedDigest, error: 'Weak (identity, small-order, or non-canonical) Ed25519 public key refused.' };
-    }
-    if (!ed25519.verify(hex.decode(signed.signatureHex), hex.decode(expectedDigest), pubBytes)) {
-      return { valid: false, receiptDigestHex: expectedDigest, error: 'Ed25519 portable receipt signature verification failed.' };
-    }
-    return { valid: true, receiptDigestHex: expectedDigest, issuerPublicKeyHex: signed.issuerPublicKeyHex };
+    return { valid: true, receiptDigestHex: expectedDigest, issuerPublicKeyHex: pub };
   } catch (err) {
-    return { valid: false, error: err instanceof Error ? err.message : 'Portable receipt verification failed.' };
+    return bad(err instanceof Error ? err.message : 'Portable receipt verification failed.');
   }
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  return base64.encode(bytes);
-}
-
-function base64ToBytes(b64: string): Uint8Array {
-  return base64.decode(b64);
 }
 
 /**
@@ -972,36 +851,24 @@ const KDF_ITERATIONS = 600_000;
 const MIN_KDF_ITERATIONS = 100_000;
 const MAX_KDF_ITERATIONS = 2_000_000;
 
-function buildReceiptBundleAad(fields: {
+const buildReceiptBundleAad = (f: {
   schema: string;
   cipher: string;
   kdf: string;
   iterations: number;
   saltB64: string;
   ivB64: string;
-}): Uint8Array {
-  return new TextEncoder().encode(
-    JSON.stringify([
-      'ghostip.receipts-aad.v1',
-      fields.schema,
-      fields.cipher,
-      fields.kdf,
-      String(fields.iterations),
-      fields.saltB64,
-      fields.ivB64,
-    ])
-  );
-}
+}): Uint8Array => encUtf8(JSON.stringify(['ghostip.receipts-aad.v1', f.schema, f.cipher, f.kdf, '' + f.iterations, f.saltB64, f.ivB64]));
 
 async function deriveAesKey(passphrase: string, salt: Uint8Array, iterations: number): Promise<CryptoKey> {
   const subtle = requireSubtleCrypto();
-  const passBytes = new TextEncoder().encode(passphrase);
+  const passBytes = encUtf8(passphrase);
   try {
     const baseKey = await subtle.importKey('raw', passBytes as BufferSource, 'PBKDF2', false, ['deriveKey']);
     return await subtle.deriveKey(
       { name: 'PBKDF2', salt: salt as BufferSource, iterations, hash: 'SHA-256' },
       baseKey,
-      { name: 'AES-GCM', length: 256 },
+      { name: AES_GCM, length: 256 },
       false,
       ['encrypt', 'decrypt']
     );
@@ -1010,68 +877,40 @@ async function deriveAesKey(passphrase: string, salt: Uint8Array, iterations: nu
   }
 }
 
-export async function encryptReceiptBundle(
-  receipts: DonationReceipt[],
-  passphrase: string
-): Promise<EncryptedReceiptBundle> {
-  if (!passphrase || passphrase.length < 8) {
-    throw new Error('Passphrase must be at least 8 characters to encrypt local receipt storage.');
-  }
+export async function encryptReceiptBundle(receipts: DonationReceipt[], passphrase: string): Promise<EncryptedReceiptBundle> {
+  if (!passphrase || passphrase.length < 8) failErr('Passphrase must be at least 8 characters.');
   const subtle = requireSubtleCrypto();
-  const salt = new Uint8Array(16);
-  const iv = new Uint8Array(12);
-  globalThis.crypto.getRandomValues(salt);
-  globalThis.crypto.getRandomValues(iv);
-  const saltB64 = bytesToBase64(salt);
-  const ivB64 = bytesToBase64(iv);
-
-  const key = await deriveAesKey(passphrase, salt, KDF_ITERATIONS);
-  const aad = buildReceiptBundleAad({
-    schema: 'ghostip.encrypted-receipts.v1',
-    cipher: 'AES-256-GCM',
-    kdf: 'PBKDF2-SHA256',
+  const salt = randBytes(16);
+  const iv = randBytes(12);
+  const meta = {
+    schema: BUNDLE_SCHEMA,
+    cipher: AES_256,
+    kdf: KDF_ALG,
     iterations: KDF_ITERATIONS,
-    saltB64,
-    ivB64,
-  });
-  const plaintext = new TextEncoder().encode(JSON.stringify(receipts));
+    saltB64: base64.encode(salt),
+    ivB64: base64.encode(iv),
+  };
+  const key = await deriveAesKey(passphrase, salt, KDF_ITERATIONS);
+  const plaintext = encUtf8(JSON.stringify(receipts));
   try {
     const ct = await subtle.encrypt(
-      { name: 'AES-GCM', iv, additionalData: aad as BufferSource },
+      { name: AES_GCM, iv, additionalData: buildReceiptBundleAad(meta) as BufferSource },
       key,
       plaintext as BufferSource
     );
-    return {
-      schema: 'ghostip.encrypted-receipts.v1',
-      cipher: 'AES-256-GCM',
-      kdf: 'PBKDF2-SHA256',
-      iterations: KDF_ITERATIONS,
-      saltB64,
-      ivB64,
-      ciphertextB64: bytesToBase64(new Uint8Array(ct)),
-      aadBound: true,
-    };
+    return { ...meta, ciphertextB64: base64.encode(new Uint8Array(ct)), aadBound: true };
   } finally {
     plaintext.fill(0);
   }
 }
 
+const DOMAIN_RECEIPT_KEYS = 'networkId,assetId,recipient,status,confirmations,expectedAmountAtomic,verifiedAmountAtomic,amountAtomic'.split(',');
+
 function isValidRestoredReceipt(raw: unknown, strict: boolean): boolean {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
-  const r = raw as Record<string, unknown>;
-  if (r.schema !== 'ghostip.receipt.v1' || !isNonEmptyStr(r.txHash) || !isNonEmptyStr(r.intentId)) return false;
-  if (r.receiptId !== undefined && !isNonEmptyStr(r.receiptId)) return false;
-  const hasDomainField =
-    r.networkId !== undefined ||
-    r.assetId !== undefined ||
-    r.recipient !== undefined ||
-    r.status !== undefined ||
-    r.confirmations !== undefined ||
-    r.expectedAmountAtomic !== undefined ||
-    r.verifiedAmountAtomic !== undefined ||
-    r.amountAtomic !== undefined;
-  if (!strict && !hasDomainField) return true;
-  return isValidFullReceiptObject(r, strict);
+  if (!isObj(raw)) return false;
+  if (raw.schema !== REC_SCHEMA || !isNonEmptyStr(raw.txHash) || !isNonEmptyStr(raw.intentId)) return false;
+  if (raw.receiptId !== undefined && !isNonEmptyStr(raw.receiptId)) return false;
+  return !strict && !DOMAIN_RECEIPT_KEYS.some((k) => raw[k] !== undefined) ? true : isValidFullReceiptObject(raw, strict);
 }
 
 export async function decryptReceiptBundle(
@@ -1079,60 +918,53 @@ export async function decryptReceiptBundle(
   passphrase: string,
   options?: { strict?: boolean }
 ): Promise<DonationReceipt[]> {
-  if (!bundle || bundle.schema !== 'ghostip.encrypted-receipts.v1' || bundle.cipher !== 'AES-256-GCM') {
-    throw new Error('Unsupported encrypted receipt bundle format.');
+  if (!bundle || bundle.schema !== BUNDLE_SCHEMA || bundle.cipher !== AES_256) failErr('Unsupported receipt bundle format.');
+  const { kdf, aadBound, iterations, saltB64, ivB64, ciphertextB64 } = bundle;
+  if (kdf !== KDF_ALG) failErr('Unsupported KDF.');
+  if (aadBound !== undefined && aadBound !== true) failErr('Invalid AAD marker.');
+  if (!isInt(iterations) || iterations < MIN_KDF_ITERATIONS || iterations > MAX_KDF_ITERATIONS) {
+    failErr('Refusing weak or excessive KDF iterations.');
   }
-  if (bundle.kdf !== 'PBKDF2-SHA256') {
-    throw new Error('Unsupported KDF in encrypted receipt bundle.');
-  }
-  if (bundle.aadBound !== undefined && bundle.aadBound !== true) {
-    throw new Error('Invalid AAD binding marker in encrypted receipt bundle.');
-  }
-  if (!Number.isInteger(bundle.iterations) || bundle.iterations < MIN_KDF_ITERATIONS || bundle.iterations > MAX_KDF_ITERATIONS) {
-    throw new Error('Refusing weak or excessive KDF iteration count in encrypted receipt bundle.');
-  }
-  const salt = base64ToBytes(bundle.saltB64);
-  const iv = base64ToBytes(bundle.ivB64);
-  const ciphertext = base64ToBytes(bundle.ciphertextB64);
-  if (salt.length !== 16 || iv.length !== 12 || ciphertext.length < 16) {
-    throw new Error('Malformed AES-GCM salt, IV, or ciphertext length in encrypted receipt bundle.');
-  }
+  const salt = b64d(saltB64);
+  const iv = b64d(ivB64);
+  const ct = b64d(ciphertextB64);
+  if (salt.length !== 16 || iv.length !== 12 || ct.length < 16) failErr('Malformed AES-GCM lengths.');
   const subtle = requireSubtleCrypto();
-  const key = await deriveAesKey(passphrase, salt, bundle.iterations);
-  const params: AesGcmParams =
-    bundle.aadBound === true
-      ? { name: 'AES-GCM', iv: iv as BufferSource, additionalData: buildReceiptBundleAad(bundle) as BufferSource }
-      : { name: 'AES-GCM', iv: iv as BufferSource };
-  const pt = await subtle.decrypt(params, key, ciphertext as BufferSource);
-  const ptBytes = new Uint8Array(pt);
+  const key = await deriveAesKey(passphrase, salt, iterations);
+  const params: AesGcmParams = {
+    name: AES_GCM,
+    iv: iv as BufferSource,
+    ...(aadBound === true ? { additionalData: buildReceiptBundleAad(bundle) as BufferSource } : {}),
+  };
+  const ptBytes = new Uint8Array(await subtle.decrypt(params, key, ct as BufferSource));
   let parsed: unknown;
   try {
-    parsed = JSON.parse(new TextDecoder().decode(ptBytes), (k, v) =>
-      k === '__proto__' || k === 'constructor' || k === 'prototype' ? undefined : v
-    );
+    parsed = JSON.parse(new TextDecoder().decode(ptBytes), (k, v) => (PROTOTYPE_POLLUTION_KEYS.has(k) ? undefined : v));
   } finally {
     ptBytes.fill(0);
   }
   const strict = options?.strict === true;
-  if (!Array.isArray(parsed) || !parsed.every((r) => isValidRestoredReceipt(r, strict))) {
-    throw new Error('Corrupt receipt bundle payload.');
-  }
+  if (!isA(parsed) || !parsed.every((r) => isValidRestoredReceipt(r, strict))) failErr('Corrupt receipt bundle payload.');
   return parsed as DonationReceipt[];
 }
 
-/** A confirmation count read from untrusted JSON: a non-negative safe integer or 0. */
 const countOrZero = (v: unknown): number => (isNonNegInt(v) ? v : 0);
-
-/** An atomic amount read from untrusted JSON: a string of digits, else '0'. */
-const digitsOrZero = (v: unknown): string => (typeof v === 'string' && /^\d+$/.test(v) ? v : '0');
-/** Same, but a non-negative safe integer number is accepted too. */
-const atomicOrZero = (v: unknown): string => (isNonNegInt(v) ? String(v) : digitsOrZero(v));
+const digitsOrZero = (v: unknown): string => (isDigits(v) ? v : '0');
+const atomicOrZero = (v: unknown): string => (isNonNegInt(v) ? '' + v : digitsOrZero(v));
 
 /** Native transfers on Solana, TRON and XRPL look identical on mainnet and testnet and their results name no network. */
 const UNNAMED_NET = {
-  caveat:
-    'The evidence does not name its network (mainnet vs testnet): only recipient, amount and status were matched. Make sure it came from the network you selected.',
+  caveat: 'Evidence does not name its network (mainnet vs testnet); confirm it came from your selected network.',
 };
+
+const mkEv = (
+  txHash: string | undefined,
+  networkId: string,
+  amountAtomic: string,
+  confirmations: number,
+  txSucceeded: boolean,
+  extra?: Partial<ChainEvidence>
+): ChainEvidence => ({ txHash, networkId, amountAtomic, confirmations, ...extra, txSucceeded });
 
 /** Evidence a parser refuses to vouch for: the amount is blanked and the reason says why (verifyChainEvidence fails closed on it). */
 const cannotVerify = (
@@ -1140,16 +972,15 @@ const cannotVerify = (
   networkId: string,
   confirmations: number,
   unverifiableReason: string,
-  extra: Partial<ChainEvidence> = {}
-): ChainEvidence => ({ txHash, networkId, amountAtomic: '0', confirmations, ...extra, txSucceeded: false, unverifiableReason });
+  extra?: Partial<ChainEvidence>
+): ChainEvidence => mkEv(txHash, networkId, '0', confirmations, false, { ...extra, unverifiableReason });
 
 const ERC20_TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 
 /**
  * EVM receipts and token logs do not name their chain, and native ETH/BNB transfers and same-address recipients look
  * identical on every EVM chain. The only binding available offline is the chainId of the transaction object (or the
- * eth_chainId of the node) if the caller supplies it: a mismatch is reported as the other chain's network id so that
- * verifyChainEvidence's chain-substitution check fires; no chainId at all is surfaced as a caveat, never silently trusted.
+ * eth_chainId of the node) if the caller supplies it.
  */
 function bindEvmChain(
   networkId: string,
@@ -1160,26 +991,17 @@ function bindEvmChain(
   let foreign: bigint | undefined;
   let bound = false;
   for (const raw of claimed) {
-    if (raw === undefined || raw === null) continue;
-    const text = typeof raw === 'number' ? String(raw) : typeof raw === 'string' ? raw.trim() : '';
+    if (raw == null) continue;
+    const text = isN(raw) ? '' + raw : trimS(raw);
     const id = /^(?:0x[0-9a-f]{1,16}|[1-9]\d{0,18})$/i.test(text) ? BigInt(text) : 0n;
-    if (id <= 0n) {
-      return {
-        networkId,
-        unverifiableReason: 'Evidence chainId is not a valid EIP-155 chain id (expected a positive decimal or 0x-hex number).',
-      };
-    }
+    if (id <= 0n) return { networkId, unverifiableReason: 'Invalid EIP-155 chainId (expected positive decimal or 0x-hex).' };
     if (id === BigInt(expected)) bound = true;
     else foreign ??= id;
   }
-  if (foreign !== undefined) return { networkId: `eip155:${foreign.toString()}` };
+  if (foreign !== undefined) return { networkId: `eip155:${foreign}` };
   return bound
     ? { networkId }
-    : {
-        networkId,
-        caveat:
-          'The evidence carries no chainId, so it is not bound to this network: only recipient, amount and status were matched. Include tx.chainId (or chainId from eth_chainId) to bind the chain.',
-      };
+    : { networkId, caveat: 'Evidence has no chainId and is not bound to this network; include tx.chainId or eth_chainId to bind it.' };
 }
 
 export function parseEvmReceiptEvidence(input: {
@@ -1198,141 +1020,99 @@ export function parseEvmReceiptEvidence(input: {
   expectedRecipient: string;
   expectedContractOrMint?: string;
 }): ChainEvidence {
-  const r = input.receipt ?? {};
+  const { networkId, receipt = {}, tx, chainId, currentBlockNumber: curBlk, expectedRecipient, expectedContractOrMint: expContract } = input;
+  const { transactionHash, blockHash, status, blockNumber: rawBlk, logs } = receipt;
   let blockNum = NaN;
-  if (typeof r.blockNumber === 'string' && /^0x[0-9a-f]+$/i.test(r.blockNumber)) {
-    const bn = BigInt(r.blockNumber);
+  if (isS(rawBlk) && /^0x[0-9a-f]+$/i.test(rawBlk)) {
+    const bn = BigInt(rawBlk);
     if (bn <= BigInt(Number.MAX_SAFE_INTEGER)) blockNum = Number(bn);
-  } else if (typeof r.blockNumber === 'number') {
-    blockNum = r.blockNumber;
+  } else if (isN(rawBlk)) {
+    blockNum = rawBlk;
   }
   const hasBlock = isNonNegInt(blockNum);
-  const hasValidCurrent = isNonNegInt(input.currentBlockNumber) && input.currentBlockNumber >= blockNum;
-  const confirmations = hasBlock && hasValidCurrent ? input.currentBlockNumber - blockNum + 1 : 0;
-  const blockHash = normalizeBlockHash(r.blockHash, true);
-  const blockExtra: Partial<ChainEvidence> = {
-    ...(hasBlock ? { blockHeight: blockNum } : {}),
-    ...(blockHash !== undefined ? { blockHash } : {}),
-  };
-  const receiptHash = typeof r.transactionHash === 'string' ? r.transactionHash.trim() : '';
+  const validCur = isNonNegInt(curBlk) && curBlk >= blockNum;
+  const conf = hasBlock && validCur ? curBlk - blockNum + 1 : 0;
+  const bExtra = metaOf(hasBlock ? blockNum : undefined, normalizeBlockHash(blockHash, true));
+  const rHash = trimS(transactionHash);
+  const fail = (reason: string, c = 0) => cannotVerify(rHash || undefined, networkId, c, reason, bExtra);
 
-  // A mined receipt whose confirmations cannot be counted (no/invalid/lower current block) is unknown, not "0 confirmations".
-  if (hasBlock && !hasValidCurrent) {
-    return cannotVerify(
-      receiptHash || undefined,
-      input.networkId,
-      0,
-      'currentBlockNumber (eth_blockNumber as a decimal number) is missing or lower than the receipt block, so confirmations cannot be counted.',
-      blockExtra
-    );
-  }
+  if (hasBlock && !validCur) return fail('currentBlockNumber missing or lower than receipt block.');
 
   // Bind tx.hash to receipt.transactionHash BEFORE calling bindEvmChain for BOTH ERC-20 and native transfers.
-  if (input.tx !== undefined && input.tx !== null) {
-    const txHashStr = typeof input.tx === 'object' && typeof input.tx.hash === 'string' ? input.tx.hash.trim() : '';
-    if (!txHashStr || !receiptHash || txHashStr.toLowerCase() !== receiptHash.toLowerCase()) {
-      return cannotVerify(
-        receiptHash || undefined,
-        input.networkId,
-        confirmations,
-        'Transaction object and receipt cannot be bound: tx.hash must match receipt.transactionHash, so tx fields (including chainId) are not trusted.',
-        blockExtra
-      );
+  if (tx != null) {
+    const tHash = typeof tx === 'object' ? trimS(tx.hash) : '';
+    if (!tHash || !rHash || tHash.toLowerCase() !== rHash.toLowerCase()) {
+      return fail('Transaction and receipt cannot be bound: tx.hash must match receipt.transactionHash.', conf);
     }
   }
 
-  const txSucceeded = r.status === '0x1' || r.status === 1 || r.status === true;
-  const binding = bindEvmChain(input.networkId, input.tx?.chainId, input.chainId);
-  if (binding.unverifiableReason !== undefined) {
-    return cannotVerify(receiptHash || undefined, input.networkId, confirmations, binding.unverifiableReason, blockExtra);
-  }
+  const txOk = status === '0x1' || status === 1 || status === true;
+  const bind = bindEvmChain(networkId, tx?.chainId, chainId);
+  if (bind.unverifiableReason !== undefined) return fail(bind.unverifiableReason, conf);
+  const cav = bind.caveat !== undefined ? { caveat: bind.caveat } : undefined;
 
-  if (input.expectedContractOrMint) {
-    const targetContract = input.expectedContractOrMint.toLowerCase();
-    const recipSuffix = input.expectedRecipient.trim().toLowerCase().replace(/^0x/, '');
+  if (expContract) {
+    const targetC = expContract.toLowerCase();
+    const recipSuf = strip0x(lowS(expectedRecipient));
     let total = 0n;
-    let matchedRecipient: string | undefined;
-    let sawRemovedMatch = false;
-    for (const log of Array.isArray(r.logs) ? r.logs : []) {
-      if (!log || typeof log !== 'object' || log.address?.toLowerCase() !== targetContract) continue;
-      if (!Array.isArray(log.topics) || log.topics.length !== 3 || log.topics[0]?.toLowerCase() !== ERC20_TRANSFER_TOPIC) continue;
-      const toTopic = log.topics[2]?.toLowerCase() ?? '';
-      if (!/^0x0{24}[0-9a-f]{40}$/.test(toTopic)) continue;
-      if (toTopic.slice(26) === recipSuffix && typeof log.data === 'string' && /^0x[0-9a-f]{64}$/i.test(log.data)) {
-        if (log.removed === true) {
-          sawRemovedMatch = true;
-          continue;
-        }
-        total += BigInt(log.data);
-        matchedRecipient = '0x' + toTopic.slice(26);
+    let matched: string | undefined;
+    let sawRemoved = false;
+    for (const log of arrOf<{ address?: string; topics?: string[]; data?: string; removed?: boolean }>(logs)) {
+      if (!isO(log) || log.address?.toLowerCase() !== targetC) continue;
+      const t = log.topics;
+      if (!isA(t) || t.length !== 3 || t[0]?.toLowerCase() !== ERC20_TRANSFER_TOPIC) continue;
+      const to = t[2]?.toLowerCase() ?? '';
+      if (!/^0x0{24}[0-9a-f]{40}$/.test(to) || to.slice(26) !== recipSuf || !isS(log.data) || !HEX64_0X_RE.test(log.data)) continue;
+      if (log.removed === true) {
+        sawRemoved = true;
+        continue;
       }
+      total += BigInt(log.data);
+      matched = '0x' + to.slice(26);
     }
-    return {
-      txHash: r.transactionHash,
-      networkId: binding.networkId,
-      recipient: matchedRecipient,
-      contractOrMint: matchedRecipient ? input.expectedContractOrMint : undefined,
-      amountAtomic: total > 0n ? total.toString() : '0',
-      confirmations,
-      ...blockExtra,
-      txSucceeded,
-      ...(sawRemovedMatch ? { reorged: true } : {}),
-      ...(binding.caveat !== undefined ? { caveat: binding.caveat } : {}),
-    };
+    return mkEv(transactionHash, bind.networkId, '' + total, conf, txOk, {
+      recipient: matched,
+      contractOrMint: matched ? expContract : undefined,
+      ...bExtra,
+      ...(sawRemoved ? { reorged: true } : {}),
+      ...cav,
+    });
   }
 
-  const nativeAmount =
-    typeof input.tx?.value === 'string' && /^0x[0-9a-f]{1,64}$/i.test(input.tx.value) ? BigInt(input.tx.value).toString() : '0';
-  return {
-    txHash: r.transactionHash,
-    networkId: binding.networkId,
-    recipient: input.tx?.to,
-    amountAtomic: nativeAmount,
-    confirmations,
-    ...blockExtra,
-    txSucceeded,
-    ...(binding.caveat !== undefined ? { caveat: binding.caveat } : {}),
-  };
+  const nativeAmt = isS(tx?.value) && /^0x[0-9a-f]{1,64}$/i.test(tx.value) ? '' + BigInt(tx.value) : '0';
+  return mkEv(transactionHash, bind.networkId, nativeAmt, conf, txOk, { recipient: tx?.to, ...bExtra, ...cav });
 }
 
+const parseSatInt = (v: unknown): bigint | undefined =>
+  isNonNegInt(v) ? BigInt(v) : isS(v) && /^\d{1,19}$/.test(v) ? BigInt(v) : undefined;
+
 /**
- * Satoshi amount of one UTXO transaction output, or a reason string when it cannot be read exactly. Explorer JSON
- * carries BTC amounts as IEEE-754 doubles: only values that are exactly an 8-decimal amount (the double equals
- * Number(value.toFixed(8))) and stay below 2^53 satoshi are trusted; NaN/Infinity, negative, over-precise and
- * unsafe-magnitude numbers are refused instead of being rounded or silently skipped.
+ * Satoshi amount of one UTXO transaction output, or a reason string when it cannot be read exactly.
  */
 function parseUtxoOutputSats(
   out: { valueSat?: number | string; value?: string | number },
   esploraIntegerSats = false
 ): bigint | string {
-  const bad = (what: string) => `Transaction output amount is not an exact satoshi value (${what}); the transfer cannot be verified.`;
-  if (out.valueSat !== undefined) {
-    if (isNonNegInt(out.valueSat)) return BigInt(out.valueSat);
-    if (typeof out.valueSat === 'string' && /^\d{1,19}$/.test(out.valueSat)) return BigInt(out.valueSat);
-    return bad('invalid valueSat');
-  }
-  if (esploraIntegerSats) {
-    if (isNonNegInt(out.value)) return BigInt(out.value);
-    if (typeof out.value === 'string' && /^\d{1,19}$/.test(out.value)) return BigInt(out.value);
-    return bad('invalid Esplora satoshi value');
-  }
-  if (typeof out.value === 'string') {
+  const bad = (w: string) => `Output amount is not an exact satoshi value (${w}).`;
+  if (out.valueSat !== undefined) return parseSatInt(out.valueSat) ?? bad('valueSat');
+  const v = out.value;
+  if (esploraIntegerSats) return parseSatInt(v) ?? bad('Esplora sats');
+  if (isS(v)) {
     try {
-      return out.value === '0' || /^0(?:\.0+)?$/.test(out.value) ? 0n : parseDecimalToAtomic(out.value, 8);
+      return v === '0' || /^0(?:\.0+)?$/.test(v) ? 0n : parseDecimalToAtomic(v, 8);
     } catch {
-      return bad('value is not a plain decimal with at most 8 fractional digits');
+      return bad('decimal');
     }
   }
-  if (typeof out.value === 'number') {
-    const v = out.value;
-    if (!Number.isFinite(v) || v < 0) return bad('value is not a finite non-negative number');
+  if (isN(v)) {
+    if (!Number.isFinite(v) || v < 0) return bad('non-finite/negative');
     if (v === 0) return 0n;
-    if (v * 1e8 > Number.MAX_SAFE_INTEGER) return bad('value exceeds exact floating-point satoshi range');
+    if (v * 1e8 > Number.MAX_SAFE_INTEGER) return bad('range');
     const fixed = v.toFixed(8);
-    if (Number(fixed) !== v) return bad('value has more than 8 decimal places or is not exact');
+    if (Number(fixed) !== v) return bad('>8 decimals');
     return parseDecimalToAtomic(fixed, 8);
   }
-  return bad('output has no readable amount');
+  return bad('missing');
 }
 
 export function parseUtxoTxEvidence(input: {
@@ -1355,103 +1135,86 @@ export function parseUtxoTxEvidence(input: {
   currentTipHeight?: number;
   expectedRecipient: string;
 }): ChainEvidence {
-  const tx = input.tx ?? {};
-  const isEsplora = Boolean(tx.status && typeof tx.status === 'object' && !Array.isArray(tx.status) && typeof tx.status.confirmed === 'boolean');
-  const rawHeight = tx.blockheight ?? tx.block_height ?? tx.status?.block_height;
-  const blockHeight = isNonNegInt(rawHeight) ? rawHeight : undefined;
-  const blockHash = normalizeBlockHash(tx.blockhash ?? tx.block_hash ?? tx.status?.block_hash, false);
-  const blockExtra: Partial<ChainEvidence> = {
-    ...(blockHeight !== undefined ? { blockHeight } : {}),
-    ...(blockHash !== undefined ? { blockHash } : {}),
-  };
+  const { networkId, tx = {}, currentTipHeight: tip, expectedRecipient: expRecip } = input;
+  const { txid, confirmations: rawConf, blockhash, block_hash, blockheight, block_height, status: st, vout } = tx;
+  const isEsplora = isObj(st) && typeof st.confirmed === 'boolean';
+  const rawH = blockheight ?? block_height ?? st?.block_height;
+  const blkH = isNonNegInt(rawH) ? rawH : undefined;
+  const bExtra = metaOf(blkH, normalizeBlockHash(blockhash ?? block_hash ?? st?.block_hash, false));
 
-  let confirmations = 0;
+  let conf = 0;
   let reorged: true | undefined;
   let pending: true | undefined;
   let caveat: string | undefined;
 
-  if (tx.confirmations !== undefined) {
-    if (typeof tx.confirmations !== 'number' || !Number.isSafeInteger(tx.confirmations)) {
-      return cannotVerify(tx.txid, input.networkId, 0, 'UTXO confirmations must be a safe integer.', blockExtra);
-    }
-    if (tx.confirmations < 0) {
-      reorged = true;
-    } else {
-      confirmations = tx.confirmations;
-    }
+  if (rawConf !== undefined) {
+    if (!isN(rawConf) || !isSafeInt(rawConf)) return cannotVerify(txid, networkId, 0, 'UTXO confirmations must be a safe integer.', bExtra);
+    if (rawConf < 0) reorged = true;
+    else conf = rawConf;
   } else if (isEsplora) {
-    if (!tx.status!.confirmed) {
-      pending = true;
-    } else if (input.currentTipHeight !== undefined) {
-      if (!isNonNegInt(input.currentTipHeight) || blockHeight === undefined || input.currentTipHeight < blockHeight) {
-        return cannotVerify(tx.txid, input.networkId, 0, 'currentTipHeight is invalid or lower than block_height.', blockExtra);
+    if (!st.confirmed) pending = true;
+    else if (tip !== undefined) {
+      if (!isNonNegInt(tip) || blkH === undefined || tip < blkH) {
+        return cannotVerify(txid, networkId, 0, 'currentTipHeight invalid or lower than block_height.', bExtra);
       }
-      confirmations = input.currentTipHeight - blockHeight + 1;
+      conf = tip - blkH + 1;
     } else {
-      confirmations = 1;
-      caveat = 'Esplora status.confirmed is true without currentTipHeight; provide currentTipHeight to verify finality.';
+      conf = 1;
+      caveat = 'Esplora confirmed without currentTipHeight; supply currentTipHeight for finality.';
     }
   }
 
-  let sumSats = 0n;
+  let sum = 0n;
   let matched = false;
   let unusable: string | undefined;
-  const targetTrimmed = String(input.expectedRecipient ?? '').trim();
-  const targetLower = targetTrimmed.toLowerCase();
-  const isBech32 = targetLower.startsWith('bc1') || targetLower.startsWith('tb1');
-  for (const out of Array.isArray(tx.vout) ? tx.vout : []) {
-    if (!out || typeof out !== 'object') continue;
+  const target = String(expRecip ?? '');
+  for (const out of arrOf<NonNullable<typeof vout>[number]>(vout)) {
+    if (!isO(out)) continue;
+    const spk = out.scriptPubKey;
+    const spka = out.scriptpubkey_address;
     const addrs = [
-      ...(typeof out.scriptPubKey?.address === 'string' ? [out.scriptPubKey.address] : []),
-      ...(Array.isArray(out.scriptPubKey?.addresses) ? out.scriptPubKey.addresses.filter((a): a is string => typeof a === 'string') : []),
-      ...(typeof out.scriptpubkey_address === 'string' ? [out.scriptpubkey_address] : []),
+      ...(isS(spk?.address) ? [spk.address] : []),
+      ...arrOf(spk?.addresses).filter(isS),
+      ...(isS(spka) ? [spka] : []),
     ];
-    if (!addrs.some((a) => (isBech32 ? a.trim().toLowerCase() === targetLower : a.trim() === targetTrimmed))) continue;
-    const amount = parseUtxoOutputSats(out, typeof out.scriptpubkey_address === 'string' || (isEsplora && out.scriptPubKey === undefined));
-    if (typeof amount === 'string') {
-      unusable ??= amount;
+    if (!addrs.some((a) => addressesEqual('utxo', target, a))) continue;
+    const amt = parseUtxoOutputSats(out, isS(spka) || (isEsplora && spk === undefined));
+    if (isS(amt)) {
+      unusable ??= amt;
       continue;
     }
     matched = true;
-    sumSats += amount;
+    sum += amt;
   }
-  if (unusable !== undefined) {
-    return { ...cannotVerify(tx.txid, input.networkId, confirmations, unusable, blockExtra), txSucceeded: true };
-  }
-  return {
-    txHash: tx.txid,
-    networkId: input.networkId,
-    recipient: matched ? input.expectedRecipient : undefined,
-    amountAtomic: sumSats.toString(),
-    confirmations,
-    ...blockExtra,
-    txSucceeded: true,
+  if (unusable !== undefined) return mkEv(txid, networkId, '0', conf, true, { ...bExtra, unverifiableReason: unusable });
+  return mkEv(txid, networkId, '' + sum, conf, true, {
+    recipient: matched ? expRecip : undefined,
+    ...bExtra,
     ...(reorged ? { reorged: true } : {}),
     ...(pending ? { pending: true } : {}),
     ...(caveat !== undefined ? { caveat } : {}),
-  };
+  });
 }
 
-const SOLANA_MEMO_PROGRAMS: ReadonlySet<string> = new Set([
+const SOLANA_MEMO_PROGRAMS: ReadonlySet<string> = /*#__PURE__*/ new Set([
   'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
   'Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo',
 ]);
 
 function extractSolanaMemo(instructions: unknown, innerInstructions: unknown, keys: string[]): string | undefined {
   const scan = (list: unknown): string | undefined => {
-    if (!Array.isArray(list)) return undefined;
-    for (const rawIx of list) {
-      if (!rawIx || typeof rawIx !== 'object') continue;
-      const ix = rawIx as { program?: unknown; programId?: unknown; programIdIndex?: unknown; parsed?: unknown; data?: unknown };
-      const pid = typeof ix.programId === 'string' ? ix.programId : isNonNegInt(ix.programIdIndex) ? keys[ix.programIdIndex] : undefined;
-      if ((pid === undefined || !SOLANA_MEMO_PROGRAMS.has(pid)) && ix.program !== 'spl-memo') continue;
-      if (isNonEmptyStr(ix.parsed)) return ix.parsed;
-      if (isNonEmptyStr(ix.data) && ix.data.length <= 2048) {
+    for (const rawIx of arrOf(list)) {
+      if (!isO(rawIx)) continue;
+      const { program, programId, programIdIndex, parsed, data } = rawIx;
+      const pid = isS(programId) ? programId : isNonNegInt(programIdIndex) ? keys[programIdIndex] : undefined;
+      if ((pid === undefined || !SOLANA_MEMO_PROGRAMS.has(pid)) && program !== 'spl-memo') continue;
+      if (isNonEmptyStr(parsed)) return parsed;
+      if (isNonEmptyStr(data) && data.length <= 2048) {
         try {
-          const text = new TextDecoder('utf-8', { fatal: true }).decode(base58.decode(ix.data.trim()));
-          if (text.trim().length > 0) return text;
+          const text = decodeFatalUtf8(base58.decode(data.trim()));
+          if (text && text.trim()) return text;
         } catch {
-          // ignore malformed base58/UTF-8
+          // ignore malformed base58
         }
       }
     }
@@ -1459,11 +1222,9 @@ function extractSolanaMemo(instructions: unknown, innerInstructions: unknown, ke
   };
   const top = scan(instructions);
   if (top !== undefined) return top;
-  if (Array.isArray(innerInstructions)) {
-    for (const g of innerInstructions) {
-      const hit = g && typeof g === 'object' ? scan((g as { instructions?: unknown }).instructions) : undefined;
-      if (hit !== undefined) return hit;
-    }
+  for (const g of arrOf(innerInstructions)) {
+    const hit = isO(g) ? scan(g.instructions) : undefined;
+    if (hit !== undefined) return hit;
   }
   return undefined;
 }
@@ -1495,184 +1256,106 @@ export function parseSolanaTxEvidence(input: {
   expectedRecipient: string;
   expectedMint?: string;
 }): ChainEvidence {
-  const resp = input.txResponse ?? {};
-  const sig = Array.isArray(resp.transaction?.signatures) ? resp.transaction.signatures[0] : undefined;
-  const blockExtra: Partial<ChainEvidence> = isNonNegInt(resp.slot) ? { blockHeight: resp.slot } : {};
-  const fail = (reason: string, conf = 0, extra: Partial<ChainEvidence> = blockExtra): ChainEvidence =>
-    cannotVerify(sig, input.networkId, conf, reason, extra);
+  const { networkId, txResponse: resp = {}, expectedRecipient: expRecip, expectedMint: expMint } = input;
+  const { slot, transaction: txn, meta, confirmationStatus: stRaw, confirmations: rawConf } = resp;
+  const msg = txn?.message;
+  const sig = isA(txn?.signatures) ? txn.signatures[0] : undefined;
+  const bExtra = metaOf(slot);
+  const fail = (reason: string, c = 0, ex: Partial<ChainEvidence> = bExtra) => cannotVerify(sig, networkId, c, reason, ex);
 
-  const statusRaw = resp.confirmationStatus as unknown;
-  const validStatus = statusRaw === 'processed' || statusRaw === 'confirmed' || statusRaw === 'finalized';
-  if (statusRaw !== undefined && statusRaw !== null && !validStatus) {
-    return fail(`Unrecognized Solana confirmationStatus "${String(statusRaw)}".`);
-  }
-  const hasRawConf = resp.confirmations !== undefined && resp.confirmations !== null;
-  const validConf = isNonNegInt(resp.confirmations);
-  if (hasRawConf && !validConf) {
-    return fail('Invalid Solana confirmations count.');
-  }
-  if (!validStatus && !validConf) {
-    return fail('Solana evidence lacks both confirmationStatus and numeric confirmations.');
-  }
+  const validSt = stRaw === 'processed' || stRaw === ST_CONF || stRaw === ST_FIN;
+  if (stRaw != null && !validSt) return fail(`Invalid Solana confirmationStatus "${String(stRaw)}".`);
+  const validConf = isNonNegInt(rawConf);
+  if (rawConf != null && !validConf) return fail('Invalid Solana confirmations.');
+  if (!validSt && !validConf) return fail('Solana evidence lacks confirmationStatus and confirmations.');
 
-  let confirmations: number;
+  let conf: number;
   let pending: true | undefined;
-  if (statusRaw === 'processed') {
-    confirmations = 0;
+  if (stRaw === 'processed') {
+    conf = 0;
     pending = true;
-  } else if (statusRaw === 'confirmed') {
-    confirmations = validConf ? Math.min(resp.confirmations as number, 31) : 1;
-  } else if (statusRaw === 'finalized') {
-    confirmations = validConf && (resp.confirmations as number) >= 32 ? (resp.confirmations as number) : 32;
+  } else if (stRaw === ST_CONF) {
+    conf = validConf ? Math.min(rawConf, 31) : 1;
+  } else if (stRaw === ST_FIN) {
+    conf = validConf && rawConf >= 32 ? rawConf : 32;
   } else {
-    confirmations = resp.confirmations as number;
+    conf = rawConf as number;
   }
 
-  const lookups = resp.transaction?.message?.addressTableLookups;
-  if (Array.isArray(lookups) && lookups.length > 0) {
-    const la = resp.meta?.loadedAddresses;
-    if (
-      !la ||
-      typeof la !== 'object' ||
-      Array.isArray(la) ||
-      (la.writable !== undefined && !Array.isArray(la.writable)) ||
-      (la.readonly !== undefined && !Array.isArray(la.readonly))
-    ) {
-      return fail('Solana v0 addressTableLookups require meta.loadedAddresses.', confirmations);
+  const { err, preBalances: preB, postBalances: postB, loadedAddresses: la, innerInstructions, preTokenBalances, postTokenBalances } = meta ?? {};
+  if (arrOf(msg?.addressTableLookups).length > 0) {
+    if (!isObj(la) || (la.writable !== undefined && !isA(la.writable)) || (la.readonly !== undefined && !isA(la.readonly))) {
+      return fail('Solana addressTableLookups require meta.loadedAddresses.', conf);
     }
   }
 
-  const staticKeys = (Array.isArray(resp.transaction?.message?.accountKeys) ? resp.transaction.message.accountKeys : []).map((k) =>
-    typeof k === 'string' ? k : k?.pubkey ?? ''
-  );
-  const writableKeys = Array.isArray(resp.meta?.loadedAddresses?.writable)
-    ? resp.meta.loadedAddresses.writable.filter((k): k is string => typeof k === 'string')
-    : [];
-  const readonlyKeys = Array.isArray(resp.meta?.loadedAddresses?.readonly)
-    ? resp.meta.loadedAddresses.readonly.filter((k): k is string => typeof k === 'string')
-    : [];
-  const keys = [...staticKeys, ...writableKeys, ...readonlyKeys];
-  const memo = extractSolanaMemo(resp.transaction?.message?.instructions, resp.meta?.innerInstructions, keys);
-  const extra: Partial<ChainEvidence> = { ...blockExtra, ...(memo !== undefined ? { memo } : {}) };
-  const txSucceeded = resp.meta?.err === null;
+  const keys = [
+    ...arrOf<string | { pubkey?: string }>(msg?.accountKeys).map((k) => (isS(k) ? k : k?.pubkey ?? '')),
+    ...arrOf(la?.writable).filter(isS),
+    ...arrOf(la?.readonly).filter(isS),
+  ];
+  const extra: Partial<ChainEvidence> = {
+    ...metaOf(slot, undefined, extractSolanaMemo(msg?.instructions, innerInstructions, keys)),
+    ...(pending ? { pending: true } : {}),
+  };
+  const txOk = err === null;
 
-  if (input.expectedMint) {
-    type TokenBal = { accountIndex?: number; owner?: string; mint?: string; uiTokenAmount?: { amount?: string; decimals?: number } };
-    const expectedDecimals = SUPPORTED_PAIRS.find(
-      (p) => p.networkId === input.networkId && p.contractOrMint === input.expectedMint
-    )?.decimals;
-
-    const rawPre = Array.isArray(resp.meta?.preTokenBalances) ? (resp.meta.preTokenBalances as TokenBal[]) : [];
-    const rawPost = Array.isArray(resp.meta?.postTokenBalances) ? (resp.meta.postTokenBalances as TokenBal[]) : [];
-    const postList = rawPost.filter((b) => b && b.owner === input.expectedRecipient && b.mint === input.expectedMint);
-    const postIdxSet = new Set(postList.map((b) => b.accountIndex).filter(isNonNegInt));
-    const preList = rawPre.filter(
-      (b) =>
-        b &&
-        b.mint === input.expectedMint &&
-        (b.owner === input.expectedRecipient || (b.owner === undefined && isNonNegInt(b.accountIndex) && postIdxSet.has(b.accountIndex)))
+  if (expMint) {
+    type TB = { accountIndex?: number; owner?: string; mint?: string; uiTokenAmount?: { amount?: string; decimals?: number } };
+    const expDec = SUPPORTED_PAIRS.find((p) => p.networkId === networkId && p.contractOrMint === expMint)?.decimals;
+    const postList = arrOf<TB>(postTokenBalances).filter((b) => b && b.owner === expRecip && b.mint === expMint);
+    const postIdx = new Set(postList.map((b) => b.accountIndex).filter(isNonNegInt));
+    const preList = arrOf<TB>(preTokenBalances).filter(
+      (b) => b && b.mint === expMint && (b.owner === expRecip || (b.owner === undefined && isNonNegInt(b.accountIndex) && postIdx.has(b.accountIndex)))
     );
+    if (preList.some((b) => b.owner !== expRecip)) return fail('Solana preTokenBalances omits owner.', conf, extra);
+    const all = [...preList, ...postList];
+    const withIdx = all.filter((b) => b.accountIndex !== undefined).length;
+    if (withIdx > 0 && withIdx < all.length) return fail('Solana token balances mix accountIndex.', conf, extra);
 
-    if (preList.some((b) => b.owner !== input.expectedRecipient)) {
-      return fail('Solana preTokenBalances entry omits owner for a matched accountIndex.', confirmations, extra);
-    }
-
-    const parseEntry = (b: TokenBal, label: string): bigint | string => {
-      const amtRaw = b?.uiTokenAmount?.amount;
-      if (typeof amtRaw !== 'string' || !/^\d+$/.test(amtRaw)) return `Corrupt uiTokenAmount.amount in ${label}.`;
-      const dec = b?.uiTokenAmount?.decimals;
-      if (dec !== undefined) {
-        if (!Number.isInteger(dec) || dec < 0 || dec > 18) return `Invalid uiTokenAmount.decimals in ${label}.`;
-        if (expectedDecimals !== undefined && dec !== expectedDecimals) {
-          return `Solana SPL decimals mismatch in ${label} (expected ${expectedDecimals}, got ${dec}).`;
+    const sumList = (list: TB[], label: string): bigint | string => {
+      let sum = 0n;
+      const seen = withIdx > 0 ? new Set<number>() : undefined;
+      for (const b of list) {
+        if (seen) {
+          const ai = b.accountIndex;
+          if (!isNonNegInt(ai)) return `Invalid accountIndex in ${label}.`;
+          if (seen.has(ai)) return `Duplicate accountIndex in ${label}.`;
+          seen.add(ai);
         }
+        const u = b?.uiTokenAmount;
+        if (!isDigits(u?.amount)) return `Corrupt amount in ${label}.`;
+        const dec = u.decimals;
+        if (dec !== undefined && (!isInt(dec) || dec < 0 || dec > 18 || (expDec !== undefined && dec !== expDec))) {
+          return `Invalid SPL decimals in ${label}.`;
+        }
+        sum += BigInt(u.amount);
       }
-      return BigInt(amtRaw);
+      return sum;
     };
-
-    const allMatched = [...preList, ...postList];
-    const withIdx = allMatched.filter((b) => b.accountIndex !== undefined).length;
-    if (withIdx > 0 && withIdx < allMatched.length) {
-      return fail('Solana token balances mix entries with and without accountIndex.', confirmations, extra);
-    }
-
-    let delta = 0n;
-    if (withIdx > 0) {
-      const collect = (list: TokenBal[], label: string): Map<number, bigint> | string => {
-        const map = new Map<number, bigint>();
-        for (const b of list) {
-          if (!isNonNegInt(b.accountIndex)) return `Invalid accountIndex in ${label}.`;
-          if (map.has(b.accountIndex)) return `Duplicate accountIndex in ${label}.`;
-          const val = parseEntry(b, label);
-          if (typeof val === 'string') return val;
-          map.set(b.accountIndex, val);
-        }
-        return map;
-      };
-      const preMap = collect(preList, 'preTokenBalances');
-      if (typeof preMap === 'string') return fail(preMap, confirmations, extra);
-      const postMap = collect(postList, 'postTokenBalances');
-      if (typeof postMap === 'string') return fail(postMap, confirmations, extra);
-      let netDelta = 0n;
-      for (const i of new Set([...preMap.keys(), ...postMap.keys()])) {
-        netDelta += (postMap.get(i) ?? 0n) - (preMap.get(i) ?? 0n);
-      }
-      delta = netDelta > 0n ? netDelta : 0n;
-    } else {
-      let preAmt = 0n;
-      let postAmt = 0n;
-      for (const b of preList) {
-        const v = parseEntry(b, 'preTokenBalances');
-        if (typeof v === 'string') return fail(v, confirmations, extra);
-        preAmt += v;
-      }
-      for (const b of postList) {
-        const v = parseEntry(b, 'postTokenBalances');
-        if (typeof v === 'string') return fail(v, confirmations, extra);
-        postAmt += v;
-      }
-      delta = postAmt > preAmt ? postAmt - preAmt : 0n;
-    }
-
-    return {
-      txHash: sig,
-      networkId: input.networkId,
-      recipient: postList.length > 0 ? input.expectedRecipient : undefined,
-      contractOrMint: postList.length > 0 ? input.expectedMint : undefined,
-      amountAtomic: delta.toString(),
-      confirmations,
+    const preSum = sumList(preList, 'preTokenBalances');
+    if (isS(preSum)) return fail(preSum, conf, extra);
+    const postSum = sumList(postList, 'postTokenBalances');
+    if (isS(postSum)) return fail(postSum, conf, extra);
+    return mkEv(sig, networkId, '' + (postSum > preSum ? postSum - preSum : 0n), conf, txOk, {
+      recipient: postList.length > 0 ? expRecip : undefined,
+      contractOrMint: postList.length > 0 ? expMint : undefined,
       ...extra,
-      txSucceeded,
-      ...(pending ? { pending: true } : {}),
-    };
+    });
   }
 
-  const preBals = resp.meta?.preBalances;
-  const postBals = resp.meta?.postBalances;
-  if (!Array.isArray(preBals) || !Array.isArray(postBals) || keys.length !== preBals.length || preBals.length !== postBals.length) {
-    return fail('Solana keys/preBalances/postBalances length mismatch.', confirmations, extra);
+  if (!isA(preB) || !isA(postB) || keys.length !== preB.length || preB.length !== postB.length) {
+    return fail('Solana balances length mismatch.', conf, extra);
   }
-  const idx = keys.indexOf(input.expectedRecipient);
+  const idx = keys.indexOf(expRecip);
   let delta = 0n;
   if (idx >= 0) {
-    const preRaw = preBals[idx];
-    const postRaw = postBals[idx];
-    if (!isNonNegInt(preRaw) || !isNonNegInt(postRaw)) {
-      return fail('Invalid lamport balance in Solana preBalances/postBalances.', confirmations, extra);
-    }
-    if (postRaw > preRaw) delta = BigInt(postRaw - preRaw);
+    const preV = preB[idx];
+    const postV = postB[idx];
+    if (!isNonNegInt(preV) || !isNonNegInt(postV)) return fail('Invalid Solana lamport balance.', conf, extra);
+    if (postV > preV) delta = BigInt(postV - preV);
   }
-  return {
-    txHash: sig,
-    networkId: input.networkId,
-    recipient: idx >= 0 ? input.expectedRecipient : undefined,
-    amountAtomic: delta.toString(),
-    confirmations,
-    ...extra,
-    txSucceeded,
-    ...(pending ? { pending: true } : {}),
-    ...UNNAMED_NET,
-  };
+  return mkEv(sig, networkId, '' + delta, conf, txOk, { recipient: idx >= 0 ? expRecip : undefined, ...extra, ...UNNAMED_NET });
 }
 
 export function parseXrplTxEvidence(input: {
@@ -1692,75 +1375,41 @@ export function parseXrplTxEvidence(input: {
   currentValidatedLedger?: number;
   strictTransactionType?: boolean;
 }): ChainEvidence {
-  const tx = input.tx ?? {};
-  const blockHeight = isNonNegInt(tx.ledger_index) ? tx.ledger_index : undefined;
-  const blockHash = normalizeBlockHash(tx.ledger_hash, false);
+  const { networkId, tx = {}, currentValidatedLedger: curLed, strictTransactionType: strictType } = input;
+  const { hash, TransactionType: txType, Destination: dest, DestinationTag: tag, validated, ledger_index: lIdx, ledger_hash: lHash, Memos, meta } = tx;
+  const blkH = isNonNegInt(lIdx) ? lIdx : undefined;
   let memo: string | undefined;
-  if (Array.isArray(tx.Memos)) {
-    for (const m of tx.Memos) {
-      const dec = m && typeof m === 'object' ? decodeHexUtf8(m.Memo?.MemoData) : undefined;
-      if (dec !== undefined && dec.trim().length > 0) {
-        memo = dec;
-        break;
-      }
+  for (const m of arrOf<{ Memo?: { MemoData?: string } }>(Memos)) {
+    const dec = isO(m) ? decodeHexUtf8(m.Memo?.MemoData) : undefined;
+    if (dec && dec.trim()) {
+      memo = dec;
+      break;
     }
   }
-  const extra: Partial<ChainEvidence> = {
-    ...(blockHeight !== undefined ? { blockHeight } : {}),
-    ...(blockHash !== undefined ? { blockHash } : {}),
-    ...(memo !== undefined ? { memo } : {}),
-  };
-  const fail = (reason: string) => cannotVerify(tx.hash, input.networkId, 0, reason, extra);
+  const extra = metaOf(blkH, normalizeBlockHash(lHash, false), memo);
+  const fail = (reason: string) => cannotVerify(hash, networkId, 0, reason, extra);
 
-  if (tx.TransactionType !== undefined && tx.TransactionType !== 'Payment') {
-    return fail(`XRPL TransactionType "${String(tx.TransactionType)}" is not "Payment".`);
-  }
-  if (tx.TransactionType === undefined && input.strictTransactionType === true) {
-    return fail('XRPL transaction omits TransactionType (expected "Payment").');
-  }
+  if (txType !== undefined && txType !== 'Payment') return fail(`XRPL TransactionType "${String(txType)}" != "Payment".`);
+  if (txType === undefined && strictType === true) return fail('XRPL tx omits TransactionType.');
 
-  // Never fall back to tx.Amount: XRPL Partial Payments can set large tx.Amount while meta.delivered_amount is tiny,
-  // "unavailable", or an issued currency (IOU) object.
-  const delivered = tx.meta?.delivered_amount;
-  if (delivered === 'unavailable') {
-    return fail('XRPL meta.delivered_amount is "unavailable"; tx.Amount is never trusted.');
-  }
-  if (delivered !== undefined && delivered !== null && typeof delivered !== 'string') {
-    return fail('XRPL meta.delivered_amount is a non-XRP IOU or invalid value.');
+  // Never fall back to tx.Amount: XRPL Partial Payments can set large tx.Amount while meta.delivered_amount is tiny/unavailable/IOU.
+  const deliv = meta?.delivered_amount;
+  if (deliv === 'unavailable') return fail('XRPL meta.delivered_amount unavailable; tx.Amount untrusted.');
+  if (deliv != null && !isS(deliv)) return fail('XRPL meta.delivered_amount is non-XRP IOU/invalid.');
+
+  if (validated === true && curLed !== undefined) {
+    if (!isNonNegInt(curLed)) return fail('Invalid XRPL currentValidatedLedger.');
+    if (blkH !== undefined && curLed < blkH) return fail(`XRPL currentValidatedLedger (${curLed}) < ledger_index (${blkH}).`);
   }
 
-  if (tx.validated === true && input.currentValidatedLedger !== undefined) {
-    if (!isNonNegInt(input.currentValidatedLedger)) {
-      return fail('XRPL currentValidatedLedger is not a valid non-negative integer.');
-    }
-    if (blockHeight !== undefined && input.currentValidatedLedger < blockHeight) {
-      return fail(`XRPL currentValidatedLedger (${input.currentValidatedLedger}) < ledger_index (${blockHeight}).`);
-    }
-  }
-
-  const txSucceeded = Boolean(tx.validated && tx.meta?.TransactionResult === 'tesSUCCESS');
-  const amountAtomic = typeof delivered === 'string' && /^\d+$/.test(delivered) ? delivered : '0';
-  const confirmations = tx.validated
-    ? isNonNegInt(input.currentValidatedLedger) && blockHeight !== undefined && input.currentValidatedLedger >= blockHeight
-      ? input.currentValidatedLedger - blockHeight + 1
-      : 1
-    : 0;
-  const caveat =
-    tx.TransactionType === undefined
-      ? `${UNNAMED_NET.caveat} TransactionType was omitted; include TransactionType: "Payment" for strict validation.`
-      : UNNAMED_NET.caveat;
-  return {
-    txHash: tx.hash,
-    networkId: input.networkId,
-    recipient: tx.Destination,
-    destinationTag: tx.DestinationTag,
-    amountAtomic,
-    confirmations,
+  const conf = validated ? (isNonNegInt(curLed) && blkH !== undefined && curLed >= blkH ? curLed - blkH + 1 : 1) : 0;
+  return mkEv(hash, networkId, digitsOrZero(deliv), conf, !!(validated && meta?.TransactionResult === 'tesSUCCESS'), {
+    recipient: dest,
+    destinationTag: tag,
     ...extra,
-    txSucceeded,
-    pending: tx.validated ? undefined : true,
-    caveat,
-  };
+    pending: validated ? undefined : true,
+    caveat: txType === undefined ? `${UNNAMED_NET.caveat} TransactionType omitted.` : UNNAMED_NET.caveat,
+  });
 }
 
 export function parseTronTxEvidence(input: {
@@ -1803,200 +1452,157 @@ export function parseTronTxEvidence(input: {
   expectedRecipient: string;
   expectedContractOrMint?: string;
 }): ChainEvidence {
-  const info = input.txInfo ?? {};
-  const tx = input.tx;
-  const infoId = isNonEmptyStr(info.id) ? info.id.trim() : isNonEmptyStr(info.txID) ? info.txID.trim() : undefined;
-  const txId = tx && typeof tx === 'object' && isNonEmptyStr(tx.txID) ? tx.txID.trim() : undefined;
-  if (tx !== undefined && tx !== null && (!txId || (infoId && txId.toLowerCase() !== infoId.toLowerCase()))) {
-    return cannotVerify(infoId, input.networkId, 0, 'TRON tx.txID does not match txInfo.id.');
+  const { networkId, txInfo: info = {}, tx, currentBlockNumber: curBlk, expectedRecipient: expRecip, expectedContractOrMint: expContract } = input;
+  const { id, txID, blockNumber, blockHash, block_hash, confirmations: rawConf, result, receipt, ret, log, trc20TransferInfo, raw_data, to_address, amount } = info;
+  const infoId = trimS(id) || trimS(txID) || undefined;
+  const txId = isO(tx) ? trimS(tx.txID) || undefined : undefined;
+  if (tx != null && (!txId || (infoId && txId.toLowerCase() !== infoId.toLowerCase()))) {
+    return cannotVerify(infoId, networkId, 0, 'TRON tx.txID != txInfo.id.');
   }
   const txHash = infoId ?? txId;
-  const blockHeight = isNonNegInt(info.blockNumber) ? info.blockNumber : undefined;
-  const blockHash = normalizeBlockHash(info.blockHash ?? info.block_hash, false);
-  const rawData = info.raw_data ?? tx?.raw_data;
-  const memo = decodeHexUtf8(rawData?.data);
-  const metaExtra: Partial<ChainEvidence> = {
-    ...(blockHeight !== undefined ? { blockHeight } : {}),
-    ...(blockHash !== undefined ? { blockHash } : {}),
-    ...(memo !== undefined ? { memo } : {}),
-  };
-  const fail = (reason: string, conf = 0) => cannotVerify(txHash, input.networkId, conf, reason, metaExtra);
+  const blkH = isNonNegInt(blockNumber) ? blockNumber : undefined;
+  const rawData = raw_data ?? tx?.raw_data;
+  const mExtra = metaOf(blkH, normalizeBlockHash(blockHash ?? block_hash, false), decodeHexUtf8(rawData?.data));
+  const fail = (reason: string, c = 0) => cannotVerify(txHash, networkId, c, reason, mExtra);
 
-  let confirmations: number;
-  if (isNonNegInt(info.confirmations)) {
-    confirmations = info.confirmations;
-  } else if (info.confirmations === undefined && isNonNegInt(input.currentBlockNumber) && blockHeight !== undefined) {
-    if (input.currentBlockNumber < blockHeight) {
-      return fail(`TRON currentBlockNumber (${input.currentBlockNumber}) < blockNumber (${blockHeight}).`);
-    }
-    confirmations = input.currentBlockNumber - blockHeight + 1;
+  let conf: number;
+  if (isNonNegInt(rawConf)) conf = rawConf;
+  else if (rawConf === undefined && isNonNegInt(curBlk) && blkH !== undefined) {
+    if (curBlk < blkH) return fail(`TRON currentBlockNumber (${curBlk}) < blockNumber (${blkH}).`);
+    conf = curBlk - blkH + 1;
   } else {
-    return fail('TRON transaction info carries no valid "confirmations" count (or blockNumber + currentBlockNumber).');
+    return fail('TRON tx lacks valid confirmations.');
   }
 
-  const topResultFailed = typeof info.result === 'string' && info.result !== 'SUCCESS';
-  const retArr = Array.isArray(info.ret) ? info.ret : Array.isArray(tx?.ret) ? tx.ret : undefined;
-  const retFailed = Array.isArray(retArr) && retArr.length > 0 && retArr[0]?.contractRet !== 'SUCCESS';
-  const targetRecipientHex = tronAddressToHex20(input.expectedRecipient);
+  const SUC = 'SUCCESS';
+  const rRes = receipt?.result;
+  const topFailed = isS(result) && result !== SUC;
+  const retArr = isA(ret) ? ret : isA(tx?.ret) ? tx.ret : undefined;
+  const hasRet = isA(retArr) && retArr.length > 0;
+  const cRet = hasRet ? retArr[0]?.contractRet : undefined;
+  const baseOk = !topFailed && !(hasRet && cRet !== SUC);
+  const targetRecipHex = tronAddressToHex20(expRecip);
+  const done = (recipient: string | undefined, amt: string, ok: boolean, contract?: string, unnamed = true) =>
+    mkEv(txHash, networkId, amt, conf, ok, {
+      recipient,
+      ...(contract !== undefined ? { contractOrMint: contract } : {}),
+      ...mExtra,
+      ...(unnamed ? UNNAMED_NET : {}),
+    });
 
-  if (input.expectedContractOrMint) {
-    const txSucceeded = !topResultFailed && !retFailed && info.receipt?.result === 'SUCCESS';
-    const targetContractHex = tronAddressToHex20(input.expectedContractOrMint);
-    const topic0Transfer = ERC20_TRANSFER_TOPIC.slice(2);
-
-    if (Array.isArray(info.trc20TransferInfo)) {
+  if (expContract) {
+    const txOk = baseOk && rRes === SUC;
+    if (isA(trc20TransferInfo)) {
       let total = 0n;
       let matched = false;
-      for (const tr of info.trc20TransferInfo) {
-        if (!tr || typeof tr !== 'object') continue;
-        const cMatch = tr.contract_address === input.expectedContractOrMint || (targetContractHex !== undefined && tronAddressToHex20(tr.contract_address) === targetContractHex);
-        const rMatch = tr.to_address === input.expectedRecipient || (targetRecipientHex !== undefined && tronAddressToHex20(tr.to_address) === targetRecipientHex);
-        if (cMatch && rMatch && typeof tr.amount_str === 'string' && /^\d+$/.test(tr.amount_str)) {
+      for (const tr of trc20TransferInfo) {
+        if (
+          isO(tr) &&
+          isS(tr.contract_address) &&
+          addressesEqual('tron', tr.contract_address, expContract) &&
+          isS(tr.to_address) &&
+          addressesEqual('tron', tr.to_address, expRecip) &&
+          isDigits(tr.amount_str)
+        ) {
           total += BigInt(tr.amount_str);
           matched = true;
         }
       }
-      return {
-        txHash,
-        networkId: input.networkId,
-        recipient: matched ? input.expectedRecipient : undefined,
-        contractOrMint: matched ? input.expectedContractOrMint : undefined,
-        amountAtomic: total.toString(),
-        confirmations,
-        ...metaExtra,
-        txSucceeded,
-        ...(input.networkId !== 'tron:0x2b6653dc' ? UNNAMED_NET : {}),
-      };
+      return done(matched ? expRecip : undefined, '' + total, txOk, matched ? expContract : undefined, networkId !== 'tron:0x2b6653dc');
     }
 
-    if (Array.isArray(info.log)) {
+    if (isA(log)) {
+      const targetCHex = tronAddressToHex20(expContract);
+      const topic0 = ERC20_TRANSFER_TOPIC.slice(2);
       let total = 0n;
       let matched = false;
-      let sawMalformedLog = false;
-      for (const entry of info.log) {
-        if (!entry || typeof entry !== 'object' || !Array.isArray(entry.topics)) {
-          sawMalformedLog = true;
+      let malformed = false;
+      for (const entry of log) {
+        if (!isO(entry) || !isA(entry.topics)) {
+          malformed = true;
           continue;
         }
-        const normTopics = entry.topics.map((t) => (typeof t === 'string' ? t.trim().replace(/^0x/i, '').toLowerCase() : ''));
-        if (normTopics.some((t) => !/^[0-9a-f]{64}$/.test(t))) {
-          sawMalformedLog = true;
+        const nt = entry.topics.map((t) => strip0x(lowS(t)));
+        if (nt.some((t) => !LOWER_HEX64_RE.test(t))) {
+          malformed = true;
           continue;
         }
-        if (normTopics.length !== 3 || normTopics[0] !== topic0Transfer) continue;
-        if (!targetContractHex || tronAddressToHex20(entry.address) !== targetContractHex) continue;
-        if (!/^0{24}[0-9a-f]{40}$/.test(normTopics[2]!) || !targetRecipientHex || normTopics[2]!.slice(24) !== targetRecipientHex) continue;
-        const dataHex = typeof entry.data === 'string' ? entry.data.trim().replace(/^0x/i, '').toLowerCase() : '';
-        if (!/^[0-9a-f]{64}$/.test(dataHex)) {
-          sawMalformedLog = true;
+        if (nt.length !== 3 || nt[0] !== topic0 || !targetCHex || tronAddressToHex20(entry.address) !== targetCHex) continue;
+        if (!/^0{24}[0-9a-f]{40}$/.test(nt[2]!) || !targetRecipHex || nt[2]!.slice(24) !== targetRecipHex) continue;
+        const dh = strip0x(lowS(entry.data));
+        if (!LOWER_HEX64_RE.test(dh)) {
+          malformed = true;
           continue;
         }
-        total += BigInt('0x' + dataHex);
+        total += BigInt('0x' + dh);
         matched = true;
       }
-      if (sawMalformedLog && !matched) {
-        return fail('The TRON evidence has no trc20TransferInfo and malformed log[] entries (expected 32-byte topics and uint256 data).', confirmations);
-      }
-      return {
-        txHash,
-        networkId: input.networkId,
-        recipient: matched ? input.expectedRecipient : undefined,
-        contractOrMint: matched ? input.expectedContractOrMint : undefined,
-        amountAtomic: total.toString(),
-        confirmations,
-        ...metaExtra,
-        txSucceeded,
-        ...UNNAMED_NET,
-      };
+      if (malformed && !matched) return fail('TRON has no trc20TransferInfo and malformed log[].', conf);
+      return done(matched ? expRecip : undefined, '' + total, txOk, matched ? expContract : undefined);
     }
 
-    return fail('The TRON evidence has neither trc20TransferInfo nor log[], so it says nothing about this payment.', confirmations);
+    return fail('TRON has neither trc20TransferInfo nor log[].', conf);
   }
 
-  const txSucceeded =
-    !topResultFailed &&
-    !retFailed &&
-    (info.receipt?.result === 'SUCCESS' || (info.receipt?.result === undefined && Array.isArray(retArr) && retArr[0]?.contractRet === 'SUCCESS'));
+  const txOk = baseOk && (rRes === SUC || (rRes === undefined && cRet === SUC));
 
-  if (typeof info.to_address === 'string' && info.amount !== undefined) {
-    const trimmed = info.to_address.trim();
-    return {
-      txHash,
-      networkId: input.networkId,
-      recipient: /^41[0-9a-f]{40}$/i.test(trimmed) ? hex20ToTronBase58(trimmed.slice(2)) : info.to_address,
-      amountAtomic: atomicOrZero(info.amount),
-      confirmations,
-      ...metaExtra,
-      txSucceeded,
-      ...UNNAMED_NET,
-    };
+  if (isS(to_address) && amount !== undefined) {
+    const tr = to_address.trim();
+    return done(TRON_HEX41_RE.test(tr) ? hex20ToTronBase58(tr.slice(2)) : to_address, atomicOrZero(amount), txOk);
   }
 
-  if (Array.isArray(rawData?.contract)) {
+  if (isA(rawData?.contract)) {
     let sawTransfer = false;
     let matched = false;
     let total = 0n;
-    let otherRecipient: string | undefined;
+    let otherRecip: string | undefined;
     for (const c of rawData.contract) {
-      if (!c || typeof c !== 'object' || c.type !== 'TransferContract') continue;
+      if (!isO(c) || c.type !== 'TransferContract') continue;
       sawTransfer = true;
       const val = c.parameter?.value;
-      const toRaw = typeof val?.to_address === 'string' ? val.to_address.trim() : '';
-      const toHex = toRaw.startsWith('T') || /^41[0-9a-f]{40}$/i.test(toRaw) ? tronAddressToHex20(toRaw) : undefined;
-      if (!val || !toHex) return fail('Malformed TRON TransferContract to_address.', confirmations);
-      const amt = isNonNegInt(val.amount) ? BigInt(val.amount) : typeof val.amount === 'string' && /^\d+$/.test(val.amount) ? BigInt(val.amount) : undefined;
-      if (amt === undefined) return fail('Malformed TRON TransferContract amount.', confirmations);
-      if (targetRecipientHex && toHex === targetRecipientHex) {
+      const toRaw = trimS(val?.to_address);
+      const toHex = toRaw.startsWith('T') || TRON_HEX41_RE.test(toRaw) ? tronAddressToHex20(toRaw) : undefined;
+      if (!val || !toHex) return fail('Malformed TRON TransferContract to_address.', conf);
+      const amt = isNonNegInt(val.amount) || isDigits(val.amount) ? BigInt(val.amount) : undefined;
+      if (amt === undefined) return fail('Malformed TRON TransferContract amount.', conf);
+      if (targetRecipHex && toHex === targetRecipHex) {
         total += amt;
         matched = true;
       } else {
-        otherRecipient ??= hex20ToTronBase58(toHex);
+        otherRecip ??= hex20ToTronBase58(toHex);
       }
     }
-    if (!sawTransfer) return fail('TRON raw_data.contract[] has no TransferContract.', confirmations);
-    return {
-      txHash,
-      networkId: input.networkId,
-      recipient: matched ? input.expectedRecipient : otherRecipient,
-      amountAtomic: matched ? total.toString() : '0',
-      confirmations,
-      ...metaExtra,
-      txSucceeded,
-      ...UNNAMED_NET,
-    };
+    if (!sawTransfer) return fail('TRON raw_data.contract[] has no TransferContract.', conf);
+    return done(matched ? expRecip : otherRecip, matched ? '' + total : '0', txOk);
   }
 
-  return fail('The TRON evidence has no to_address and amount (nor raw_data.contract[] TransferContract).', confirmations);
+  return fail('TRON lacks to_address/amount or raw_data.contract[].', conf);
 }
 
 const MONERO_SECRET_KEY_NAME_RE =
   /^(?:private_?)?(?:view|spend|tx)_?(?:secret_?)?key$|^secret_?(?:view|spend|tx)_?key$|^tx_?secret_?key$|^mnemonic$|^seed(?:_?phrase)?$|^private_?key$/i;
 
 const MONERO_TRUST_CAVEAT =
-  'Monero RingCT/CLSAG transaction proofs rely on your external Monero wallet/daemon verification (and do not independently prove network or shielded ledger state inside GhosTip); GhosTip never handles view keys or tx secret keys.';
+  'Monero RingCT/CLSAG proofs rely on external wallet/daemon verification; GhosTip never handles view or tx secret keys.';
 
 function containsMoneroSecretMaterial(val: unknown, depth = 0): string | undefined {
-  if (!val || typeof val !== 'object') return undefined;
+  if (!isO(val)) return undefined;
   if (depth > 8) return 'Excessively nested Monero proof payload refused.';
-  if (Array.isArray(val)) {
+  if (isA(val)) {
     for (const item of val) {
       const hit = containsMoneroSecretMaterial(item, depth + 1);
       if (hit) return hit;
     }
     return undefined;
   }
-  for (const [key, v] of Object.entries(val as Record<string, unknown>)) {
-    if (MONERO_SECRET_KEY_NAME_RE.test(key)) {
-      return `Refused Monero proof payload containing secret key field "${key}". GhosTip never handles private view, spend, or tx secret keys.`;
-    }
-    if (typeof v === 'string') {
-      const trimmed = v.trim();
-      const isAddrField = key === 'address' && (trimmed.length === 95 || trimmed.length === 106);
-      const isTxHashField = (key === 'txHash' || key === 'txid' || key === 'tx_hash') && /^[0-9a-fA-F]{64}$/.test(trimmed);
-      if (!isAddrField && !isTxHashField && detectSecretInput(trimmed).detected) {
-        return 'Refused Monero proof payload containing secret key or seed phrase material. GhosTip never handles private keys.';
-      }
-    } else if (v && typeof v === 'object') {
+  for (const [k, v] of Object.entries(val)) {
+    if (MONERO_SECRET_KEY_NAME_RE.test(k)) return `Refused Monero proof secret key field "${k}".`;
+    if (isS(v)) {
+      const tr = v.trim();
+      const isAddr = k === 'address' && (tr.length === 95 || tr.length === 106);
+      const isTx = (k === 'txHash' || k === 'txid' || k === 'tx_hash') && HEX64_RE.test(tr);
+      if (!isAddr && !isTx && detectSecretInput(tr).detected) return 'Refused Monero proof containing secret/seed material.';
+    } else if (isO(v)) {
       const hit = containsMoneroSecretMaterial(v, depth + 1);
       if (hit) return hit;
     }
@@ -2017,50 +1623,25 @@ export function parseMoneroTxProofEvidence(input: {
   };
   expectedRecipient: string;
 }): ChainEvidence {
-  const pr = input.proofResult ?? {};
+  const { networkId, txHash, proofResult: pr = {} } = input;
+  const xmrCav = { caveat: MONERO_TRUST_CAVEAT };
   const secretHit = containsMoneroSecretMaterial(pr);
-  if (secretHit !== undefined) {
-    return cannotVerify(input.txHash, input.networkId, 0, secretHit, { caveat: MONERO_TRUST_CAVEAT });
-  }
+  if (secretHit !== undefined) return cannotVerify(txHash, networkId, 0, secretHit, xmrCav);
   const inPool = pr.in_pool === true;
   if (!inPool && pr.confirmations !== undefined && !isNonNegInt(pr.confirmations)) {
-    return cannotVerify(input.txHash, input.networkId, 0, 'Invalid Monero proof confirmations value.', { caveat: MONERO_TRUST_CAVEAT });
+    return cannotVerify(txHash, networkId, 0, 'Invalid Monero proof confirmations.', xmrCav);
   }
-  if (pr.received !== undefined && !isNonNegInt(pr.received) && !(typeof pr.received === 'string' && /^\d+$/.test(pr.received))) {
-    return cannotVerify(input.txHash, input.networkId, 0, 'Invalid Monero proof received amount.', { caveat: MONERO_TRUST_CAVEAT });
+  if (pr.received !== undefined && !isNonNegInt(pr.received) && !isDigits(pr.received)) {
+    return cannotVerify(txHash, networkId, 0, 'Invalid Monero proof received amount.', xmrCav);
   }
-
-  const confirmations = inPool ? 0 : countOrZero(pr.confirmations);
-  const explicitAddress = isNonEmptyStr(pr.address) ? pr.address.trim() : undefined;
-  const amountAtomic = atomicOrZero(pr.received);
-  const txSucceeded = pr.good === true;
-
-  if (!explicitAddress) {
-    // NEVER silently fabricate recipient: input.expectedRecipient!
-    return {
-      txHash: input.txHash,
-      networkId: input.networkId,
-      recipient: undefined,
-      amountAtomic,
-      confirmations,
-      txSucceeded,
-      ...(inPool ? { pending: true } : {}),
-      unverifiableReason:
-        'Monero check_tx_proof output did not name the recipient address (proofResult.address); recipient and network cannot be bound without explicit address disclosure.',
-      caveat: MONERO_TRUST_CAVEAT,
-    };
-  }
-
-  return {
-    txHash: input.txHash,
-    networkId: input.networkId,
-    recipient: explicitAddress,
-    amountAtomic,
-    confirmations,
-    txSucceeded,
+  const conf = inPool ? 0 : countOrZero(pr.confirmations);
+  const addr = trimS(pr.address) || undefined;
+  return mkEv(txHash, networkId, atomicOrZero(pr.received), conf, pr.good === true, {
+    recipient: addr,
     ...(inPool ? { pending: true } : {}),
-    caveat: MONERO_TRUST_CAVEAT,
-  };
+    ...(!addr ? { unverifiableReason: 'Monero check_tx_proof omitted proofResult.address.' } : {}),
+    ...xmrCav,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -2078,142 +1659,134 @@ const EVIDENCE_LABEL: Readonly<Record<EvidenceFamily, string>> = Object.freeze({
 
 export function sniffEvidenceFamily(parsed: Record<string, unknown>): EvidenceFamily | undefined {
   if (!isPlainObject(parsed)) return undefined;
-  // TRON transaction info also has a `receipt` object, but with `result` (no transactionHash) and a top-level `id`.
-  if (isPlainObject(parsed.receipt)) {
-    return typeof parsed.id === 'string' && !('transactionHash' in parsed.receipt) ? 'tron' : 'evm';
+  if (isPlainObject(parsed.receipt)) return isS(parsed.id) && !('transactionHash' in parsed.receipt) ? 'tron' : 'evm';
+  if (isS(parsed.transactionHash) && ('blockNumber' in parsed || isA(parsed.logs))) return 'evm';
+  if (isA(parsed.vout)) return 'utxo';
+  const hasXrplMeta = (o: unknown) => isPlainObject(o) && ('delivered_amount' in o || 'TransactionResult' in o);
+  if (hasXrplMeta(parsed.meta) || (isPlainObject(parsed.result) && hasXrplMeta(parsed.result.meta))) return 'xrpl';
+  if ((isPlainObject(parsed.transaction) && isA(parsed.transaction.signatures)) || (isPlainObject(parsed.result) && isPlainObject(parsed.result.transaction))) {
+    return 'solana';
   }
-  if (typeof parsed.transactionHash === 'string' && ('blockNumber' in parsed || Array.isArray(parsed.logs))) return 'evm';
-  if (Array.isArray(parsed.vout)) return 'utxo';
-  if (isPlainObject(parsed.meta) && ('delivered_amount' in parsed.meta || 'TransactionResult' in parsed.meta)) return 'xrpl';
-  if (isPlainObject(parsed.result) && isPlainObject(parsed.result.meta) && ('delivered_amount' in parsed.result.meta || 'TransactionResult' in parsed.result.meta)) {
-    return 'xrpl';
-  }
-  if (isPlainObject(parsed.transaction) && Array.isArray(parsed.transaction.signatures)) return 'solana';
-  if (isPlainObject(parsed.result) && isPlainObject(parsed.result.transaction)) return 'solana';
-  if (Array.isArray(parsed.trc20TransferInfo)) return 'tron';
-  if (isPlainObject(parsed.txInfo) && (typeof parsed.txInfo.id === 'string' || Array.isArray(parsed.txInfo.log) || Array.isArray(parsed.txInfo.trc20TransferInfo))) {
+  if (
+    isA(parsed.trc20TransferInfo) ||
+    (isPlainObject(parsed.txInfo) && (isS(parsed.txInfo.id) || isA(parsed.txInfo.log) || isA(parsed.txInfo.trc20TransferInfo))) ||
+    (isPlainObject(parsed.raw_data) && isA(parsed.raw_data.contract))
+  ) {
     return 'tron';
   }
-  if (isPlainObject(parsed.raw_data) && Array.isArray(parsed.raw_data.contract)) return 'tron';
   if (typeof parsed.good === 'boolean' || 'in_pool' in parsed || isPlainObject(parsed.proofResult)) return 'xmr';
   return undefined;
 }
 
+const HAND_STR_FIELDS = 'txHash,networkId,recipient,contractOrMint,memo,amountAtomic,blockHash,unverifiableReason,rpcSource'.split(',');
+const HAND_NUM_FIELDS = 'destinationTag,confirmations,blockHeight,observedAtMs'.split(',');
+const HAND_BOOL_FIELDS = 'txSucceeded,reorged,pending'.split(',');
+
 export function sniffAndParseEvidence(raw: unknown, intent: DonationIntent): ChainEvidence {
-  if (!isPlainObject(raw)) {
-    return cannotVerify(undefined, intent.networkId, 0, 'Chain evidence input must be a plain JSON object.');
-  }
-  if (hasPrototypePollutionKeys(raw)) {
-    return cannotVerify(undefined, intent.networkId, 0, 'Prohibited prototype-pollution key detected in chain evidence.');
-  }
-  const net = getNetwork(intent.networkId);
-  if (!net) return cannotVerify(undefined, intent.networkId, 0, `Unknown network ${intent.networkId}.`);
-  const family = net.family;
-  const shape = family === 'tron' && typeof raw.id === 'string' ? 'tron' : sniffEvidenceFamily(raw);
-  if (shape !== undefined && shape !== family) {
-    return cannotVerify(
-      undefined,
-      intent.networkId,
-      0,
-      `This looks like ${EVIDENCE_LABEL[shape]}, but the active payment request is on ${net.name} (${EVIDENCE_LABEL[family]} expected). Nothing was verified.`
-    );
+  const { networkId, contractOrMint, creatorRecipient } = intent;
+  const recip = creatorRecipient.address;
+  if (!isPlainObject(raw)) return cannotVerify(undefined, networkId, 0, 'Chain evidence input must be a plain JSON object.');
+  if (hasPrototypePollutionKeys(raw)) return cannotVerify(undefined, networkId, 0, 'Prohibited prototype-pollution key in chain evidence.');
+  const net = getNetwork(networkId);
+  if (!net) return cannotVerify(undefined, networkId, 0, `Unknown network ${networkId}.`);
+  const fam = net.family;
+  const shape = fam === 'tron' && isS(raw.id) ? 'tron' : sniffEvidenceFamily(raw);
+  if (shape !== undefined && shape !== fam) {
+    return cannotVerify(undefined, networkId, 0, `Expected ${EVIDENCE_LABEL[fam]} on ${net.name}, got ${EVIDENCE_LABEL[shape]}.`);
   }
 
   if (shape === 'evm') {
-    const receipt = (isPlainObject(raw.receipt) ? raw.receipt : raw) as Parameters<typeof parseEvmReceiptEvidence>[0]['receipt'];
     return parseEvmReceiptEvidence({
-      networkId: intent.networkId,
-      receipt,
+      networkId,
+      receipt: (isPlainObject(raw.receipt) ? raw.receipt : raw) as Parameters<typeof parseEvmReceiptEvidence>[0]['receipt'],
       tx: (isPlainObject(raw.tx) ? raw.tx : undefined) as Parameters<typeof parseEvmReceiptEvidence>[0]['tx'],
-      ...(typeof raw.chainId === 'string' || typeof raw.chainId === 'number' ? { chainId: raw.chainId } : {}),
-      currentBlockNumber: typeof raw.currentBlockNumber === 'number' ? raw.currentBlockNumber : Number.NaN,
-      expectedRecipient: intent.creatorRecipient.address,
-      expectedContractOrMint: intent.contractOrMint,
+      ...(isS(raw.chainId) || isN(raw.chainId) ? { chainId: raw.chainId } : {}),
+      currentBlockNumber: isN(raw.currentBlockNumber) ? raw.currentBlockNumber : NaN,
+      expectedRecipient: recip,
+      expectedContractOrMint: contractOrMint,
     });
   }
   if (shape === 'utxo') {
     return parseUtxoTxEvidence({
-      networkId: intent.networkId,
+      networkId,
       tx: raw as Parameters<typeof parseUtxoTxEvidence>[0]['tx'],
-      ...(typeof raw.currentTipHeight === 'number' ? { currentTipHeight: raw.currentTipHeight } : {}),
-      expectedRecipient: intent.creatorRecipient.address,
+      ...(isN(raw.currentTipHeight) ? { currentTipHeight: raw.currentTipHeight } : {}),
+      expectedRecipient: recip,
     });
   }
   if (shape === 'xrpl') {
-    const txObj = (isPlainObject(raw.result) && isPlainObject(raw.result.meta) ? raw.result : raw) as Parameters<
-      typeof parseXrplTxEvidence
-    >[0]['tx'];
     return parseXrplTxEvidence({
-      networkId: intent.networkId,
-      tx: txObj,
-      currentValidatedLedger: typeof raw.currentValidatedLedger === 'number' ? raw.currentValidatedLedger : undefined,
+      networkId,
+      tx: (isPlainObject(raw.result) && isPlainObject(raw.result.meta) ? raw.result : raw) as Parameters<typeof parseXrplTxEvidence>[0]['tx'],
+      currentValidatedLedger: isN(raw.currentValidatedLedger) ? raw.currentValidatedLedger : undefined,
       strictTransactionType: true,
     });
   }
   if (shape === 'solana') {
-    const txResponse = (isPlainObject(raw.result) ? raw.result : raw) as Parameters<typeof parseSolanaTxEvidence>[0]['txResponse'];
-    const status = raw.confirmationStatus ?? txResponse.confirmationStatus;
-    const conf = raw.confirmations !== undefined ? raw.confirmations : txResponse.confirmations;
+    const txResp = (isPlainObject(raw.result) ? raw.result : raw) as Parameters<typeof parseSolanaTxEvidence>[0]['txResponse'];
+    const status = raw.confirmationStatus ?? txResp.confirmationStatus;
+    const conf = raw.confirmations !== undefined ? raw.confirmations : txResp.confirmations;
     return parseSolanaTxEvidence({
-      networkId: intent.networkId,
+      networkId,
       txResponse: {
-        ...txResponse,
+        ...txResp,
         ...(status !== undefined ? { confirmationStatus: status as 'processed' | 'confirmed' | 'finalized' } : {}),
         ...(conf !== undefined ? { confirmations: conf as number | null } : {}),
       },
-      expectedRecipient: intent.creatorRecipient.address,
-      expectedMint: intent.contractOrMint,
+      expectedRecipient: recip,
+      expectedMint: contractOrMint,
     });
   }
   if (shape === 'tron') {
-    const txInfo = (isPlainObject(raw.txInfo) ? raw.txInfo : raw) as Parameters<typeof parseTronTxEvidence>[0]['txInfo'];
-    const tx = (isPlainObject(raw.tx) ? raw.tx : undefined) as Parameters<typeof parseTronTxEvidence>[0]['tx'];
     return parseTronTxEvidence({
-      networkId: intent.networkId,
-      txInfo,
-      ...(tx ? { tx } : {}),
-      ...(typeof raw.currentBlockNumber === 'number' ? { currentBlockNumber: raw.currentBlockNumber } : {}),
-      expectedRecipient: intent.creatorRecipient.address,
-      expectedContractOrMint: intent.contractOrMint,
+      networkId,
+      txInfo: (isPlainObject(raw.txInfo) ? raw.txInfo : raw) as Parameters<typeof parseTronTxEvidence>[0]['txInfo'],
+      ...(isPlainObject(raw.tx) ? { tx: raw.tx as Parameters<typeof parseTronTxEvidence>[0]['tx'] } : {}),
+      ...(isN(raw.currentBlockNumber) ? { currentBlockNumber: raw.currentBlockNumber } : {}),
+      expectedRecipient: recip,
+      expectedContractOrMint: contractOrMint,
     });
   }
   if (shape === 'xmr') {
-    const proofResult = (isPlainObject(raw.proofResult) ? raw.proofResult : raw) as Parameters<
-      typeof parseMoneroTxProofEvidence
-    >[0]['proofResult'];
-    const txHash = typeof raw.txHash === 'string' ? raw.txHash : typeof raw.txid === 'string' ? raw.txid : '';
     return parseMoneroTxProofEvidence({
-      networkId: intent.networkId,
-      txHash,
-      proofResult,
-      expectedRecipient: intent.creatorRecipient.address,
+      networkId,
+      txHash: isS(raw.txHash) ? raw.txHash : isS(raw.txid) ? raw.txid : '',
+      proofResult: (isPlainObject(raw.proofResult) ? raw.proofResult : raw) as Parameters<typeof parseMoneroTxProofEvidence>[0]['proofResult'],
+      expectedRecipient: recip,
     });
   }
 
   // Hand-written ChainEvidence: strip caller-supplied caveat (only parsers may attach caveats).
-  const clean: ChainEvidence = {};
-  if (typeof raw.txHash === 'string') clean.txHash = raw.txHash;
-  if (typeof raw.networkId === 'string') clean.networkId = raw.networkId;
-  if (typeof raw.recipient === 'string') clean.recipient = raw.recipient;
-  if (typeof raw.contractOrMint === 'string') clean.contractOrMint = raw.contractOrMint;
-  if (typeof raw.destinationTag === 'number') clean.destinationTag = raw.destinationTag;
-  if (typeof raw.memo === 'string') clean.memo = raw.memo;
-  if (typeof raw.amountAtomic === 'string') clean.amountAtomic = raw.amountAtomic;
-  if (typeof raw.confirmations === 'number') clean.confirmations = raw.confirmations;
-  if (typeof raw.blockHeight === 'number') clean.blockHeight = raw.blockHeight;
-  if (typeof raw.blockHash === 'string') clean.blockHash = raw.blockHash;
-  if (typeof raw.txSucceeded === 'boolean') clean.txSucceeded = raw.txSucceeded;
-  if (typeof raw.reorged === 'boolean') clean.reorged = raw.reorged;
-  if (typeof raw.pending === 'boolean') clean.pending = raw.pending;
-  if (typeof raw.unverifiableReason === 'string') clean.unverifiableReason = raw.unverifiableReason;
-  if (typeof raw.observedAtMs === 'number') clean.observedAtMs = raw.observedAtMs;
-  if (typeof raw.rpcSource === 'string') clean.rpcSource = raw.rpcSource;
-  return clean;
+  const clean: Record<string, unknown> = {};
+  for (const k of HAND_STR_FIELDS) if (isS(raw[k])) clean[k] = raw[k];
+  for (const k of HAND_NUM_FIELDS) if (isN(raw[k])) clean[k] = raw[k];
+  for (const k of HAND_BOOL_FIELDS) if (typeof raw[k] === 'boolean') clean[k] = raw[k];
+  return clean as ChainEvidence;
 }
 
 // ---------------------------------------------------------------------------
 // Multi-Provider Quorum & Contradictory RPC Evidence Reconciliation
 // ---------------------------------------------------------------------------
+
+const failQuorumRes = (
+  requiredFinalityConfirmations: number,
+  quorumRequired: number,
+  reason: string,
+  contradictions: string[] = [],
+  providerIds: string[] = [],
+  txHash?: string
+): ReconciledPayment => ({
+  verified: false,
+  status: ST_UNV,
+  ...(txHash ? { txHash } : {}),
+  confirmations: 0,
+  requiredFinalityConfirmations,
+  reason,
+  quorumRequired: isInt(quorumRequired) && quorumRequired >= 1 ? quorumRequired : 2,
+  quorumAgreed: 0,
+  providerIds,
+  contradictions,
+});
 
 export function reconcileChainEvidence(
   intent: DonationIntent,
@@ -2221,107 +1794,85 @@ export function reconcileChainEvidence(
   options?: ReconcileQuorumOptions
 ): ReconciledPayment {
   const net = getNetwork(intent.networkId);
-  const requiredFinality = net?.finalityConfirmations ?? 1;
-  const list = Array.isArray(observations) ? observations : [];
-  const quorumRequired = options?.minQuorum !== undefined ? options.minQuorum : Math.max(2, list.length);
+  const reqFin = net?.finalityConfirmations ?? 1;
+  const list = arrOf<ProviderEvidenceObservation>(observations);
+  const qReq = options?.minQuorum !== undefined ? options.minQuorum : Math.max(2, list.length);
+  const fq = (r: string, c: string[] = [], p: string[] = [], h?: string) => failQuorumRes(reqFin, qReq, r, c, p, h);
 
-  const failQuorum = (reason: string, contradictions: string[] = [], providerIds: string[] = [], txHash?: string): ReconciledPayment => ({
-    verified: false,
-    status: 'unverified',
-    ...(txHash ? { txHash } : {}),
-    confirmations: 0,
-    requiredFinalityConfirmations: requiredFinality,
-    reason,
-    quorumRequired: Number.isInteger(quorumRequired) && quorumRequired >= 1 ? quorumRequired : 2,
-    quorumAgreed: 0,
-    providerIds,
-    contradictions,
-  });
+  if (!net) return fq(`Unknown network ${intent.networkId}.`);
+  if (!isInt(qReq) || qReq < 1) return fq('Invalid minQuorum.');
 
-  if (!net) return failQuorum(`Unknown network ${intent.networkId}.`);
-  if (!Number.isInteger(quorumRequired) || quorumRequired < 1) return failQuorum('Invalid minQuorum (must be a positive integer).');
-
-  const seenProviders = new Set<string>();
-  const providerIds: string[] = [];
+  const seen = new Set<string>();
+  const pids: string[] = [];
   for (const obs of list) {
-    const pid = typeof obs?.providerId === 'string' ? obs.providerId.trim() : '';
-    if (!pid) return failQuorum('Provider observation missing providerId.', ['Missing providerId in quorum input.'], providerIds);
-    if (seenProviders.has(pid)) {
-      return failQuorum(`Duplicate providerId "${pid}" in quorum observations.`, [`Duplicate providerId "${pid}".`], providerIds);
-    }
-    seenProviders.add(pid);
-    providerIds.push(pid);
+    const pid = trimS(obs?.providerId);
+    if (!pid) return fq('Provider observation missing providerId.', ['Missing providerId.'], pids);
+    if (seen.has(pid)) return fq(`Duplicate providerId "${pid}".`, [`Duplicate providerId "${pid}".`], pids);
+    seen.add(pid);
+    pids.push(pid);
   }
-  if (list.length < quorumRequired) {
-    return failQuorum(`Insufficient RPC provider quorum: received ${list.length}, require at least ${quorumRequired}.`, [], providerIds);
-  }
+  if (list.length < qReq) return fq(`Insufficient RPC provider quorum: ${list.length}/${qReq}.`, [], pids);
 
   const contradictions: string[] = [];
   const base = list[0]!.evidence ?? {};
-  const basePid = providerIds[0]!;
+  const bPid = pids[0]!;
   for (let i = 0; i < list.length; i++) {
     const ur = list[i]!.evidence?.unverifiableReason;
-    if (isNonEmptyStr(ur)) contradictions.push(`Provider "${providerIds[i]}" reported unverifiable evidence: ${ur.trim()}`);
+    if (isNonEmptyStr(ur)) contradictions.push(`Provider "${pids[i]}" unverifiable: ${ur.trim()}`);
   }
 
-  const normHashOf = (ev: ChainEvidence): string => (isNonEmptyStr(ev.txHash) ? canonicalTxHash(net.family, ev.txHash) : '');
-  const baseTxHash = normHashOf(base);
+  const normH = (ev: ChainEvidence) => (isNonEmptyStr(ev.txHash) ? canonicalTxHash(net.family, ev.txHash) : '');
+  const baseHash = normH(base);
+  const addrMis = (a: unknown, b: unknown) => {
+    const sa = trimS(a);
+    const sb = trimS(b);
+    return !!sa !== !!sb || (!!sa && !!sb && !addressesEqual(net.family, sa, sb, net.testnet));
+  };
 
   for (let i = 1; i < list.length; i++) {
     const ev = list[i]!.evidence ?? {};
-    const pid = providerIds[i]!;
-    if ((ev.networkId ?? '') !== (base.networkId ?? '')) contradictions.push(`networkId mismatch (${basePid} vs ${pid}).`);
-    if (normHashOf(ev) !== baseTxHash) contradictions.push(`txHash mismatch (${basePid} vs ${pid}).`);
-    const bR = typeof base.recipient === 'string' ? base.recipient.trim() : '';
-    const eR = typeof ev.recipient === 'string' ? ev.recipient.trim() : '';
-    if (Boolean(bR) !== Boolean(eR) || (bR && eR && !addressesEqual(net.family, bR, eR, net.testnet))) {
-      contradictions.push(`recipient mismatch (${basePid} vs ${pid}).`);
-    }
-    const bC = typeof base.contractOrMint === 'string' ? base.contractOrMint.trim() : '';
-    const eC = typeof ev.contractOrMint === 'string' ? ev.contractOrMint.trim() : '';
-    if (Boolean(bC) !== Boolean(eC) || (bC && eC && !addressesEqual(net.family, bC, eC, net.testnet))) {
-      contradictions.push(`contractOrMint mismatch (${basePid} vs ${pid}).`);
-    }
-    if (base.destinationTag !== ev.destinationTag) contradictions.push(`destinationTag mismatch (${basePid} vs ${pid}).`);
-    if ((base.memo ?? '').trim() !== (ev.memo ?? '').trim()) contradictions.push(`memo mismatch (${basePid} vs ${pid}).`);
-    if ((base.amountAtomic ?? '').trim() !== (ev.amountAtomic ?? '').trim()) contradictions.push(`amountAtomic mismatch (${basePid} vs ${pid}).`);
-    if (base.txSucceeded !== ev.txSucceeded) contradictions.push(`txSucceeded mismatch (${basePid} vs ${pid}).`);
-    if (Boolean(base.reorged === true) !== Boolean(ev.reorged === true)) contradictions.push(`reorged mismatch (${basePid} vs ${pid}).`);
-    const bBH = typeof base.blockHash === 'string' ? base.blockHash.trim().toLowerCase() : '';
-    const eBH = typeof ev.blockHash === 'string' ? ev.blockHash.trim().toLowerCase() : '';
-    if (bBH && eBH && bBH !== eBH) contradictions.push(`blockHash mismatch (${basePid} vs ${pid}).`);
-    if (typeof base.blockHeight === 'number' && typeof ev.blockHeight === 'number' && base.blockHeight !== ev.blockHeight) {
-      contradictions.push(`blockHeight mismatch (${basePid} vs ${pid}).`);
-    }
+    const mis = (f: string) => contradictions.push(`${f} mismatch (${bPid} vs ${pids[i]}).`);
+    if ((ev.networkId ?? '') !== (base.networkId ?? '')) mis('networkId');
+    if (normH(ev) !== baseHash) mis('txHash');
+    if (addrMis(base.recipient, ev.recipient)) mis('recipient');
+    if (addrMis(base.contractOrMint, ev.contractOrMint)) mis('contractOrMint');
+    if (base.destinationTag !== ev.destinationTag) mis('destinationTag');
+    if (trimS(base.memo) !== trimS(ev.memo)) mis('memo');
+    if (trimS(base.amountAtomic) !== trimS(ev.amountAtomic)) mis('amountAtomic');
+    if (base.txSucceeded !== ev.txSucceeded) mis('txSucceeded');
+    if ((base.reorged === true) !== (ev.reorged === true)) mis('reorged');
+    const bBH = lowS(base.blockHash);
+    const eBH = lowS(ev.blockHash);
+    if (bBH && eBH && bBH !== eBH) mis('blockHash');
+    if (isN(base.blockHeight) && isN(ev.blockHeight) && base.blockHeight !== ev.blockHeight) mis('blockHeight');
   }
 
   if (contradictions.length > 0) {
-    return failQuorum(
-      `Contradictory RPC evidence across providers: ${contradictions.join(' ')}`,
+    return fq(
+      `Contradictory RPC evidence: ${contradictions.join(' ')}`,
       contradictions,
-      providerIds,
-      baseTxHash && isPlausibleTxHash(net.family, baseTxHash) ? baseTxHash : undefined
+      pids,
+      baseHash && isPlausibleTxHash(net.family, baseHash) ? baseHash : undefined
     );
   }
 
-  let minConfirmations = Infinity;
+  let minConf = Infinity;
   let anyPending = false;
-  let agreedBlockHeight: number | undefined;
-  let agreedBlockHash: string | undefined;
+  let agreedH: number | undefined;
+  let agreedBH: string | undefined;
   const caveats: string[] = [];
 
   for (let i = 0; i < list.length; i++) {
     const ev = list[i]!.evidence ?? {};
     if (ev.pending === true) anyPending = true;
-    if (ev.reorged !== true && ev.pending !== true) {
-      if (!isNonNegInt(ev.confirmations)) {
-        return failQuorum(`Invalid confirmations count from provider "${providerIds[i]}".`, [`Invalid confirmations from "${providerIds[i]}".`], providerIds);
-      }
-      if (ev.confirmations < minConfirmations) minConfirmations = ev.confirmations;
+    else if (ev.reorged !== true) {
+      if (!isNonNegInt(ev.confirmations)) return fq(`Invalid confirmations from "${pids[i]}".`, [`Invalid confirmations from "${pids[i]}".`], pids);
+      if (ev.confirmations < minConf) minConf = ev.confirmations;
     }
-    if (agreedBlockHeight === undefined && isNonNegInt(ev.blockHeight)) agreedBlockHeight = ev.blockHeight;
-    if (agreedBlockHash === undefined && isNonEmptyStr(ev.blockHash)) agreedBlockHash = ev.blockHash.trim().toLowerCase();
-    if (isNonEmptyStr(ev.caveat) && !caveats.includes(ev.caveat.trim())) caveats.push(ev.caveat.trim());
+    if (agreedH === undefined && isNonNegInt(ev.blockHeight)) agreedH = ev.blockHeight;
+    if (agreedBH === undefined && isNonEmptyStr(ev.blockHash)) agreedBH = lowS(ev.blockHash);
+    const c = trimS(ev.caveat);
+    if (c && !caveats.includes(c)) caveats.push(c);
   }
 
   const consensusEvidence: ChainEvidence = {
@@ -2330,23 +1881,21 @@ export function reconcileChainEvidence(
     recipient: base.recipient,
     ...(base.contractOrMint !== undefined ? { contractOrMint: base.contractOrMint } : {}),
     ...(base.destinationTag !== undefined ? { destinationTag: base.destinationTag } : {}),
-    ...(isNonEmptyStr(base.memo) ? { memo: base.memo.trim() } : {}),
     amountAtomic: base.amountAtomic,
-    confirmations: anyPending || base.reorged === true || !Number.isFinite(minConfirmations) ? 0 : minConfirmations,
-    ...(agreedBlockHeight !== undefined ? { blockHeight: agreedBlockHeight } : {}),
-    ...(agreedBlockHash !== undefined ? { blockHash: agreedBlockHash } : {}),
+    confirmations: anyPending || base.reorged === true || !Number.isFinite(minConf) ? 0 : minConf,
+    ...metaOf(agreedH, agreedBH, trimS(base.memo) || undefined),
     txSucceeded: base.txSucceeded,
     ...(base.reorged === true ? { reorged: true } : {}),
     ...(anyPending ? { pending: true } : {}),
     ...(caveats.length > 0 ? { caveat: caveats.join(' ') } : {}),
-    rpcSource: providerIds.join(','),
+    rpcSource: pids.join(','),
   };
 
   return {
     ...verifyChainEvidence(intent, consensusEvidence),
-    quorumRequired,
+    quorumRequired: qReq,
     quorumAgreed: list.length,
-    providerIds,
+    providerIds: pids,
     contradictions: [],
     consensusEvidence,
   };
@@ -2364,22 +1913,22 @@ export function createGuardedRpcProvider(input: {
   transportPolicy: TransportPolicyMode;
   fetcher: (endpointUrl: string, txHash: string, intent: DonationIntent) => Promise<ChainEvidence>;
 }): ReadOnlyRpcProvider {
-  const check = validateTransportEndpoint(input.endpointUrl, input.transportPolicy);
-  if (!check.allowed) {
-    throw new Error(`Blocked RPC endpoint under "${input.transportPolicy}" policy: ${check.reason}`);
-  }
+  const assertAllowed = () => {
+    const c = validateTransportEndpoint(input.endpointUrl, input.transportPolicy);
+    if (!c.allowed) failErr(`Blocked RPC endpoint under "${input.transportPolicy}" policy: ${c.reason}`);
+  };
+  assertAllowed();
   return {
     networkId: input.networkId,
     endpointUrl: input.endpointUrl,
     async fetchTransactionEvidence(txHash: string, intent: DonationIntent): Promise<ChainEvidence> {
-      const runtimeCheck = validateTransportEndpoint(input.endpointUrl, input.transportPolicy);
-      if (!runtimeCheck.allowed) {
-        throw new Error(`Blocked RPC endpoint under "${input.transportPolicy}" policy: ${runtimeCheck.reason}`);
-      }
+      assertAllowed();
       return input.fetcher(input.endpointUrl, txHash, intent);
     },
   };
 }
+
+const REPLAY_ERR = 'Transaction replay detected: txHash already claimed by another donation intent.';
 
 /**
  * Optional read-only chain verifier wrapper. Never connects without an explicitly supplied provider.
@@ -2390,37 +1939,17 @@ export async function verifyViaProvider(
   provider: ReadOnlyRpcProvider,
   replayGuard?: ReplayGuard
 ): Promise<VerifiedPayment> {
-  if (provider.networkId !== intent.networkId) {
-    throw new Error(`RPC provider network mismatch: ${provider.networkId} != ${intent.networkId}`);
+  if (provider.networkId !== intent.networkId) failErr(`RPC provider network mismatch: ${provider.networkId} != ${intent.networkId}`);
+  const ev = await provider.fetchTransactionEvidence(txHash, intent);
+  const reqFin = getNetwork(intent.networkId)?.finalityConfirmations ?? 1;
+  if (!ev?.txHash || canonicalTxKey(intent.networkId, ev.txHash) !== canonicalTxKey(intent.networkId, txHash)) {
+    return { verified: false, status: ST_FAIL, txHash: ev?.txHash, confirmations: ev?.confirmations ?? 0, requiredFinalityConfirmations: reqFin, reason: 'RPC evidence txHash mismatch.' };
   }
-  const evidence = await provider.fetchTransactionEvidence(txHash, intent);
-  const net = getNetwork(intent.networkId);
-  const requiredFinality = net?.finalityConfirmations ?? 1;
-  if (!evidence?.txHash || canonicalTxKey(intent.networkId, evidence.txHash) !== canonicalTxKey(intent.networkId, txHash)) {
-    return {
-      verified: false,
-      status: 'failed',
-      txHash: evidence?.txHash,
-      confirmations: evidence?.confirmations ?? 0,
-      requiredFinalityConfirmations: requiredFinality,
-      reason: 'RPC evidence txHash does not match requested transaction hash.',
-    };
+  const res = verifyChainEvidence(intent, ev);
+  if (res.verified && replayGuard && res.txHash && !replayGuard.claim(canonicalTxKey(intent.networkId, res.txHash), intent.intentId)) {
+    return { verified: false, status: ST_FAIL, txHash: res.txHash, confirmations: res.confirmations, requiredFinalityConfirmations: res.requiredFinalityConfirmations, reason: REPLAY_ERR };
   }
-  const result = verifyChainEvidence(intent, evidence);
-  if (result.verified && replayGuard && result.txHash) {
-    const key = canonicalTxKey(intent.networkId, result.txHash);
-    if (!replayGuard.claim(key, intent.intentId)) {
-      return {
-        verified: false,
-        status: 'failed',
-        txHash: result.txHash,
-        confirmations: result.confirmations,
-        requiredFinalityConfirmations: result.requiredFinalityConfirmations,
-        reason: 'Transaction replay detected: this txHash was already claimed by another donation intent.',
-      };
-    }
-  }
-  return result;
+  return res;
 }
 
 /**
@@ -2435,86 +1964,47 @@ export async function verifyViaProviders(
   replayGuard?: ReplayGuard,
   options?: ReconcileQuorumOptions
 ): Promise<ReconciledPayment> {
-  if (!Array.isArray(providers)) {
-    throw new Error('verifyViaProviders requires an array of ReadOnlyRpcProvider instances.');
-  }
+  if (!isA(providers)) failErr('verifyViaProviders requires an array of providers.');
   for (const p of providers) {
-    if (!p || p.networkId !== intent.networkId) {
-      throw new Error(`RPC provider network mismatch: ${String(p?.networkId)} != ${intent.networkId}`);
-    }
+    if (!p || p.networkId !== intent.networkId) failErr(`RPC provider network mismatch: ${String(p?.networkId)} != ${intent.networkId}`);
   }
-
-  const net = getNetwork(intent.networkId);
-  const requiredFinality = net?.finalityConfirmations ?? 1;
-  const quorumRequired = options?.minQuorum !== undefined ? options.minQuorum : Math.max(2, providers.length);
-
-  if (providers.length < quorumRequired) {
-    return {
-      verified: false,
-      status: 'unverified',
-      confirmations: 0,
-      requiredFinalityConfirmations: requiredFinality,
-      reason: `Insufficient RPC providers supplied: got ${providers.length}, require at least ${quorumRequired}.`,
-      quorumRequired,
-      quorumAgreed: 0,
-      providerIds: providers.map((p) => p.endpointUrl),
-      contradictions: [],
-    };
+  const reqFin = getNetwork(intent.networkId)?.finalityConfirmations ?? 1;
+  const qReq = options?.minQuorum !== undefined ? options.minQuorum : Math.max(2, providers.length);
+  if (providers.length < qReq) {
+    return failQuorumRes(reqFin, qReq, `Insufficient RPC providers: ${providers.length}/${qReq}.`, [], providers.map((p) => p.endpointUrl));
   }
 
   const expectedKey = canonicalTxKey(intent.networkId, txHash);
   const settled = await Promise.allSettled(
-    providers.map(async (p) => ({
-      providerId: p.endpointUrl.trim().toLowerCase(),
-      evidence: await p.fetchTransactionEvidence(txHash, intent),
-    }))
+    providers.map(async (p) => ({ providerId: lowS(p.endpointUrl), evidence: await p.fetchTransactionEvidence(txHash, intent) }))
   );
-
-  const observations: ProviderEvidenceObservation[] = [];
-  const fetchErrors: string[] = [];
+  const obs: ProviderEvidenceObservation[] = [];
+  const errs: string[] = [];
   for (let i = 0; i < settled.length; i++) {
     const s = settled[i]!;
-    const pid = providers[i]!.endpointUrl.trim().toLowerCase();
+    const pid = lowS(providers[i]!.endpointUrl);
     if (s.status === 'rejected') {
-      fetchErrors.push(`Provider "${pid}" failed: ${s.reason instanceof Error ? s.reason.message : String(s.reason)}`);
+      errs.push(`Provider "${pid}" failed: ${s.reason instanceof Error ? s.reason.message : String(s.reason)}`);
       continue;
     }
     const ev = s.value.evidence ?? {};
-    observations.push({
+    obs.push({
       providerId: pid,
       evidence:
         !ev.txHash || canonicalTxKey(intent.networkId, ev.txHash) !== expectedKey
-          ? { ...ev, unverifiableReason: 'RPC evidence txHash does not match requested transaction hash.' }
+          ? { ...ev, unverifiableReason: 'RPC evidence txHash mismatch.' }
           : ev,
     });
   }
-
-  if (observations.length < quorumRequired) {
-    return {
-      verified: false,
-      status: 'unverified',
-      confirmations: 0,
-      requiredFinalityConfirmations: requiredFinality,
-      reason: `Insufficient RPC provider responses (${observations.length}/${quorumRequired}): ${fetchErrors.join(' ')}`,
-      quorumRequired,
-      quorumAgreed: 0,
-      providerIds: observations.map((o) => o.providerId),
-      contradictions: fetchErrors,
-    };
+  if (obs.length < qReq) {
+    return failQuorumRes(reqFin, qReq, `Insufficient RPC responses (${obs.length}/${qReq}): ${errs.join(' ')}`, errs, obs.map((o) => o.providerId));
   }
 
-  const reconciled = reconcileChainEvidence(intent, observations, { minQuorum: quorumRequired });
-  if (reconciled.verified && replayGuard && reconciled.txHash) {
-    const key = canonicalTxKey(intent.networkId, reconciled.txHash);
-    if (!replayGuard.claim(key, intent.intentId)) {
-      return {
-        ...reconciled,
-        verified: false,
-        status: 'failed',
-        reason: 'Transaction replay detected: this txHash was already claimed by another donation intent.',
-      };
-    }
-    replayGuard.updateStatus(key, intent.intentId, reconciled.status);
+  const rec = reconcileChainEvidence(intent, obs, { minQuorum: qReq });
+  if (rec.verified && replayGuard && rec.txHash) {
+    const key = canonicalTxKey(intent.networkId, rec.txHash);
+    if (!replayGuard.claim(key, intent.intentId)) return { ...rec, verified: false, status: ST_FAIL, reason: REPLAY_ERR };
+    replayGuard.updateStatus(key, intent.intentId, rec.status);
   }
-  return reconciled;
+  return rec;
 }
