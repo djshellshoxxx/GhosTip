@@ -1349,7 +1349,7 @@ export function migrateProfilePayload(raw: unknown): CreatorProfile | SignedCrea
 export function encodeProfileToHash(input: Record<string, unknown>): string {
   const payload = resolvePayload(input, true, 'Invalid signed profile');
   const encoded = base64urlnopad.encode(utf8.decode(canonicalJson(payload)));
-  if (encoded.length > MAX_HASH_PAYLOAD_LEN) fail('Encoded profile exceeds 4096 chars.');
+  if (encoded.length > MAX_HASH_PAYLOAD_LEN) fail('Encoded profile exceeds maximum safe URL fragment size (4096 chars).');
   return encoded;
 }
 

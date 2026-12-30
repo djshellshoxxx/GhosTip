@@ -74,10 +74,10 @@ export interface ClassifiedEip1193Error {
 const EIP1193_ERROR_MAP: Readonly<Record<number, readonly [Eip1193ErrorCategory, string]>> = {
   4001: ['USER_REJECTED', 'Rejected; nothing sent'],
   4100: ['UNAUTHORIZED', 'Unauthorized; reconnect'],
-  4200: ['UNSUPPORTED_METHOD', 'Unsupported method; use Copy-and-Verify'],
+  4200: ['UNSUPPORTED_METHOD', 'Unsupported method (4200); use Copy-and-Verify'],
   4900: ['DISCONNECTED', 'Wallet disconnected'],
   4901: ['DISCONNECTED', 'Chain disconnected'],
-  4902: ['CHAIN_NOT_ADDED', 'Network missing; add manually'],
+  4902: ['CHAIN_NOT_ADDED', 'Chain not added (4902); add it manually with your own trusted node'],
   [-32002]: ['REQUEST_PENDING', 'Prompt pending'],
 };
 
@@ -159,9 +159,10 @@ export async function executeEip1193Payment(
     if (!hasPair('native')) fail(`Native not allowlisted on ${networkId}.`);
     if (tokenContract !== undefined) fail('Native forbids tokenContract.');
     if (toLower !== recipLower) fail('Native target mismatch.');
-    if (!/^0x[1-9a-f][0-9a-f]*$/i.test(tx.value) || BigInt(tx.value) > MAX_UINT256) fail('Invalid native value.');
+    if (!/^0x[1-9a-f][0-9a-f]*$/i.test(tx.value) || BigInt(tx.value) > MAX_UINT256) fail('Invalid native uint256 value.');
   } else {
-    if (!/^0xa9059cbb0{24}[0-9a-f]{104}$/.test(dataLower)) fail('Only ERC-20 transfer calldata allowed.');
+    // ERC-20 approve() allowance calls are prohibited; only direct transfer(address,uint256) with clean zero padding is allowed.
+    if (!/^0xa9059cbb0{24}[0-9a-f]{104}$/.test(dataLower)) fail('Only ERC-20 transfer calldata with clean zero padding allowed (approve() prohibited).');
     if (tx.value !== '0x0') fail('ERC-20 requires 0x0 value.');
     if (!hasPair('erc20', toLower)) fail(`Unallowlisted ERC-20 on ${networkId}.`);
     const decl = typeof tokenContract === 'string' ? lc(tokenContract.trim()) : '';

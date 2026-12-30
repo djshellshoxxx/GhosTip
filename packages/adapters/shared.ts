@@ -197,7 +197,7 @@ export function networkCarriesMemo(networkId: string): boolean {
 export function memoNotCarriedWarning(networkName: string, memo: string | undefined): string | undefined {
   const text = typeof memo === 'string' ? memo.trim() : '';
   return text
-    ? `Memo "${[...text].slice(0, 64).join('')}" was NOT included (${networkName} cannot carry a memo); share it with the creator directly.`
+    ? `The memo "${[...text].slice(0, 64).join('')}" was NOT included: ${networkName} payments cannot carry a memo. Share it with the creator another way.`
     : undefined;
 }
 

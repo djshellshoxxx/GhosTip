@@ -239,7 +239,7 @@ export function generateSignedBadgeSvg(input: {
     `<text x="${x}" y="${y}" font-size="${sz}"${extra} fill="${fill}">${body}</text>`;
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="380" height="72" viewBox="0 0 380 72" role="img" aria-label="${name} — ${asset} on ${network} (${statusLabel}). Picture only, not verifiable by itself.">` +
-    `<desc>Picture only; carries no signature. Check key fingerprint against creator's signed profile.</desc>` +
+    `<desc>This picture carries no signature. Check the key fingerprint against the creator's signed profile.</desc>` +
     `<rect x="1" y="1" width="378" height="70" rx="12" fill="#0d1c22" stroke="${accent}" stroke-width="2"/>` +
     `<rect x="14" y="16" width="40" height="40" rx="10" fill="${accent}"/>` +
     txt(34, 43, 22, pickContrastInk(accent), 'G', ` text-anchor="middle"${f} font-weight="900"`) +
@@ -490,8 +490,8 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
     `var D=document,g=i=>D.getElementById(i),b=e.target?.closest?.('[data-copy-target]');if(!b)return;` +
     `var d=b.dataset,el=g(d.copyTarget),s=g('copy-status');if(!el||!s)return;` +
     `var a=el.textContent||'',l=d.copyLabel||'Address',c=navigator.clipboard,` +
-    `selFail=()=>{try{var r=D.createRange(),w=getSelection();r.selectNodeContents(el);w.removeAllRanges();w.addRange(r)}catch{}s.textContent=(l==='Address'?'Clipboard blocked; address selected':'Clipboard blocked; '+l.toLowerCase()+' selected')+' (Ctrl+C / Cmd+C).'};` +
-    `if(navigator.clipboard&&navigator.clipboard.writeText){c.writeText(a).then(()=>{s.textContent=l+' copied. Verify in wallet.'},selFail)}else{selFail();}});`;
+    `selFail=()=>{try{var r=D.createRange(),w=window.getSelection();r.selectNodeContents(el);w.removeAllRanges();w.addRange(r)}catch{}s.textContent=(l==='Address'?'Clipboard blocked; address selected':'Clipboard blocked; '+l.toLowerCase()+' selected')+' for manual Ctrl+C / Cmd+C.'};` +
+    `if(navigator.clipboard&&navigator.clipboard.writeText){c.writeText(a).then(()=>{s.textContent=l+' copied. Verify every character in your wallet.'},selFail)}else{selFail();}});`;
 
   const defAmt = (a: { id: AssetId; isStablecoin?: boolean }): string =>
     a.isStablecoin ? '10' : a.id === 'DOGE' || a.id === 'XRP' || a.id === 'TRX' ? '5' : '0.01';
@@ -587,8 +587,8 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
       : generateQrSvg(
           qrChoice.payload,
           qrChoice.addressOnly
-            ? `Address-only QR (not a payment request) for ${aId} on ${netName}, ${creatorName}`
-            : `QR to send ${aId} on ${netName} to ${creatorName}`
+            ? `Address-only QR code (not a payment request) for ${aId} on ${netName}, ${creatorName}`
+            : `QR code to send ${aId} on ${netName} to ${creatorName}`
         );
   const qrCaption = qrPlan.kind === 'address-only' ? escapeHtmlText(QR_ADDRESS_ONLY_CAPTION) : '';
   const qrNotice = qrPlan.kind === 'none' ? escapeHtmlText(qrPlan.reason) : '';
