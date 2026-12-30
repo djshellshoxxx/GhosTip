@@ -126,11 +126,12 @@ export interface ChainAdapter {
   describePrivacyLimits(assetId: AssetId): string[];
 }
 
+function fail(m: string): never {
+  throw new Error(m);
+}
+
 export function describeCopyAndVerify(req: PaymentRequest, caps?: WalletCapabilities): CopyAndVerifySummary {
-  const parts = [
-    `Network: ${req.networkName} (${req.networkId})`,
-    `Recipient: ${req.recipient}`,
-  ];
+  const parts = [`Network: ${req.networkName} (${req.networkId})`, `Recipient: ${req.recipient}`];
   if (req.contractOrMint) parts.push(`Contract/Mint: ${req.contractOrMint}`);
   if (req.destinationTag !== undefined) parts.push(`Destination Tag: ${req.destinationTag}`);
   if (req.memo) parts.push(`Memo: ${req.memo}`);
@@ -138,44 +139,26 @@ export function describeCopyAndVerify(req: PaymentRequest, caps?: WalletCapabili
 
   const copyRequired = Boolean(req.copyFallbackRequired || !req.uri);
   const bridgeMode: WalletBridgeMode = caps?.bridgeMode ?? 'none';
+  const kind = req.walletAction.kind;
   const mode: WalletHandoffMode =
-    req.walletAction.kind === 'eip1193' && caps?.supportsDirectSend
-      ? 'eip1193'
-      : req.uri && !req.copyFallbackRequired
-        ? 'uri-qr'
-        : 'copy-verify';
+    kind === 'eip1193' && caps?.supportsDirectSend ? 'eip1193' : req.uri && !req.copyFallbackRequired ? 'uri-qr' : 'copy-verify';
 
-  const noDirect = 'extensions do NOT support offline direct send here). Nothing has been sent.';
-  const bridge = (label: string) =>
-    caps?.supportsDirectSend ? `Custom/mock ${label} bridge active` : 'Direct send is mock/custom-bridge-only';
-  let handoffNotice: string;
-  if (mode === 'eip1193') {
-    handoffNotice = 'Handoff: EIP-1193 wallet, EIP-681 URI, QR, or Copy-and-Verify. Confirm network, contract, recipient, and amount in your wallet.';
-  } else if (req.walletAction.kind === 'solana-wallet-standard') {
-    const lead = mode === 'uri-qr' ? 'Solana Pay URI/QR or Copy-and-Verify.' : 'Copy-and-Verify (no Solana Pay URI/QR on this request).';
-    handoffNotice =
-      bridgeMode === 'wallet-standard'
-        ? `Handoff: ${lead} Solana Wallet Standard detected (needs recentBlockhash under zero-network CSP). Nothing has been sent.`
-        : `Handoff: ${lead} ${bridge('Solana')} (standard Phantom/Solflare ${noDirect}`;
-  } else if (req.walletAction.kind === 'tronlink') {
-    const lead = 'Handoff: Copy-and-Verify (no TRON browser URI/QR).';
-    handoffNotice =
-      bridgeMode === 'tronweb'
-        ? `${lead} TronWeb detected (CSP may block broadcast; Copy-and-Verify always works). Nothing has been sent.`
-        : `${lead} ${bridge('TRON')} (standard TronLink/tronWeb ${noDirect}`;
-  } else if (mode === 'uri-qr') {
-    handoffNotice = 'Handoff: Payment URI/QR or Copy-and-Verify. Open in your wallet or copy all fields. Nothing has been sent.';
-  } else {
-    handoffNotice = `Handoff: Copy-and-Verify only (no wallet URI on ${req.networkName}). Copy all fields into your wallet. Nothing has been sent.`;
-  }
+  const cv = 'Copy-and-Verify';
+  const tail = ' Nothing has been sent.';
+  const br = (name: string) =>
+    `${caps?.supportsDirectSend ? `Custom/mock ${name} bridge active` : 'Direct send is mock/custom-bridge-only'} (standard ${name} extensions cannot offline direct-send).`;
+  const handoffNotice =
+    mode === 'eip1193'
+      ? `Handoff: EIP-1193 wallet, EIP-681 URI, QR, or ${cv}. Verify network, contract, recipient, amount.`
+      : kind === 'solana-wallet-standard'
+        ? `Handoff: ${mode === 'uri-qr' ? `Solana Pay URI/QR or ${cv}.` : `${cv} (no URI/QR).`} ${bridgeMode === 'wallet-standard' ? 'Solana Wallet Standard detected (needs recentBlockhash under zero-network CSP).' : br('Solana')}${tail}`
+        : kind === 'tronlink'
+          ? `Handoff: ${cv} (no TRON URI/QR). ${bridgeMode === 'tronweb' ? `TronWeb detected (CSP may block broadcast; ${cv} always works).` : br('TRON')}${tail}`
+          : mode === 'uri-qr'
+            ? `Handoff: Payment URI/QR or ${cv}.${tail}`
+            : `Handoff: ${cv} only (${req.networkName} has no URI).${tail}`;
 
-  return {
-    mode,
-    bridgeMode,
-    copyRequired,
-    summaryLine: parts.join(' | '),
-    handoffNotice,
-  };
+  return { mode, bridgeMode, copyRequired, summaryLine: parts.join(' | '), handoffNotice };
 }
 
 // The forbidden-character rule and cleanUriText live in the registry so core, adapters and profile apply one rule.
@@ -188,7 +171,7 @@ export { URI_TEXT_FORBIDDEN, cleanUriText };
  */
 export function toSafeUriLabel(value: string, maxCodePoints = 64): string {
   const stripped = String(value ?? '').replace(new RegExp(URI_TEXT_FORBIDDEN.source, 'g'), '').trim();
-  return Array.from(stripped).slice(0, maxCodePoints).join('');
+  return [...stripped].slice(0, maxCodePoints).join('');
 }
 
 export function encodeRfc3986(value: string): string {
@@ -197,21 +180,14 @@ export function encodeRfc3986(value: string): string {
 
 export function encodeQueryParams(entries: Array<[string, string | undefined]>): string {
   const parts: string[] = [];
-  for (const [k, v] of entries) {
-    if (v !== undefined && v !== '') {
-      parts.push(`${encodeRfc3986(k)}=${encodeRfc3986(v)}`);
-    }
-  }
-  return parts.length > 0 ? '?' + parts.join('&') : '';
+  for (const [k, v] of entries) if (v) parts.push(`${encodeRfc3986(k)}=${encodeRfc3986(v)}`);
+  return parts.length ? '?' + parts.join('&') : '';
 }
-
-/** Chain families whose payment request carries a target memo: Solana Pay `memo`, XRPL and TRON copy-and-verify memo. */
-const MEMO_CARRYING_FAMILIES: ReadonlySet<string> = new Set(['solana', 'xrpl', 'tron']);
 
 /** True when a payment request on this network can carry a target memo. BIP21 (BTC, DOGE), EIP-681 (EVM) and monero: URIs cannot. */
 export function networkCarriesMemo(networkId: string): boolean {
-  const net = getNetwork(networkId);
-  return net !== undefined && MEMO_CARRYING_FAMILIES.has(net.family);
+  const fam = getNetwork(networkId)?.family;
+  return fam === 'solana' || fam === 'xrpl' || fam === 'tron';
 }
 
 /**
@@ -220,11 +196,9 @@ export function networkCarriesMemo(networkId: string): boolean {
  */
 export function memoNotCarriedWarning(networkName: string, memo: string | undefined): string | undefined {
   const text = typeof memo === 'string' ? memo.trim() : '';
-  if (text === '') return undefined;
-  return (
-    `The memo "${Array.from(text).slice(0, 64).join('')}" was NOT included: ${networkName} payments cannot carry a memo. ` +
-    'If the creator needs it to recognise your payment, tell them yourself.'
-  );
+  return text
+    ? `Memo "${[...text].slice(0, 64).join('')}" was NOT included (${networkName} cannot carry a memo); share it with the creator directly.`
+    : undefined;
 }
 
 /**
@@ -257,20 +231,14 @@ export function buildPaymentRequest(
 export function requireValidPairAndTarget(params: CreateRequestParams) {
   const pair = getSupportedPair(params.assetId, params.networkId);
   const net = getNetwork(params.networkId);
-  if (!pair || !net) {
-    throw new Error(`Unsupported asset/network pair: ${params.assetId} on ${params.networkId}`);
-  }
-  if (typeof params.amountAtomic !== 'bigint' || params.amountAtomic <= 0n) {
-    throw new Error('Payment amount must be strictly positive.');
-  }
+  if (!pair || !net) fail(`Unsupported pair: ${params.assetId} on ${params.networkId}`);
+  if (typeof params.amountAtomic !== 'bigint' || params.amountAtomic <= 0n) fail('Payment amount must be positive.');
   const maxAtomic = getMaxAtomicAmount(params.assetId, params.networkId);
   if (maxAtomic === undefined || params.amountAtomic > maxAtomic) {
-    throw new Error(`Payment amount exceeds the maximum transferable on ${net.name} (${String(maxAtomic)} atomic units).`);
+    fail(`Amount exceeds ${net.name} maximum (${maxAtomic}).`);
   }
   const validation = validateAddressForPair(params.assetId, params.networkId, params.target);
-  if (!validation.valid) {
-    throw new Error(`Invalid destination address: ${validation.error}`);
-  }
+  if (!validation.valid) fail(`Invalid destination: ${validation.error}`);
   return {
     pair,
     net,
