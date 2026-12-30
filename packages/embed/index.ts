@@ -173,7 +173,7 @@ export function selectQrPayload(req: { uri?: string; copyFallbackRequired: boole
 
 /** Shown wherever a network has no wallet URI that is safe to hand to a wallet. `qrShown` says whether an address-only QR follows. */
 export const NO_URI_NOTE = (networkName: string, qrShown: boolean): string =>
-  `${networkName} has no safe wallet URI (${qrShown ? 'QR holds address only; copy or scan it' : 'copy the address'}), switch wallet to ${networkName}, and enter the amount.`;
+  `${networkName} has no wallet link (${qrShown ? 'QR holds address only; copy or scan it' : 'copy the address'}), switch wallet to ${networkName}, and enter the amount.`;
 
 /**
  * What a QR area may show. A QR must never silently drop something the sender needs.
@@ -304,7 +304,7 @@ export function buildCheckoutLink(origin: string, p: CheckoutLinkParts): string 
 
 const MAX_CHECKOUT_LINK_INPUT = 8192;
 const CHECKOUT_LINK_KEYS = ['asset', 'network', 'to'] as const;
-const CHECKOUT_DECIMAL_RE = /^(?:0|[1-9]\d*)(?:\.\d+)?$/;
+const CHECKOUT_DECIMAL_RE = /^(?:0|[1-9]\d{0,29})(?:\.\d{1,18})?$/;
 
 function splitHashAndSearch(input: CheckoutLinkInput): { hash: string; search: string; tooLong?: boolean } | null {
   if (typeof input === 'string') {
@@ -427,7 +427,7 @@ export function parseCheckoutLinkParams(hashOrSearch: CheckoutLinkInput): Parsed
 
   let amount: string | undefined;
   if (rawAmount) {
-    if (rawAmount.length > 40 || !CHECKOUT_DECIMAL_RE.test(rawAmount)) errors.push('Invalid suggested amount.');
+    if (rawAmount.length > 80 || !CHECKOUT_DECIMAL_RE.test(rawAmount)) errors.push('Invalid suggested amount.');
     else if (pair) {
       try {
         if (parseDecimalToAtomic(rawAmount, pair.decimals) <= 0n) errors.push('Suggested amount must be greater than zero.');
@@ -712,7 +712,7 @@ export function generateAllEmbeds(input: EmbedGeneratorInput): GeneratedEmbeds {
       ? input.presets
           .filter((x): x is string => typeof x === 'string')
           .map((x) => (refuseSecretText(x, 'preset'), x.trim()))
-          .filter((x) => x.length <= 40 && /^\d+(?:\.\d+)?$/.test(x) && /[1-9]/.test(x))
+          .filter((x) => x.length <= 49 && CHECKOUT_DECIMAL_RE.test(x) && /[1-9]/.test(x))
           .slice(0, 12)
       : undefined;
     const rawUpd = typeof input.updatedAtIso === 'string' ? input.updatedAtIso.trim() : '';

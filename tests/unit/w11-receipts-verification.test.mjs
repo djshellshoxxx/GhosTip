@@ -1277,3 +1277,34 @@ test('W11-13 Edge cases: paired TRON txID mismatch, Esplora float & no-tip, Sola
   await assert.rejects(() => receipts.verifyViaProviders([pOk, pWrongNet], ethIntent, H_EVM), /network mismatch/i);
 });
 
+test('W11-15 EVM hex currentBlockNumber: parseEvmReceiptEvidence and sniffAndParseEvidence accept eth_blockNumber hex strings and reject malformed values', () => {
+  const raw = {
+    receipt: { transactionHash: H_EVM, status: '0x1', blockNumber: '0x64', blockHash: H_EVM_2, logs: [] },
+    tx: { hash: H_EVM, chainId: '0x1', to: ETH_ADDR, value: '0xb1a2bc2ec50000' },
+    currentBlockNumber: '0x72',
+  };
+  const parsed = receipts.parseEvmReceiptEvidence({
+    networkId: 'eip155:1',
+    receipt: raw.receipt,
+    tx: raw.tx,
+    currentBlockNumber: raw.currentBlockNumber,
+    expectedRecipient: ETH_ADDR,
+  });
+  assert.equal(parsed.unverifiableReason, undefined);
+  assert.equal(parsed.confirmations, 15);
+  assert.equal(parsed.amountAtomic, '50000000000000000');
+
+  const ethIntent = createDonationIntent({ assetId: 'ETH', networkId: 'eip155:1', creatorRecipient: { address: ETH_ADDR }, creatorAmountDecimal: '0.05' });
+  const sniffed = receipts.sniffAndParseEvidence(raw, ethIntent);
+  assert.equal(sniffed.confirmations, 15);
+  assert.equal(sniffed.amountAtomic, '50000000000000000');
+
+  const badHex = receipts.parseEvmReceiptEvidence({
+    networkId: 'eip155:1',
+    receipt: raw.receipt,
+    tx: raw.tx,
+    currentBlockNumber: '0xZZ',
+    expectedRecipient: ETH_ADDR,
+  });
+  assert.ok(badHex.unverifiableReason);
+});

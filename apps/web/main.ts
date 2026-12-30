@@ -1097,7 +1097,7 @@ function loadCheckoutTarget(t: CreatorTarget, name: string, bio: string, amount?
   txt($c('sig-pill'), sigKey ? `ED25519 VERIFIED · KEY ${fp}${genFp ? ` · ROTATED x${sc!.rotationCount} (GENESIS ${genFp})` : ''}` : 'UNSIGNED PREVIEW');
   txt($c('sig-status'), sigKey
     ? signatureAdvice(fp) + (genFp ? ` Key rotated ${sc!.rotationCount} time(s) from genesis key ${genFp}.` : '')
-    : t.address ? 'Unsigned target. Verify address independently before sending.' : 'No validated target loaded yet.');
+    : t.address ? 'Unsigned target (address checksum valid, not signed). Verify address independently before sending.' : 'No validated target loaded yet.');
   setVal(ID_C_SIG_KEY, sigKey);
   hide($c('sig-key-wrap'), !sigKey);
   txt($c('sig-key-status'), '');
@@ -1497,7 +1497,7 @@ function renderUriInspection(el: HTMLElement, res: ReturnType<typeof parsePaymen
   const refs = res.references;
   if (Array.isArray(refs) && refs.length) parts.push(`Solana Pay reference${refs.length === 1 ? '' : 's'} (${refs.length}): ${refs.slice(0, 3).join(', ')}${refs.length > 3 ? ` (+${refs.length - 3} more)` : ''}.`);
   const extra = res.warnings ?? [];
-  if (res.networkAssumed) parts.push(`No network named, so ${nn} was assumed. Check your wallet network.`);
+  if (res.networkAssumed) parts.push(`This link does not name a network, so ${nn} was assumed. Check your wallet network.`);
   for (const w of extra) if (!(res.networkAssumed && /ASSUMED/.test(w))) parts.push(w);
   setStatus(el, res.networkAssumed || extra.length ? 'info' : 'ok', parts.join(' '));
 }
@@ -1667,7 +1667,7 @@ function applyEnvironmentNotices(caps: Capabilities): void {
   if (!caps.randomValues) lim.push('CSPRNG unavailable');
   if (lim.length) {
     const n = $('env-notice');
-    txt(n, `${caps.secureContext ? 'Browser disabled features here. ' : 'Not a secure context (https), normal on I2P/some .onion setups. '}Widget creation works. Changes: ${lim.join('; ')}. Manual copy: ${copyShortcutHint()}.`);
+    txt(n, `${caps.secureContext ? 'Browser disabled features here. ' : 'Not a secure context (https), normal on I2P/some .onion setups. '}Widget creation still works. Changes: ${lim.join('; ')}. Manual copy: ${copyShortcutHint()}.`);
     hide(n, false);
   }
   if (!caps.subtleCrypto || !caps.indexedDb) {
@@ -2185,7 +2185,7 @@ function init(): void {
         networkId, receipt: p.receipt as Parameters<typeof parseEvmReceiptEvidence>[0]['receipt'],
         tx: (isPlainObj(p.tx) ? p.tx : undefined) as Parameters<typeof parseEvmReceiptEvidence>[0]['tx'],
         ...(typeof p.chainId === 'string' || typeof p.chainId === 'number' ? { chainId: p.chainId } : {}),
-        currentBlockNumber: typeof p.currentBlockNumber === 'number' ? p.currentBlockNumber : Number.NaN,
+        currentBlockNumber: typeof p.currentBlockNumber === 'number' || typeof p.currentBlockNumber === 'string' ? p.currentBlockNumber : Number.NaN,
         expectedRecipient, expectedContractOrMint,
       });
     }

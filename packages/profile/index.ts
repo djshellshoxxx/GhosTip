@@ -261,7 +261,7 @@ const HEX64_CI = /^[0-9a-fA-F]{64}$/;
 const HEX32 = /^[0-9a-f]{32}$/;
 const HEX24 = /^[0-9a-f]{24}$/;
 const NONCE_HEX = /^(?:[0-9a-f]{2}){8,32}$/;
-const DECIMAL_RE = /^(?:0|[1-9]\d*)(?:\.\d+)?$/;
+const DECIMAL_RE = /^(?:0|[1-9]\d{0,29})(?:\.\d{1,18})?$/;
 const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const TLD_RE = /^(?:[a-z]{2,63}|i2p|xn--[a-z0-9-]{1,59})$/;
 const ISO8601_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(Z|([+-])(\d{2}):(\d{2}))$/;
@@ -293,7 +293,7 @@ const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof
 const isBadKey = (k: string): boolean => k === '__proto__' || k === 'constructor' || k === 'prototype';
 const cleanText = (raw: unknown, maxLen: number): string => (typeof raw === 'string' ? cleanDisplayText(raw, maxLen) : '');
 const domainHash = (domain: string, payload: unknown): Uint8Array => sha256(utf8.decode(domain + canonicalJson(payload)));
-const isPosDec = (s: string): boolean => s.length > 0 && s.length <= 40 && DECIMAL_RE.test(s) && /[1-9]/.test(s);
+const isPosDec = (s: string): boolean => s.length > 0 && s.length <= 80 && DECIMAL_RE.test(s) && /[1-9]/.test(s);
 const eqHex64 = (actual: string, expected: unknown): boolean =>
   typeof expected === 'string' && HEX64_CI.test(expected) && actual === expected.toLowerCase();
 const isHex = (re: RegExp, v: unknown): v is string => typeof v === 'string' && re.test(v);
@@ -602,7 +602,7 @@ export function sanitizePublicProfile(
     targets,
     preferredAsset,
     presets,
-    defaultAmountDecimal: amountRaw.length <= 40 && DECIMAL_RE.test(amountRaw) ? amountRaw : undefined,
+    defaultAmountDecimal: amountRaw.length <= 80 && DECIMAL_RE.test(amountRaw) ? amountRaw : undefined,
     theme: cleanDisplayTextStrict(raw.theme, 'theme', 32) || undefined,
     accentColor: /^#[0-9a-fA-F]{6}$/.test(accentClean) ? accentClean : undefined,
     customDomain: validateCustomDomain(raw.customDomain),

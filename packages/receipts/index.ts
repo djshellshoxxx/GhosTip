@@ -1016,19 +1016,21 @@ export function parseEvmReceiptEvidence(input: {
   tx?: { hash?: string; to?: string; value?: string; chainId?: string | number };
   /** eth_chainId of the node the evidence came from (hex or decimal). Checked together with tx.chainId. */
   chainId?: string | number;
-  currentBlockNumber: number;
+  currentBlockNumber: number | string;
   expectedRecipient: string;
   expectedContractOrMint?: string;
 }): ChainEvidence {
-  const { networkId, receipt = {}, tx, chainId, currentBlockNumber: curBlk, expectedRecipient, expectedContractOrMint: expContract } = input;
+  const { networkId, receipt = {}, tx, chainId, currentBlockNumber: rawCurBlk, expectedRecipient, expectedContractOrMint: expContract } = input;
   const { transactionHash, blockHash, status, blockNumber: rawBlk, logs } = receipt;
-  let blockNum = NaN;
-  if (isS(rawBlk) && /^0x[0-9a-f]+$/i.test(rawBlk)) {
-    const bn = BigInt(rawBlk);
-    if (bn <= BigInt(Number.MAX_SAFE_INTEGER)) blockNum = Number(bn);
-  } else if (isN(rawBlk)) {
-    blockNum = rawBlk;
-  }
+  const parseBlk = (v: unknown): number => {
+    if (isS(v) && /^0x[0-9a-f]+$/i.test(v)) {
+      const bn = BigInt(v);
+      return bn <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(bn) : NaN;
+    }
+    return isN(v) ? v : NaN;
+  };
+  const blockNum = parseBlk(rawBlk);
+  const curBlk = parseBlk(rawCurBlk);
   const hasBlock = isNonNegInt(blockNum);
   const validCur = isNonNegInt(curBlk) && curBlk >= blockNum;
   const conf = hasBlock && validCur ? curBlk - blockNum + 1 : 0;
@@ -1701,7 +1703,7 @@ export function sniffAndParseEvidence(raw: unknown, intent: DonationIntent): Cha
       receipt: (isPlainObject(raw.receipt) ? raw.receipt : raw) as Parameters<typeof parseEvmReceiptEvidence>[0]['receipt'],
       tx: (isPlainObject(raw.tx) ? raw.tx : undefined) as Parameters<typeof parseEvmReceiptEvidence>[0]['tx'],
       ...(isS(raw.chainId) || isN(raw.chainId) ? { chainId: raw.chainId } : {}),
-      currentBlockNumber: isN(raw.currentBlockNumber) ? raw.currentBlockNumber : NaN,
+      currentBlockNumber: isN(raw.currentBlockNumber) || isS(raw.currentBlockNumber) ? raw.currentBlockNumber : NaN,
       expectedRecipient: recip,
       expectedContractOrMint: contractOrMint,
     });

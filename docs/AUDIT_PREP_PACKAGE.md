@@ -143,18 +143,18 @@ NODE_PATH=/path/to/node-playwright npm run test:privacy-browser
 | **Runtime (shipped in bundles)** | 4 | `@noble/curves@2.5.0`, `@noble/hashes@2.5.0`, `@scure/base@2.4.0`, `uqr@0.1.3` | All `MIT` | 0 |
 | **Dev-only (build / test)** | 3 | `esbuild@0.28.2` (`MIT`), `fast-check@4.11.0` (`MIT`), `typescript@7.0.2` (`Apache-2.0`) | `MIT` / `Apache-2.0` | `esbuild` only (`--ignore-scripts` supported) |
 | **Total SBOM closure** | 54 components (`dist/sbom.cdx.json`, CycloneDX 1.5) | 100% `registry.npmjs.org` + `sha512-` lockfile pins | 0 copyleft / 0 unknown | Verified by `npm run audit:static` |
-| **Published `dist/` integrity** | 39 files (`38` entries in `dist/SHA256SUMS` + `SHA256SUMS` itself) | Byte-identical deterministic build | No `LICENSE` yet (owner gate) | Verified by `npm run audit:static` |
+| **Published `dist/` integrity** | 40 files (`39` entries in `dist/SHA256SUMS` + `SHA256SUMS` itself; includes on-demand `assets/ghostip-workbench.js`) | Byte-identical deterministic build | No `LICENSE` yet (owner gate) | Verified by `npm run audit:static` |
 
-### 3.3 Automated Static & Bytecode Gate Results
+### 3.3 Automated Static & Bytecode Gate Results (Wave 11 — `antigravity/w11-integration`)
 
 - **`npm run audit:static` (`tools/security-audit.mjs`):** **7/7 PASS**
-  1. Banned sinks & PRNG check: `0` matches (`.innerHTML`, `.outerHTML`, `insertAdjacentHTML`, `document.write`, `eval`, `new Function`, `Math.random`) across 30 TS modules, HTML files, bundles, and `dist/`.
+  1. Banned sinks & PRNG check: `0` matches (`.innerHTML`, `.outerHTML`, `insertAdjacentHTML`, `document.write`, `eval`, `new Function`, `Math.random`) across 31 TS modules, HTML files, all three bundles (`app`, `widget`, `workbench`), and `dist/`.
   2. Zero-network runtime check: `0` matches (`fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `WebTransport`, `RTCPeerConnection`, `sendBeacon`, `Image`, `serviceWorker`).
   3. HTML & CSP strictness: 4 HTML docs + 2 CSS files pass exact `<meta>` CSP, `no-referrer`, `data:,` favicon, and zero inline script/style/handler checks.
-  4. Tor/I2P bundle budget: `ghostip-app.js` = `356,728 B` (`< 358,400 B`, `1,672 B` headroom), `ghostip-widget.js` = `133,898 B` (`< 256,000 B`).
+  4. Tor/I2P bundle budget: `ghostip-app.js` = `351,741 B` (`< 358,400 B`, `6,659 B` headroom), `ghostip-widget.js` = `145,798 B` (`< 256,000 B`), `ghostip-workbench.js` = `289,329 B` (`< 358,400 B`, strictly on-demand).
   5. Guardrails & blockers: `DEFAULT_MAINTAINER_CONFIG` disabled/empty/frozen, `smart-contract` escrow `deployable: false` across all 23 pairs, `FHE` gate `qualified: false` + frozen, no unauthorized `LICENSE` file.
-  6. SBOM, lockfile & `dist/` integrity: 39 `dist/` files match sources & `SHA256SUMS`; 54 SBOM components match `package-lock.json`.
-  7. Constant-time & V8 bytecode check: `proveTierThreshold` Ignition bytecode (`1,140` bytes) has `0` `Div`/`Mod` opcodes and equalized EC operations; `packages/memberships` key zeroization verified.
+  6. SBOM, lockfile & `dist/` integrity: 40 `dist/` files match sources & `SHA256SUMS`; 54 SBOM components match `package-lock.json`.
+  7. Constant-time & V8 bytecode check: `proveTierThreshold` + `proveThresholdCore` Ignition bytecode (`1,001` bytes) have `0` `Div`/`Mod` opcodes and equalized EC operations; `packages/memberships` key zeroization verified.
 - **`npm run check:modules` (`tools/check-modules.mjs`):** **PASS** (11 modules, 25 files, 23 acyclic internal edges, 10 DOM/Node-free portable modules; 0 errors, 0 warnings).
 
 ---

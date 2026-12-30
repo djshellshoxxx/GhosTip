@@ -14,7 +14,7 @@ export function explainAmountProblem(raw: string, decimals: number, tech: string
     if (m && ctx) {
       try { limit = ` The most it can carry is ${formatAtomicToDecimal(m[1]!, decimals)} ${ctx.assetId}.`; } catch { /* ignore */ }
     }
-    return `Amount exceeds what ${netName} can send in one transfer.${limit} Enter a smaller amount, e.g. 0.01.`;
+    return `That amount is larger than what ${netName} can send in one transfer.${limit} Enter a smaller amount, e.g. 0.01.`;
   }
   return `${tech} Example: 0.01`;
 }
