@@ -1,31 +1,44 @@
 {
   "name": "ui",
   "version": "0.1.0",
-  "description": "Five-locale i18n, WCAG themes, pair-aware accounting summaries with CSV/tax exports, AES-GCM encrypted dashboard backups and an EncryptedLocalVault with pluggable storage (memory or IndexedDB).",
+  "description": "Five-locale i18n, WCAG themes, pair-aware accounting summaries with CSV/tax exports (one payment per transaction; SAMPLE fixture receipts are never counted or exported), AES-GCM encrypted dashboard backups and an EncryptedLocalVault with pluggable storage (memory or IndexedDB).",
   "entry": "index.ts",
   "exports": [
     "EncryptedLocalVault",
+    "SAMPLE_RECEIPT_NOTE",
     "SUPPORTED_LOCALES",
     "THEMES",
     "VaultConflictError",
     "createIndexedDbVaultStorage",
     "createMemoryVaultStorage",
+    "csvSafeCell",
+    "decryptAnyEncryptedBackup",
     "decryptDashboardState",
     "encryptDashboardState",
     "exportReceiptsCsv",
     "exportTaxLedgerCsv",
+    "isSampleReceipt",
+    "mergeVaultPayloads",
+    "migrateVaultPayload",
     "summarizeAccounting",
+    "summarizeAccountingByCampaign",
     "t",
-    "validateVaultPayload"
+    "validateVaultPayload",
+    "verifyEncryptedBackup"
   ],
   "typeExports": [
+    "BackupVerificationResult",
+    "CampaignAccountingSummary",
     "CoinAccountingSummary",
+    "DecryptedBackupResult",
     "EncryptedDashboardBlob",
     "I18nStrings",
     "Locale",
+    "MigratedVaultPayload",
     "ReceiptRecord",
     "ThemeSpec",
     "ValidatedVaultPayload",
+    "VaultMergeResult",
     "VaultProfileTarget",
     "VaultRecordEnvelope",
     "VaultStorageAdapter"
@@ -43,10 +56,11 @@
     }
   ],
   "errors": [
-    "encryptDashboardState/decryptDashboardState throw for passphrases shorter than 8 characters, unsupported backup format or KDF, out-of-bounds KDF iterations and malformed salt/IV/ciphertext.",
-    "EncryptedLocalVault throws VaultConflictError on compare-and-swap conflicts and rejects corrupt record envelopes.",
-    "createIndexedDbVaultStorage rejects when IndexedDB is unavailable or fails.",
-    "validateVaultPayload throws for non-object roots, custom prototypes, unsupported vault schemas, excessive nesting depth and prototype-pollution keys."
+    "encryptDashboardState, decryptDashboardState and decryptAnyEncryptedBackup throw for passphrases shorter than 8 characters, unsupported backup format or KDF, out-of-bounds KDF iterations, corrupt envelopes and malformed salt/IV/ciphertext.",
+    "EncryptedLocalVault throws VaultConflictError (code GHOSTIP_VAULT_CONFLICT) on compare-and-swap save or clear conflicts (including when a competing stored record is corrupt) and rejects corrupt record envelopes.",
+    "createIndexedDbVaultStorage rejects promptly when IndexedDB is unavailable, upgrade-blocked (onblocked), aborted (tx.onabort) or fails.",
+    "validateVaultPayload, migrateVaultPayload and mergeVaultPayloads throw for non-object roots, custom prototypes, unsupported vault schemas, excessive nesting depth and prototype-pollution keys.",
+    "verifyEncryptedBackup does not throw: it performs a non-destructive dry-run decrypt and validation, returning {valid:false, error} on failure."
   ],
   "runtimeRequirements": [
     "ECMAScript 2022 runtime (native BigInt, Uint8Array)",
@@ -60,7 +74,8 @@
   ],
   "status": "experimental",
   "tests": [
-    "tests/unit/accounting-i18n.test.mjs"
+    "tests/unit/accounting-i18n.test.mjs",
+    "tests/unit/w11-privacy-embed-ui.test.mjs"
   ],
   "vectors": []
 }

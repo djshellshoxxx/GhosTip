@@ -1,8 +1,9 @@
 import { validateAddressForPair } from '../../registry/index.ts';
-import type { AssetId, ReceivingTarget, ValidationResult } from '../../registry/index.ts';
 import {
   cleanUriText,
   encodeQueryParams,
+  memoNotCarriedWarning,
+  buildPaymentRequest,
   requireValidPairAndTarget,
   type ChainAdapter,
   type CreateRequestParams,
@@ -13,9 +14,7 @@ import {
 export const xmrAdapter: ChainAdapter = {
   family: 'xmr',
 
-  validateDestination(assetId: AssetId, networkId: string, target: ReceivingTarget): ValidationResult {
-    return validateAddressForPair(assetId, networkId, target);
-  },
+  validateDestination: validateAddressForPair,
 
   createPaymentRequest(params: CreateRequestParams): PaymentRequest {
     const { net, validation, recipient, amountDecimal } = requireValidPairAndTarget(params);
@@ -31,26 +30,17 @@ export const xmrAdapter: ChainAdapter = {
       'Monero hides amounts and destination outputs on-chain, so public block explorers cannot confirm payment without a tx private key proof (check_tx_proof) or creator view key.',
       'Wait for 10 confirmations (~20 minutes) for spendable finality.',
     ];
+    const memoWarning = memoNotCarriedWarning(net.name, params.target.memo);
+    if (memoWarning) warnings.push(memoWarning);
 
-    return {
-      schema: 'ghostip.wallet-request.v1',
-      assetId: 'XMR',
-      networkId: params.networkId,
-      networkName: net.name,
-      recipient,
-      amountAtomic: params.amountAtomic.toString(),
-      amountDecimal,
-      uri,
-      copyFallbackRequired: false,
-      walletAction: {
-        kind: 'uri-handoff',
-        scheme: 'monero',
-        recipient,
-        amountDecimal,
-      },
+    return buildPaymentRequest(
+      params,
+      { net, recipient, amountDecimal },
+      { uri, copyFallbackRequired: false },
+      { kind: 'uri-handoff', scheme: 'monero', recipient, amountDecimal },
       warnings,
-      privacyLimits: this.describePrivacyLimits('XMR'),
-    };
+      this.describePrivacyLimits('XMR')
+    );
   },
 
   connectExternalWallet(): WalletCapabilities {

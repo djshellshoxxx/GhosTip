@@ -7,31 +7,29 @@ import { validateAddressForPair } from './address-check.ts';
 import { getSupportedPair } from './networks.ts';
 import type { MaintainerConfig, MaintainerValidationResult } from './types.ts';
 
+const PROTOTYPE_POLLUTION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 export function validateMaintainerConfig(config: MaintainerConfig): MaintainerValidationResult {
   const errors: string[] = [];
   const verifiedKeys: string[] = [];
+  const failCfg = (msg: string): MaintainerValidationResult => ({ valid: false, errors: [msg], verifiedKeys });
 
   if (!config || config.schema !== 'ghostip.maintainer.v1') {
-    return { valid: false, errors: ['Maintainer config must have schema "ghostip.maintainer.v1".'], verifiedKeys };
+    return failCfg('Maintainer config must have schema "ghostip.maintainer.v1".');
   }
   if (typeof config.enabled !== 'boolean') {
-    return { valid: false, errors: ['Maintainer config enabled flag must be a boolean.'], verifiedKeys };
+    return failCfg('Maintainer config enabled flag must be a boolean.');
   }
   if (!config.recipients || typeof config.recipients !== 'object' || Array.isArray(config.recipients)) {
-    return { valid: false, errors: ['Maintainer config recipients must be a plain key-value object.'], verifiedKeys };
+    return failCfg('Maintainer config recipients must be a plain key-value object.');
   }
   const proto = Object.getPrototypeOf(config.recipients);
   if (proto !== Object.prototype && proto !== null) {
-    return { valid: false, errors: ['Maintainer config recipients must not use a custom prototype.'], verifiedKeys };
+    return failCfg('Maintainer config recipients must not use a custom prototype.');
   }
-  const PROTOTYPE_POLLUTION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
   for (const ownKey of Object.getOwnPropertyNames(config.recipients)) {
     if (PROTOTYPE_POLLUTION_KEYS.has(ownKey)) {
-      return {
-        valid: false,
-        errors: [`Prohibited prototype-pollution key "${ownKey}" in maintainer recipients.`],
-        verifiedKeys,
-      };
+      return failCfg(`Prohibited prototype-pollution key "${ownKey}" in maintainer recipients.`);
     }
   }
 
@@ -59,8 +57,7 @@ export function validateMaintainerConfig(config: MaintainerConfig): MaintainerVa
     }
     const assetId = key.slice(0, at);
     const networkId = key.slice(at + 1);
-    const pair = getSupportedPair(assetId, networkId);
-    if (!pair) {
+    if (!getSupportedPair(assetId, networkId)) {
       errors.push(`Maintainer recipient key "${key}" is not an allowlisted asset/network pair.`);
       continue;
     }

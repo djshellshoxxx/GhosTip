@@ -197,7 +197,7 @@ def run_suite_for_browser(p, browser_name: str, app_port: int, host_dir: Path, h
         with page.expect_download() as badge_dl_info:
             page.click("#download-badge-btn")
         badge_svg = Path(badge_dl_info.value.path()).read_text(encoding="utf-8")
-        assert "ED25519 SIGNED CREATOR" in badge_svg and "Alice Privacy Dev" in badge_svg, f"[{browser_name}] bad SVG badge"
+        assert "ED25519 SIGNED CREATOR · KEY " in badge_svg and "CRYPTO SUPPORT TARGET" not in badge_svg and "Alice Privacy Dev" in badge_svg, f"[{browser_name}] bad SVG badge"
 
         # Generate Widget + Printable QR Poster
         page.click("#generate-widget-btn")

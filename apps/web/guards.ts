@@ -1,61 +1,36 @@
 /**
- * Small, DOM-free guards shared by the studio, checkout and widget. Kept in their own module so they can be
- * unit-tested in Node (tests/ui/round3-guards.test.mjs) and so the browser code has one place for each rule.
+ * DOM-free guards shared by Studio, Checkout, and Widget.
  */
 import { cleanDisplayText } from '../../packages/profile/index.ts';
 
-// ONE display-text policy (packages/profile/display-text.ts) shared by profiles, embeds and the web app.
 export { cleanDisplayText };
 
-// ---------------------------------------------------------------------------------------------
-// SVG gate (Trusted Types policy and mountSafeSvg)
-// ---------------------------------------------------------------------------------------------
-
-/** Elements a generated QR / badge may contain. Anything else (script, style, foreignObject, a, use, image, animate...) is refused. */
-const SVG_ALLOWED_ELEMENTS = new Set(['svg', 'g', 'rect', 'path', 'circle', 'line', 'polygon', 'polyline', 'title', 'desc', 'text', 'tspan', 'defs']);
+const SVG_ALLOWED = new Set('svg g rect path circle line polygon polyline title desc text tspan defs'.split(' '));
 const SVG_TAG = /<(\/?)([A-Za-z][\w:.-]*)((?:"[^"]*"|'[^']*'|[^>"'])*)>/g;
-const SVG_ATTRIBUTE = /([^\s=/"'<>]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'<>]+))?/g;
+const SVG_ATTR = /([^\s=/"'<>]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'<>]+))?/g;
+const failType = (m: string): never => { throw new TypeError(m); };
 
-/**
- * Throws TypeError unless `markup` is a plain SVG document: it must start with <svg>, contain only allow-listed elements,
- * no event-handler or link attributes, and nothing that is not a well-formed tag (comments, CDATA, processing
- * instructions). The decision is made on elements and attribute NAMES. Attribute VALUES (such as the aria-label, which carries
- * a creator's name and is already escaped) are never pattern-matched, so a harmless name like "javascript: fans" cannot
- * blank the QR code.
- */
 export function assertSafeSvgMarkup(markup: string): void {
-  if (!/^\s*<svg[\s>/]/i.test(markup)) throw new TypeError('Refused to parse non-SVG markup.');
-  let outside = '';
+  if (!/^\s*<svg[\s>/]/i.test(markup)) failType('Refused non-SVG markup.');
+  let out = '';
   let last = 0;
   SVG_TAG.lastIndex = 0;
-  for (let m = SVG_TAG.exec(markup); m !== null; m = SVG_TAG.exec(markup)) {
-    outside += markup.slice(last, m.index);
+  for (let m = SVG_TAG.exec(markup); m; m = SVG_TAG.exec(markup)) {
+    out += markup.slice(last, m.index);
     last = m.index + m[0].length;
-    const element = (m[2] ?? '').toLowerCase();
-    if (!SVG_ALLOWED_ELEMENTS.has(element)) throw new TypeError(`Refused SVG element <${element}>.`);
+    const el = (m[2] ?? '').toLowerCase();
+    if (!SVG_ALLOWED.has(el)) failType(`Refused SVG <${el}>.`);
     const attrs = (m[3] ?? '').replace(/\/\s*$/, '');
-    if (m[1] === '/') {
-      if (attrs.trim() !== '') throw new TypeError('Refused malformed closing tag.');
-      continue;
-    }
-    const leftover = attrs.replace(SVG_ATTRIBUTE, (_all, name: string) => {
-      const lower = name.toLowerCase();
-      // on* handlers, href / xlink:href links and every src-like attribute (src, srcset ...): none belong in a QR drawing
-      if (lower.startsWith('on') || lower === 'href' || lower.endsWith(':href') || lower.startsWith('src')) {
-        throw new TypeError(`Refused SVG attribute "${lower}".`);
-      }
+    if (m[1] === '/') { if (attrs.trim()) failType('Malformed SVG closing tag.'); continue; }
+    const left = attrs.replace(SVG_ATTR, (_, n: string) => {
+      const l = n.toLowerCase();
+      if (l.startsWith('on') || l === 'href' || l.endsWith(':href') || l.startsWith('src')) failType(`Refused SVG attr "${l}".`);
       return ' ';
     });
-    if (leftover.trim() !== '') throw new TypeError('Refused malformed SVG attributes.');
+    if (left.trim()) failType('Malformed SVG attributes.');
   }
-  outside += markup.slice(last);
-  if (outside.includes('<')) throw new TypeError('Refused SVG with comments, CDATA or malformed tags.');
+  if ((out + markup.slice(last)).includes('<')) failType('Refused SVG comments/CDATA/malformed tags.');
 }
-
-
-// ---------------------------------------------------------------------------------------------
-// Suggested preset amounts
-// ---------------------------------------------------------------------------------------------
 
 export interface PresetParse {
   values: string[];
@@ -64,44 +39,24 @@ export interface PresetParse {
 }
 
 export const MAX_PRESETS = 6;
-const PRESET_TOKEN = /^(?:0|[1-9]\d*)(?:\.\d+)?$/;
+const PRESET_TOK = /^(?:0|[1-9]\d*)(?:\.\d+)?$/;
 
-/**
- * Suggested amounts are separated by spaces, semicolons or ", " (comma plus space). A comma squeezed between digits is
- * rejected, because "0,5" could be half a coin (French, German, Spanish) or the two amounts 0 and 5: guessing wrong would
- * silently change a suggested amount tenfold. Every other problem is also an error; nothing is dropped or cut silently.
- */
 export function parsePresetList(raw: string): PresetParse {
   const text = String(raw ?? '').trim();
-  if (text === '') return { values: [] };
-  const squeezed = /\d+,\d+/.exec(text);
-  if (squeezed) {
-    return {
-      values: [],
-      badToken: squeezed[0],
-      error:
-        `"${squeezed[0]}" is ambiguous. Use a dot for decimals (for example 0.5) and put a space after each comma that separates amounts ` +
-        `(for example "0.5, 1, 5"), or separate amounts with semicolons.`,
-    };
-  }
-  const tokens = text.split(/\s*;\s*|\s*,\s+|\s*,\s*$|\s+/);
-  if (tokens.length > 1 && tokens[tokens.length - 1] === '') tokens.pop();
+  if (!text) return { values: [] };
+  const sq = /\d+,\d+/.exec(text);
+  if (sq) return { values: [], badToken: sq[0], error: `"${sq[0]}" is ambiguous. Use a dot for decimals (e.g. 0.5) and space after commas (e.g. "0.5, 1, 5") or semicolons.` };
+  const toks = text.split(/\s*;\s*|\s*,\s+|\s*,\s*$|\s+/);
+  if (toks.length > 1 && toks[toks.length - 1] === '') toks.pop();
   const values: string[] = [];
-  for (const token of tokens) {
-    if (token === '') {
-      return { values: [], badToken: '', error: 'There is an empty entry between two separators. Write amounts like "0.5, 1, 5".' };
+  for (const tok of toks) {
+    if (!tok) return { values: [], badToken: '', error: 'Empty entry between separators. Write amounts like "0.5, 1, 5".' };
+    if (!PRESET_TOK.test(tok) || !/[1-9]/.test(tok)) {
+      return { values: [], badToken: tok, error: `"${tok.slice(0, 24)}" is not a valid preset. Use positive numbers with a dot for decimals, e.g. 0.5, 1, 5.` };
     }
-    if (!PRESET_TOKEN.test(token) || !(Number(token) > 0)) {
-      return {
-        values: [],
-        badToken: token,
-        error: `"${token.slice(0, 24)}" is not a usable preset amount. Use plain numbers above zero with a dot for decimals, for example 0.5, 1, 5.`,
-      };
-    }
-    values.push(token);
+    values.push(tok);
   }
-  if (values.length > MAX_PRESETS) {
-    return { values: [], error: `At most ${MAX_PRESETS} preset amounts fit on a widget; you entered ${values.length}. Remove some.` };
-  }
-  return { values };
+  return values.length > MAX_PRESETS
+    ? { values: [], error: `At most ${MAX_PRESETS} presets allowed; entered ${values.length}.` }
+    : { values };
 }

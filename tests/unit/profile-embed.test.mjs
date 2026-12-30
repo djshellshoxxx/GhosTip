@@ -172,7 +172,13 @@ test('escapeMarkdown, generateSignedBadgeSvg, and multi-target signed iframe emb
     accentColor: 'javascript:alert(1)',
   });
   assert.match(badge, /^<svg /);
-  assert.match(badge, /ED25519 SIGNED CREATOR/);
+  // No fingerprint was supplied, so nothing backs a "signed" claim: the neutral label only (the signed case is next).
+  assert.match(badge, />CRYPTO SUPPORT TARGET</);
+  assert.doesNotMatch(badge, /SIGNED/);
+  assert.match(
+    generateSignedBadgeSvg({ creatorName: 'Bob', assetId: 'XMR', networkName: 'Monero Mainnet', verifiedSigned: true, keyFingerprint: 'ab12cd34…ef56ab78' }),
+    /ED25519 SIGNED CREATOR · KEY ab12cd34…ef56ab78/
+  );
   assert.match(badge, /#88ebbf/);
   assert.ok(!badge.includes('<svg onload'));
 
@@ -322,6 +328,7 @@ test('verifySignedProfile and decodeProfileFromHash reject BiDi, extra-field inj
   const validHash = encodeProfileToHash(rotated);
   const decodedClean = decodeProfileFromHash('#profile=' + validHash);
   assert.deepEqual(Object.keys(decodedClean).sort(), [
+    'chainSignatureHex',
     'profile',
     'profileDigestHex',
     'publicKeyHex',
@@ -331,7 +338,9 @@ test('verifySignedProfile and decodeProfileFromHash reject BiDi, extra-field inj
   ]);
   assert.deepEqual(Object.keys(decodedClean.rotations[0]).sort(), [
     'newPublicKeyHex',
+    'newSignatureHex',
     'oldPublicKeyHex',
+    'profileId',
     'reason',
     'rotatedAtIso',
     'schema',

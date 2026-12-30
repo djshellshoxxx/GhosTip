@@ -37,7 +37,7 @@ All internal links and asset paths use relative URLs (`./assets/site.css`, `./as
 
 | Feature / Artifact | Tor Browser **Standard** | Tor Browser **Safer** | Tor Browser **Safest** (`NoScript` / JS Disabled) |
 |---|---|---|---|
-| **Plain HTML Button / Styled Card / WordPress / Hugo / Markdown** | Full | Full | **Full** (100% zero-JS HTML + inline SVG QR) |
+| **Plain HTML Button / Styled Card / WordPress / Hugo / Markdown** | Full | Full | **Full** (100% zero-JS HTML + inline SVG QR); on WordPress, only for roles with `unfiltered_html`, otherwise the QR and iframe are removed and wallet links break (see [Embedding](./EMBEDDING.md), "WordPress without `unfiltered_html`") |
 | **Offline Standalone HTML Export (`ghostip-standalone-widget.html`)** | Full (1-click copy + URI + `<details>` extra targets) | Full | **Usable** (`<noscript>` fallback, QR code, copyable address box, wallet URI link, `<details>` extra assets; manual `Ctrl+C` selection) |
 | **Printable Offline QR Poster (`ghostip-qr-poster.html`)** | Full | Full | **Full** (zero JavaScript) |
 | **GhosTip Studio (`index.html`), Ed25519 Signing, URI Inspector, ZK Lab, Encrypted IDB Vault** | Full | Full | **Requires JS** (displays explicit `<noscript>` guidance directing visitors/creators to Styled HTML Card or Standalone HTML) |
@@ -107,7 +107,7 @@ Browsers expose `crypto.subtle`, `navigator.clipboard` and `crypto.randomUUID` o
 | Ed25519 signing, key rotation, profile import/export, ZK proofs | works (pure JS, needs only `getRandomValues`) | works |
 | Copy buttons | clipboard API | text is selected with the message "Clipboard blocked; ... Ctrl+C / Cmd+C" (verified in Chromium, `tests/privacy/browser.test.mjs`) |
 | Encrypted IndexedDB vault, encrypted backup, supporter-message encryption | works | **fails closed**: nothing is written, nothing is downloaded, and the on-screen message names the cause (secure context required). Use the Standalone export, or run the Studio from `localhost` or https to create backups. |
-| "Copy Signed Share Link" | clipboard API | the link is displayed and selected so it can be copied by hand (verified in Chromium, `tests/privacy/browser.test.mjs`) |
+| "Copy Share Link" | clipboard API | the link is displayed and selected so it can be copied by hand (verified in Chromium, `tests/privacy/browser.test.mjs`) |
 
 `packages/privacy` ships a read-only probe for the UI: `probeCapabilities()`, `describeDegradation()`, `requireSubtleCrypto()`, `explainVaultError()`. It never writes any storage.
 
@@ -115,6 +115,6 @@ Restricted storage (Tor Browser Safest, private windows, cookies/site data block
 
 ## 8. Measured versus unmeasured
 
-Measured in this repository (`npm run verify`): zero third-party requests, no Referer, no cookies or web storage, offline `file://` operation, `.b32.i2p` hostname and `/GhosTip/` subpath loading, insecure-context degradation, JavaScript-disabled rendering, sandboxed iframe widget, header-level CSP behaviour. All in Chromium against a loopback server.
+Measured in this repository (`npm run verify`, 3-engine Playwright suites, and `node tests/e2e/run_tor_i2p_isolated.mjs`): zero third-party requests, no `Referer`, no cookies or web storage, offline `file://` operation, `.b32.i2p` hostname and `/GhosTip/` subpath loading, insecure-context degradation, JavaScript-disabled rendering, sandboxed iframe widget, header-level CSP behaviour, on-demand `./assets/ghostip-workbench.js` loading (`0 B` on initial load), **isolated local 9-node `tor 0.4.9.11` `TestingTorNetwork` v3 `.onion` routing** (including byte-for-byte Ed25519 v3 hostname match and Playwright Firefox over local Tor SOCKS5h), and **real `i2pd 2.49.0` `.b32.i2p` destination generation**.
 
-**Not measured (ENVIRONMENTAL LIMIT):** real Tor Browser (any security level), a real onion service, a real I2P router/eepsite or I2P-capable browser, Firefox, WebKit, wallet extensions and external wallets. Do not describe GhosTip as verified on those. The full ledger with test ids is in [`PRIVACY_CLAIMS.md`](./PRIVACY_CLAIMS.md).
+**Not measured (ENVIRONMENTAL LIMIT):** real live **Tor Browser** (any security level), a **public** Tor onion service over the public Tor network, a **public** I2P netdb eepsite / I2P-capable browser, real wallet extensions, and external hardware/mobile wallets. Do not describe GhosTip as verified on those. The full ledger with test ids is in [`PRIVACY_CLAIMS.md`](./PRIVACY_CLAIMS.md).

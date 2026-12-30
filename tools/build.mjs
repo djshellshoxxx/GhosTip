@@ -55,6 +55,7 @@ async function buildPackagesEsm() {
 async function buildWebBundles() {
   const appEntry = join(ROOT, 'apps/web/main.ts');
   const widgetEntry = join(ROOT, 'apps/web/widget.ts');
+  const workbenchEntry = join(ROOT, 'apps/web/workbench.ts');
   const commonWeb = {
     bundle: true,
     format: 'iife',
@@ -78,6 +79,13 @@ async function buildWebBundles() {
       ...commonWeb,
       entryPoints: [widgetEntry],
       outfile: join(ROOT, 'assets/ghostip-widget.js'),
+    });
+  }
+  if (existsSync(workbenchEntry)) {
+    await build({
+      ...commonWeb,
+      entryPoints: [workbenchEntry],
+      outfile: join(ROOT, 'assets/ghostip-workbench.js'),
     });
   }
 }

@@ -16,6 +16,7 @@
     "test:privacy": "node --test tests/privacy/*.test.mjs tests/unit/w2-*.test.mjs",
     "test:privacy-browser": "GHOSTIP_REQUIRE_BROWSER_TESTS=1 node --test tests/privacy/browser.test.mjs tests/privacy/hosting-headers.test.mjs",
     "test:e2e": "python3 tests/e2e/run_playwright.py",
+    "test:real-targets": "node tests/e2e/run_real_targets.mjs",
     "audit:static": "node tools/security-audit.mjs",
     "check:modules": "node tools/check-modules.mjs",
     "bench": "node tools/benchmark.mjs",

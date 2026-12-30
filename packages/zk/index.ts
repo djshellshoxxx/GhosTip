@@ -6,6 +6,17 @@ const Point = schnorr.Point;
 const G = Point.BASE;
 const N = Point.Fn.ORDER;
 
+const MAX_RANGE_BITS = 64;
+const MAX_LSAG_RING_SIZE = 4096;
+const MAX_MERKLE_LEAVES = 0x3fffffff;
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+type ThresholdProtocolDomain =
+  | 'GhosTip-ZK-TierThreshold-v1'
+  | 'GhosTip-ZK-BalanceThreshold-v1'
+  | 'GhosTip-ZK-ReputationThreshold-v1'
+  | 'GhosTip-ZK-Range-v1';
+
 function modN(x: bigint): bigint {
   const r = x % N;
   return r >= 0n ? r : r + N;
@@ -70,11 +81,14 @@ function randomScalarNonZero(): bigint {
 }
 
 /**
- * Injective length-prefixed Fiat-Shamir challenge hash:
- * encodes each argument as [uint32BE(byteLength) || UTF8(part)] before SHA-256.
+ * Generate a cryptographically unbiased random non-zero secp256k1 scalar as 64-char lowercase hex.
  */
-function hashToScalar(domain: string, ...parts: string[]): bigint {
-  const encodedParts = [domain, ...parts].map((p) => utf8.decode(p));
+export function randomSecpScalarHex(): string {
+  return randomScalarNonZero().toString(16).padStart(64, '0');
+}
+
+function encodeLengthPrefixedParts(parts: readonly string[]): Uint8Array {
+  const encodedParts = parts.map((p) => utf8.decode(p));
   const totalLen = encodedParts.reduce((acc, b) => acc + 4 + b.length, 0);
   const buf = new Uint8Array(totalLen);
   let offset = 0;
@@ -87,9 +101,27 @@ function hashToScalar(domain: string, ...parts: string[]): bigint {
     buf.set(b, offset);
     offset += b.length;
   }
-  const digest = sha256(buf);
+  return buf;
+}
+
+/**
+ * Injective length-prefixed Fiat-Shamir challenge hash:
+ * encodes each argument as [uint32BE(byteLength) || UTF8(part)] before SHA-256.
+ */
+function hashToScalar(domain: string, ...parts: string[]): bigint {
+  const digest = sha256(encodeLengthPrefixedParts([domain, ...parts]));
   const v = modN(bytesToBigInt(digest));
   return v === 0n ? 1n : v;
+}
+
+/**
+ * Canonical domain-separated digest binding an ordered list of commitments and their exact count.
+ */
+function hashCommitmentSetTag(orderedCommitLowers: readonly string[]): string {
+  const digest = sha256(
+    encodeLengthPrefixedParts(['GhosTip-ZK-CommitSet-v1', String(orderedCommitLowers.length), ...orderedCommitLowers])
+  );
+  return hex.encode(digest);
 }
 
 /**
@@ -139,6 +171,82 @@ function hexToPointStrict(h: string) {
   }
 }
 
+function isValidVoteChoice(choice: unknown): choice is string {
+  return (
+    typeof choice === 'string' &&
+    choice.length > 0 &&
+    choice === choice.trim() &&
+    !FORBIDDEN_KEYS.has(choice)
+  );
+}
+
+function parseValidSecret(secret: PedersenCommitmentSecret): {
+  valueAtomic: bigint;
+  r: bigint;
+  commitLower: string;
+  commitPt: typeof G;
+} {
+  if (!secret || typeof secret.valueAtomic !== 'bigint' || secret.valueAtomic < 0n || secret.valueAtomic >= N) {
+    throw new Error('Commitment value out of scalar range.');
+  }
+  const blindLower = normalizeScalarHex(secret.blindingHex);
+  const r = blindLower !== null ? hexToScalarStrict(blindLower) : null;
+  if (r === null || r === 0n) throw new Error('Invalid blinding scalar.');
+  const commitLower = normalizePointHex(secret.commitmentHex);
+  const commitPt = commitLower !== null ? hexToPointStrict(commitLower) : null;
+  if (!commitPt || commitPt.equals(Point.ZERO) || commitLower === null) {
+    throw new Error('Invalid commitment point.');
+  }
+  if (commitLower !== pointToHex(mulPoint(G, secret.valueAtomic).add(mulPoint(H, r)))) {
+    throw new Error('Commitment point mismatch.');
+  }
+  return { valueAtomic: secret.valueAtomic, r, commitLower, commitPt };
+}
+
+function sumUniqueSecrets(secrets: readonly PedersenCommitmentSecret[]): {
+  sumV: bigint;
+  sumR: bigint;
+  sumPt: typeof G;
+  lowers: string[];
+} {
+  const seen = new Set<string>();
+  const lowers: string[] = [];
+  let sumV = 0n;
+  let sumR = 0n;
+  let sumPt = Point.ZERO;
+  for (const s of secrets) {
+    const parsed = parseValidSecret(s);
+    if (seen.has(parsed.commitLower)) throw new Error('Duplicate commitment prohibited.');
+    seen.add(parsed.commitLower);
+    lowers.push(parsed.commitLower);
+    sumPt = sumPt.add(parsed.commitPt);
+    sumV += parsed.valueAtomic;
+    sumR = modN(sumR + parsed.r);
+  }
+  return { sumV, sumR, sumPt, lowers };
+}
+
+function sumUniqueNonZeroPoints(hexes: readonly string[]): {
+  sumPt: typeof G;
+  lowers: string[];
+} | null {
+  if (!Array.isArray(hexes) || hexes.length === 0) return null;
+  const seen = new Set<string>();
+  const lowers: string[] = [];
+  let sumPt = Point.ZERO;
+  for (const h of hexes) {
+    const lower = normalizePointHex(h);
+    if (lower === null || seen.has(lower)) return null;
+    seen.add(lower);
+    const pt = hexToPointStrict(lower);
+    if (!pt || pt.equals(Point.ZERO)) return null;
+    lowers.push(lower);
+    sumPt = sumPt.add(pt);
+  }
+  if (sumPt.equals(Point.ZERO)) return null;
+  return { sumPt, lowers };
+}
+
 export interface PedersenCommitmentSecret {
   valueAtomic: bigint;
   blindingHex: string;
@@ -168,6 +276,17 @@ export interface BitOrProof {
   s1Hex: string;
 }
 
+export interface CommitmentRangeProof {
+  schema: 'ghostip.zk-range.v1';
+  bits: number;
+  bitProofs: BitOrProof[];
+}
+
+export interface ConservationRangeProofs {
+  inputs: readonly CommitmentRangeProof[];
+  outputs: readonly CommitmentRangeProof[];
+}
+
 export interface TierThresholdProof {
   schema: 'ghostip.zk-tier-threshold.v1';
   bits: number;
@@ -188,6 +307,19 @@ export interface ReputationThresholdProof {
   thresholdProof: TierThresholdProof;
 }
 
+export interface MerkleProofStep {
+  siblingHex: string;
+  position: 'left' | 'right';
+}
+
+export interface MerkleInclusionProof {
+  schema: 'ghostip.zk-merkle-proof.v1';
+  leafIndex: number;
+  leafCount: number;
+  rootHex: string;
+  steps: MerkleProofStep[];
+}
+
 export interface AnonymousVoteProof {
   schema: 'ghostip.zk-lsag-vote.v1';
   campaignId: string;
@@ -198,6 +330,36 @@ export interface AnonymousVoteProof {
   responsesHex: string[];
 }
 
+export interface AnonymousVoteTallyResult {
+  validCounts: Record<string, number>;
+  acceptedCount: number;
+  rejectedCount: number;
+  duplicateNullifierCount: number;
+  seenNullifiers: string[];
+}
+
+export interface ZkUnsupportedCapability {
+  readonly supported: false;
+  readonly failClosed: true;
+  readonly reason: string;
+}
+
+export interface ZkCapabilitiesDescriptor {
+  readonly schema: 'ghostip.zk-capabilities.v1';
+  readonly curve: 'secp256k1';
+  readonly maxRangeBits: 64;
+  readonly maxLsagRingSize: number;
+  readonly constantTimeHardwareClaim: false;
+  readonly timingCaveat: string;
+  readonly supportedConstructions: readonly string[];
+  readonly unsupportedCapabilities: {
+    readonly fhe: ZkUnsupportedCapability;
+    readonly bulletproofs: ZkUnsupportedCapability;
+    readonly snark: ZkUnsupportedCapability;
+    readonly rangeOver64Bits: ZkUnsupportedCapability;
+  };
+}
+
 export interface FheCapabilityGate {
   schema: 'ghostip.fhe-gate.v1';
   qualified: false;
@@ -206,12 +368,20 @@ export interface FheCapabilityGate {
 }
 
 export function createPedersenCommitment(valueAtomic: bigint, blindingScalar?: bigint): PedersenCommitmentSecret {
-  if (valueAtomic < 0n || valueAtomic >= N) {
-    throw new Error('Commitment value out of valid non-negative scalar range.');
+  if (typeof valueAtomic !== 'bigint' || valueAtomic < 0n || valueAtomic >= N) {
+    throw new Error('Commitment value out of scalar range.');
   }
-  const r = blindingScalar !== undefined ? modN(blindingScalar) : randomScalarNonZero();
-  if (r === 0n) throw new Error('Blinding scalar must be non-zero.');
+  let r: bigint;
+  if (blindingScalar !== undefined) {
+    if (typeof blindingScalar !== 'bigint' || blindingScalar <= 0n || blindingScalar >= N) {
+      throw new Error('Blinding scalar must be within (0, N).');
+    }
+    r = blindingScalar;
+  } else {
+    r = randomScalarNonZero();
+  }
   const C = mulPoint(G, valueAtomic).add(mulPoint(H, r));
+  if (C.equals(Point.ZERO)) throw new Error('Commitment point at infinity.');
   return {
     valueAtomic,
     blindingHex: scalarToHex(r),
@@ -220,22 +390,14 @@ export function createPedersenCommitment(valueAtomic: bigint, blindingScalar?: b
 }
 
 export function proveCommitmentOpening(secret: PedersenCommitmentSecret, context: string): OpeningProof {
-  const blindLower = normalizeScalarHex(secret?.blindingHex);
-  const r = blindLower !== null ? hexToScalarStrict(blindLower) : null;
-  if (r === null || r === 0n) throw new Error('Invalid blinding scalar.');
-  if (secret.valueAtomic < 0n || secret.valueAtomic >= N) {
-    throw new Error('Commitment value out of scalar field range.');
-  }
-  const commitLower = normalizePointHex(secret?.commitmentHex);
-  if (commitLower === null || commitLower !== pointToHex(mulPoint(G, secret.valueAtomic).add(mulPoint(H, r)))) {
-    throw new Error('Commitment point does not match committed value and blinding scalar.');
-  }
+  if (typeof context !== 'string') throw new Error('Proof context must be a string.');
+  const { valueAtomic, r, commitLower } = parseValidSecret(secret);
   const kv = randomScalarNonZero();
   const kr = randomScalarNonZero();
   const A = mulPoint(G, kv).add(mulPoint(H, kr));
   const aHex = pointToHex(A);
   const e = hashToScalar('GhosTip-ZK-Open-v1', context, commitLower, aHex);
-  const sv = modN(kv + e * secret.valueAtomic);
+  const sv = modN(kv + e * valueAtomic);
   const sr = modN(kr + e * r);
   return {
     schema: 'ghostip.zk-opening.v1',
@@ -250,19 +412,24 @@ export function verifyCommitmentOpening(
   proof: OpeningProof,
   context: string
 ): boolean {
-  if (!proof || proof.schema !== 'ghostip.zk-opening.v1') return false;
-  const commitLower = normalizePointHex(commitmentHex);
-  if (commitLower === null) return false;
-  const C = hexToPointStrict(commitLower);
-  const A = hexToPointStrict(proof.noncePointHex);
-  const sv = hexToScalarStrict(proof.svHex);
-  const sr = hexToScalarStrict(proof.srHex);
-  if (!C || !A || sv === null || sr === null || C.equals(Point.ZERO) || A.equals(Point.ZERO)) return false;
+  try {
+    if (typeof context !== 'string') return false;
+    if (!proof || typeof proof !== 'object' || proof.schema !== 'ghostip.zk-opening.v1') return false;
+    const commitLower = normalizePointHex(commitmentHex);
+    if (commitLower === null) return false;
+    const C = hexToPointStrict(commitLower);
+    const A = hexToPointStrict(proof.noncePointHex);
+    const sv = hexToScalarStrict(proof.svHex);
+    const sr = hexToScalarStrict(proof.srHex);
+    if (!C || !A || sv === null || sr === null || C.equals(Point.ZERO) || A.equals(Point.ZERO)) return false;
 
-  const e = hashToScalar('GhosTip-ZK-Open-v1', context, commitLower, proof.noncePointHex);
-  const lhs = mulPoint(G, sv).add(mulPoint(H, sr));
-  const rhs = A.add(mulPoint(C, e));
-  return lhs.equals(rhs);
+    const e = hashToScalar('GhosTip-ZK-Open-v1', context, commitLower, proof.noncePointHex);
+    const lhs = mulPoint(G, sv).add(mulPoint(H, sr));
+    const rhs = A.add(mulPoint(C, e));
+    return lhs.equals(rhs);
+  } catch {
+    return false;
+  }
 }
 
 export function proveConservation(
@@ -270,61 +437,34 @@ export function proveConservation(
   outputs: readonly PedersenCommitmentSecret[],
   context: string
 ): ConservationProof {
+  if (typeof context !== 'string') throw new Error('Proof context must be a string.');
   if (!Array.isArray(inputs) || inputs.length === 0 || !Array.isArray(outputs) || outputs.length === 0) {
-    throw new Error('Conservation proof requires non-empty input and output commitments.');
+    throw new Error('Conservation proof requires non-empty inputs and outputs.');
   }
-  let sumInV = 0n;
-  let sumOutV = 0n;
-  let sumInR = 0n;
-  let sumOutR = 0n;
-  const inLowers: string[] = [];
-  const outLowers: string[] = [];
-  for (const x of inputs) {
-    const blindLower = normalizeScalarHex(x?.blindingHex);
-    const rx = blindLower !== null ? hexToScalarStrict(blindLower) : null;
-    if (rx === null) throw new Error('Invalid input blinding scalar.');
-    if (x.valueAtomic < 0n || x.valueAtomic >= N) throw new Error('Input value out of scalar range.');
-    const commitLower = normalizePointHex(x?.commitmentHex);
-    if (commitLower === null || commitLower !== pointToHex(mulPoint(G, x.valueAtomic).add(mulPoint(H, rx)))) {
-      throw new Error('Input commitment point does not match committed value and blinding scalar.');
-    }
-    inLowers.push(commitLower);
-    sumInV += x.valueAtomic;
-    sumInR = modN(sumInR + rx);
+  const ins = sumUniqueSecrets(inputs);
+  const outs = sumUniqueSecrets(outputs);
+  if (ins.sumPt.equals(Point.ZERO) || outs.sumPt.equals(Point.ZERO)) {
+    throw new Error('Combined commitment cancelled to point at infinity.');
   }
-  for (const y of outputs) {
-    const blindLower = normalizeScalarHex(y?.blindingHex);
-    const ry = blindLower !== null ? hexToScalarStrict(blindLower) : null;
-    if (ry === null) throw new Error('Invalid output blinding scalar.');
-    if (y.valueAtomic < 0n || y.valueAtomic >= N) throw new Error('Output value out of scalar range.');
-    const commitLower = normalizePointHex(y?.commitmentHex);
-    if (commitLower === null || commitLower !== pointToHex(mulPoint(G, y.valueAtomic).add(mulPoint(H, ry)))) {
-      throw new Error('Output commitment point does not match committed value and blinding scalar.');
-    }
-    outLowers.push(commitLower);
-    sumOutV += y.valueAtomic;
-    sumOutR = modN(sumOutR + ry);
-  }
-  if (sumInV >= N || sumOutV >= N) {
-    throw new Error('Total committed sum overflows secp256k1 scalar order.');
-  }
-  if (sumInV !== sumOutV) {
+  if (ins.sumV >= N || outs.sumV >= N) throw new Error('Total committed sum overflows scalar order.');
+  if (ins.sumV !== outs.sumV) {
     throw new Error('Cannot prove conservation: input and output amounts are not equal.');
   }
-  const deltaR = modN(sumInR - sumOutR);
+  const deltaR = modN(ins.sumR - outs.sumR);
   if (deltaR === 0n) {
-    throw new Error('Cannot prove conservation: input and output blinding sums cancelled to zero; re-blind a commitment.');
+    throw new Error('Cannot prove conservation: blinding sums cancelled to zero.');
   }
   const k = randomScalarNonZero();
   const A = mulPoint(H, k);
   const aHex = pointToHex(A);
   const D = mulPoint(H, deltaR);
+  if (D.equals(Point.ZERO)) throw new Error('Commitment difference at infinity.');
   const dHex = pointToHex(D);
   const e = hashToScalar(
     'GhosTip-ZK-Conserve-v1',
     context,
-    inLowers.join(','),
-    outLowers.join(','),
+    ins.lowers.join(','),
+    outs.lowers.join(','),
     dHex,
     aHex
   );
@@ -342,88 +482,60 @@ export function verifyConservation(
   proof: ConservationProof,
   context: string
 ): boolean {
-  if (!proof || proof.schema !== 'ghostip.zk-conservation.v1') return false;
-  if (!Array.isArray(inputCommitmentsHex) || inputCommitmentsHex.length === 0) return false;
-  if (!Array.isArray(outputCommitmentsHex) || outputCommitmentsHex.length === 0) return false;
+  try {
+    if (typeof context !== 'string') return false;
+    if (!proof || typeof proof !== 'object' || proof.schema !== 'ghostip.zk-conservation.v1') return false;
+    const A = hexToPointStrict(proof.noncePointHex);
+    const s = hexToScalarStrict(proof.sHex);
+    if (!A || s === null || A.equals(Point.ZERO)) return false;
 
-  const A = hexToPointStrict(proof.noncePointHex);
-  const s = hexToScalarStrict(proof.sHex);
-  if (!A || s === null || A.equals(Point.ZERO)) return false;
+    const ins = sumUniqueNonZeroPoints(inputCommitmentsHex);
+    const outs = sumUniqueNonZeroPoints(outputCommitmentsHex);
+    if (!ins || !outs) return false;
 
-  let sumIn = Point.ZERO;
-  const inLowers: string[] = [];
-  for (const h of inputCommitmentsHex) {
-    const lower = normalizePointHex(h);
-    if (lower === null) return false;
-    const pt = hexToPointStrict(lower);
-    if (!pt || pt.equals(Point.ZERO)) return false;
-    inLowers.push(lower);
-    sumIn = sumIn.add(pt);
+    const D = ins.sumPt.subtract(outs.sumPt);
+    if (D.equals(Point.ZERO)) return false;
+    const e = hashToScalar(
+      'GhosTip-ZK-Conserve-v1',
+      context,
+      ins.lowers.join(','),
+      outs.lowers.join(','),
+      pointToHex(D),
+      proof.noncePointHex
+    );
+    return mulPoint(H, s).equals(A.add(mulPoint(D, e)));
+  } catch {
+    return false;
   }
-  let sumOut = Point.ZERO;
-  const outLowers: string[] = [];
-  for (const h of outputCommitmentsHex) {
-    const lower = normalizePointHex(h);
-    if (lower === null) return false;
-    const pt = hexToPointStrict(lower);
-    if (!pt || pt.equals(Point.ZERO)) return false;
-    outLowers.push(lower);
-    sumOut = sumOut.add(pt);
-  }
-  if (sumIn.equals(Point.ZERO) || sumOut.equals(Point.ZERO)) return false;
-
-  const D = sumIn.subtract(sumOut);
-  if (D.equals(Point.ZERO)) return false;
-  const dHex = pointToHex(D);
-  const e = hashToScalar(
-    'GhosTip-ZK-Conserve-v1',
-    context,
-    inLowers.join(','),
-    outLowers.join(','),
-    dHex,
-    proof.noncePointHex
-  );
-  const lhs = mulPoint(H, s);
-  const rhs = A.add(mulPoint(D, e));
-  return lhs.equals(rhs);
 }
 
 /**
- * Zero-knowledge Tier Threshold Proof: proves commitment C opens to v >= tierMin
- * (specifically v - tierMin in [0, 2^bits - 1]) via bit-decomposed Cramer-Damgard-Schoenmakers OR-proofs.
+ * Shared internal Cramer-Damgard-Schoenmakers BitOR range/threshold prover with explicit protocol domain
+ * separation, bit-width binding, and scalar-order wraparound prevention.
  */
-export function proveTierThreshold(
+function proveThresholdCore(
   secret: PedersenCommitmentSecret,
   tierMinAtomic: bigint,
   bits: number,
-  context: string
+  context: string,
+  protocolDomain: ThresholdProtocolDomain,
+  extraFields: readonly string[] = []
 ): TierThresholdProof {
-  if (!Number.isInteger(bits) || bits < 1 || bits > 64) {
+  if (typeof context !== 'string') throw new Error('Proof context must be a string.');
+  if (!Number.isInteger(bits) || bits < 1 || bits > MAX_RANGE_BITS) {
     throw new Error('Bit width must be between 1 and 64.');
   }
-  if (tierMinAtomic < 0n || tierMinAtomic >= N) {
+  if (typeof tierMinAtomic !== 'bigint' || tierMinAtomic < 0n || tierMinAtomic >= N) {
     throw new Error('tierMinAtomic out of valid scalar range.');
   }
-  if (secret.valueAtomic < 0n || secret.valueAtomic >= N) {
-    throw new Error('Commitment value out of scalar field range.');
-  }
-  const diff = secret.valueAtomic - tierMinAtomic;
   const maxDiff = (1n << BigInt(bits)) - 1n;
+  if (tierMinAtomic + maxDiff >= N) {
+    throw new Error('tierMinAtomic plus range overflows scalar order.');
+  }
+  const { valueAtomic, r: totalR, commitLower } = parseValidSecret(secret);
+  const diff = valueAtomic - tierMinAtomic;
   if (diff < 0n || diff > maxDiff) {
     throw new Error(`Committed amount does not satisfy threshold range [0, 2^${bits}-1] above tierMin.`);
-  }
-  const blindLower = normalizeScalarHex(secret?.blindingHex);
-  const totalR = blindLower !== null ? hexToScalarStrict(blindLower) : null;
-  if (totalR === null || totalR === 0n) {
-    throw new Error('Invalid blinding scalar for tier threshold proof.');
-  }
-  const commitLower = normalizePointHex(secret?.commitmentHex);
-  const commitPt = commitLower !== null ? hexToPointStrict(commitLower) : null;
-  if (!commitPt || commitPt.equals(Point.ZERO) || commitLower === null) {
-    throw new Error('Invalid commitment point.');
-  }
-  if (commitLower !== pointToHex(mulPoint(G, secret.valueAtomic).add(mulPoint(H, totalR)))) {
-    throw new Error('Commitment point does not match committed value and blinding scalar.');
   }
 
   // Choose non-zero random blindings for bits 1..bits-1, then bind r_0 so sum(2^i * r_i) == totalR (mod N)
@@ -444,6 +556,7 @@ export function proveTierThreshold(
     }
 
     const tierStr = tierMinAtomic.toString();
+    const bitsStr = String(bits);
     const bitProofs: BitOrProof[] = [];
     for (let i = 0; i < bits; i++) {
       const bit = (diff >> BigInt(i)) & 1n;
@@ -467,7 +580,19 @@ export function proveTierThreshold(
       const Afake = mulPoint(H, fakeS).subtract(mulPoint(fakeBase, fakeC));
       const a0Hex = pointToHex(isOne ? Afake : Areal);
       const a1Hex = pointToHex(isOne ? Areal : Afake);
-      const c = hashToScalar('GhosTip-ZK-BitOR-v1', context, commitLower, tierStr, String(i), ciHex, a0Hex, a1Hex);
+      const c = hashToScalar(
+        'GhosTip-ZK-BitOR-v1',
+        protocolDomain,
+        context,
+        commitLower,
+        tierStr,
+        bitsStr,
+        String(i),
+        ciHex,
+        a0Hex,
+        a1Hex,
+        ...extraFields
+      );
       const cReal = modN(c - fakeC);
       const sReal = modN(k + cReal * ri);
       const c0 = isOne ? fakeC : cReal;
@@ -497,82 +622,248 @@ export function proveTierThreshold(
   }
 }
 
+function verifyThresholdCore(
+  commitmentHex: string,
+  tierMinAtomic: bigint,
+  proof: TierThresholdProof,
+  context: string,
+  protocolDomain: ThresholdProtocolDomain,
+  extraFields: readonly string[] = []
+): boolean {
+  try {
+    if (typeof context !== 'string' || typeof tierMinAtomic !== 'bigint') return false;
+    if (!proof || typeof proof !== 'object' || proof.schema !== 'ghostip.zk-tier-threshold.v1') return false;
+    if (!Number.isInteger(proof.bits) || proof.bits < 1 || proof.bits > MAX_RANGE_BITS) return false;
+    const maxDiff = (1n << BigInt(proof.bits)) - 1n;
+    if (tierMinAtomic < 0n || tierMinAtomic >= N || tierMinAtomic + maxDiff >= N) return false;
+    if (proof.tierMinAtomic !== tierMinAtomic.toString()) return false;
+    if (!Array.isArray(proof.bitProofs) || proof.bitProofs.length !== proof.bits) return false;
+
+    const commitLower = normalizePointHex(commitmentHex);
+    if (commitLower === null) return false;
+    const C = hexToPointStrict(commitLower);
+    if (!C || C.equals(Point.ZERO)) return false;
+
+    const tierStr = tierMinAtomic.toString();
+    const bitsStr = String(proof.bits);
+    let reconstructed = Point.ZERO;
+    for (let i = 0; i < proof.bits; i++) {
+      const bp = proof.bitProofs[i];
+      if (!bp || typeof bp !== 'object') return false;
+      const Ci = hexToPointStrict(bp.bitCommitmentHex);
+      const A0 = hexToPointStrict(bp.a0Hex);
+      const A1 = hexToPointStrict(bp.a1Hex);
+      const c0 = hexToScalarStrict(bp.c0Hex);
+      const c1 = hexToScalarStrict(bp.c1Hex);
+      const s0 = hexToScalarStrict(bp.s0Hex);
+      const s1 = hexToScalarStrict(bp.s1Hex);
+      if (
+        !Ci ||
+        !A0 ||
+        !A1 ||
+        Ci.equals(Point.ZERO) ||
+        A0.equals(Point.ZERO) ||
+        A1.equals(Point.ZERO) ||
+        c0 === null ||
+        c1 === null ||
+        s0 === null ||
+        s1 === null
+      ) {
+        return false;
+      }
+
+      const cExpected = hashToScalar(
+        'GhosTip-ZK-BitOR-v1',
+        protocolDomain,
+        context,
+        commitLower,
+        tierStr,
+        bitsStr,
+        String(i),
+        bp.bitCommitmentHex,
+        bp.a0Hex,
+        bp.a1Hex,
+        ...extraFields
+      );
+      if (modN(c0 + c1) !== cExpected) return false;
+
+      // Verify branch 0: s0*H == A0 + c0*Ci
+      if (!mulPoint(H, s0).equals(A0.add(mulPoint(Ci, c0)))) return false;
+      // Verify branch 1: s1*H == A1 + c1*(Ci - G)
+      if (!mulPoint(H, s1).equals(A1.add(mulPoint(Ci.subtract(G), c1)))) return false;
+
+      reconstructed = reconstructed.add(mulPoint(Ci, 1n << BigInt(i)));
+    }
+
+    // Verify sum(2^i * Ci) == C - tierMin * G
+    return reconstructed.equals(C.subtract(mulPoint(G, tierMinAtomic)));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Zero-knowledge Commitment Range Proof: proves commitment C opens to 0 <= v < 2^maxBits (maxBits <= 64)
+ * using the domain-separated BitOR circuit ('GhosTip-ZK-Range-v1').
+ */
+export function proveCommitmentRange(
+  secret: PedersenCommitmentSecret,
+  maxBits: number,
+  context: string
+): CommitmentRangeProof {
+  if (!Number.isInteger(maxBits) || maxBits < 1 || maxBits > MAX_RANGE_BITS) {
+    throw new Error('Range bit width must be between 1 and 64.');
+  }
+  const inner = proveThresholdCore(secret, 0n, maxBits, context, 'GhosTip-ZK-Range-v1', []);
+  return {
+    schema: 'ghostip.zk-range.v1',
+    bits: inner.bits,
+    bitProofs: inner.bitProofs,
+  };
+}
+
+export function verifyCommitmentRange(
+  commitmentHex: string,
+  maxBits: number,
+  proof: CommitmentRangeProof,
+  context: string
+): boolean {
+  try {
+    if (typeof context !== 'string') return false;
+    if (!Number.isInteger(maxBits) || maxBits < 1 || maxBits > MAX_RANGE_BITS) return false;
+    if (!proof || typeof proof !== 'object' || proof.schema !== 'ghostip.zk-range.v1') return false;
+    if (proof.bits !== maxBits) return false;
+    if (!Array.isArray(proof.bitProofs) || proof.bitProofs.length !== maxBits) return false;
+    return verifyThresholdCore(
+      commitmentHex,
+      0n,
+      {
+        schema: 'ghostip.zk-tier-threshold.v1',
+        bits: proof.bits,
+        tierMinAtomic: '0',
+        bitProofs: proof.bitProofs,
+      },
+      context,
+      'GhosTip-ZK-Range-v1',
+      []
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Zero-knowledge Tier Threshold Proof: proves commitment C opens to v >= tierMin
+ * (specifically v - tierMin in [0, 2^bits - 1] with tierMin + (2^bits - 1) < N) via bit-decomposed CDS OR-proofs.
+ */
+export function proveTierThreshold(
+  secret: PedersenCommitmentSecret,
+  tierMinAtomic: bigint,
+  bits: number,
+  context: string
+): TierThresholdProof {
+  return proveThresholdCore(secret, tierMinAtomic, bits, context, 'GhosTip-ZK-TierThreshold-v1', []);
+}
+
 export function verifyTierThreshold(
   commitmentHex: string,
   tierMinAtomic: bigint,
   proof: TierThresholdProof,
   context: string
 ): boolean {
-  if (!proof || proof.schema !== 'ghostip.zk-tier-threshold.v1') return false;
-  if (!Number.isInteger(proof.bits) || proof.bits < 1 || proof.bits > 64) return false;
-  if (tierMinAtomic < 0n || tierMinAtomic >= N) return false;
-  if (proof.tierMinAtomic !== tierMinAtomic.toString()) return false;
-  if (!Array.isArray(proof.bitProofs) || proof.bitProofs.length !== proof.bits) return false;
+  return verifyThresholdCore(commitmentHex, tierMinAtomic, proof, context, 'GhosTip-ZK-TierThreshold-v1', []);
+}
 
-  const commitLower = normalizePointHex(commitmentHex);
-  if (commitLower === null) return false;
-  const C = hexToPointStrict(commitLower);
-  if (!C || C.equals(Point.ZERO)) return false;
-
-  const tierStr = tierMinAtomic.toString();
-  let reconstructed = Point.ZERO;
-  for (let i = 0; i < proof.bits; i++) {
-    const bp = proof.bitProofs[i]!;
-    if (!bp || typeof bp !== 'object') return false;
-    const Ci = hexToPointStrict(bp.bitCommitmentHex);
-    const A0 = hexToPointStrict(bp.a0Hex);
-    const A1 = hexToPointStrict(bp.a1Hex);
-    const c0 = hexToScalarStrict(bp.c0Hex);
-    const c1 = hexToScalarStrict(bp.c1Hex);
-    const s0 = hexToScalarStrict(bp.s0Hex);
-    const s1 = hexToScalarStrict(bp.s1Hex);
-    if (
-      !Ci ||
-      !A0 ||
-      !A1 ||
-      Ci.equals(Point.ZERO) ||
-      A0.equals(Point.ZERO) ||
-      A1.equals(Point.ZERO) ||
-      c0 === null ||
-      c1 === null ||
-      s0 === null ||
-      s1 === null
-    ) {
-      return false;
-    }
-
-    const cExpected = hashToScalar(
-      'GhosTip-ZK-BitOR-v1',
-      context,
-      commitLower,
-      tierStr,
-      String(i),
-      bp.bitCommitmentHex,
-      bp.a0Hex,
-      bp.a1Hex
-    );
-    if (modN(c0 + c1) !== cExpected) return false;
-
-    // Verify branch 0: s0*H == A0 + c0*Ci
-    if (!mulPoint(H, s0).equals(A0.add(mulPoint(Ci, c0)))) return false;
-    // Verify branch 1: s1*H == A1 + c1*(Ci - G)
-    const CiMinusG = Ci.subtract(G);
-    if (!mulPoint(H, s1).equals(A1.add(mulPoint(CiMinusG, c1)))) return false;
-
-    reconstructed = reconstructed.add(mulPoint(Ci, 1n << BigInt(i)));
+function proveAggregatedThresholdCore(
+  commitments: readonly PedersenCommitmentSecret[],
+  minTotalAtomic: bigint,
+  bits: number,
+  context: string,
+  protocolDomain: 'GhosTip-ZK-BalanceThreshold-v1' | 'GhosTip-ZK-ReputationThreshold-v1'
+): TierThresholdProof {
+  if (typeof context !== 'string') throw new Error('Proof context must be a string.');
+  if (!Array.isArray(commitments) || commitments.length === 0) {
+    throw new Error('Threshold proof requires at least one commitment.');
   }
+  const agg = sumUniqueSecrets(commitments);
+  if (agg.sumV >= N) throw new Error('Total balance exceeds scalar order.');
+  if (agg.sumR === 0n) throw new Error('Combined blinding scalar cancelled to zero.');
+  if (agg.sumPt.equals(Point.ZERO)) throw new Error('Combined commitment at infinity.');
 
-  // Verify sum(2^i * Ci) == C - tierMin * G
-  const expectedDiffPoint = C.subtract(mulPoint(G, tierMinAtomic));
-  return reconstructed.equals(expectedDiffPoint);
+  const commitSetTag = hashCommitmentSetTag(agg.lowers);
+  return proveThresholdCore(
+    {
+      valueAtomic: agg.sumV,
+      blindingHex: scalarToHex(agg.sumR),
+      commitmentHex: pointToHex(agg.sumPt),
+    },
+    minTotalAtomic,
+    bits,
+    context,
+    protocolDomain,
+    [String(agg.lowers.length), commitSetTag]
+  );
+}
+
+function verifyAggregatedThresholdCore(
+  commitmentHexes: readonly string[],
+  minTotalAtomic: bigint,
+  declaredCount: number,
+  thresholdProof: TierThresholdProof,
+  context: string,
+  protocolDomain: 'GhosTip-ZK-BalanceThreshold-v1' | 'GhosTip-ZK-ReputationThreshold-v1'
+): boolean {
+  try {
+    if (typeof context !== 'string' || typeof minTotalAtomic !== 'bigint') return false;
+    if (!Array.isArray(commitmentHexes) || commitmentHexes.length === 0) return false;
+    if (declaredCount !== commitmentHexes.length) return false;
+    const agg = sumUniqueNonZeroPoints(commitmentHexes);
+    if (!agg) return false;
+
+    const commitSetTag = hashCommitmentSetTag(agg.lowers);
+    return verifyThresholdCore(
+      pointToHex(agg.sumPt),
+      minTotalAtomic,
+      thresholdProof,
+      context,
+      protocolDomain,
+      [String(agg.lowers.length), commitSetTag]
+    );
+  } catch {
+    return false;
+  }
+}
+
+function verifyRangeList(
+  commitmentHexes: readonly string[],
+  rangeProofs: readonly CommitmentRangeProof[],
+  context: string
+): bigint | null {
+  if (!Array.isArray(commitmentHexes) || commitmentHexes.length === 0) return null;
+  if (!Array.isArray(rangeProofs) || rangeProofs.length !== commitmentHexes.length) return null;
+  const seen = new Set<string>();
+  let maxSum = 0n;
+  for (let i = 0; i < commitmentHexes.length; i++) {
+    const lower = normalizePointHex(commitmentHexes[i]!);
+    if (lower === null || seen.has(lower)) return null;
+    seen.add(lower);
+    const rp = rangeProofs[i];
+    if (!rp || typeof rp !== 'object' || !Number.isInteger(rp.bits) || rp.bits < 1 || rp.bits > MAX_RANGE_BITS) {
+      return null;
+    }
+    if (!verifyCommitmentRange(lower, rp.bits, rp, context)) return null;
+    maxSum += (1n << BigInt(rp.bits)) - 1n;
+    if (maxSum >= N) return null;
+  }
+  return maxSum;
 }
 
 /**
  * Zero-knowledge Balance Threshold Proof over a set of Pedersen commitments.
  *
  * Security caveat: summed commitments must individually be range-constrained
- * before aggregation to prevent scalar-order wraparound attacks if commitments
- * originate from untrusted signers.
+ * before aggregation (see verifyMultiCommitmentBalanceThreshold) to prevent
+ * scalar-order wraparound attacks if commitments originate from untrusted signers.
  */
 export function proveBalanceThreshold(
   commitments: readonly PedersenCommitmentSecret[],
@@ -580,47 +871,12 @@ export function proveBalanceThreshold(
   bits: number,
   context: string
 ): BalanceThresholdProof {
-  if (!Array.isArray(commitments) || commitments.length === 0) {
-    throw new Error('Balance threshold proof requires at least one Pedersen commitment.');
-  }
-  const seenCommitments = new Set<string>();
-  let totalV = 0n;
-  let totalR = 0n;
-  for (const c of commitments) {
-    const cKey = normalizePointHex(c?.commitmentHex);
-    const cPt = cKey !== null ? hexToPointStrict(cKey) : null;
-    if (!cPt || cPt.equals(Point.ZERO) || cKey === null) {
-      throw new Error('Invalid commitment point in balance threshold proof.');
-    }
-    if (seenCommitments.has(cKey)) {
-      throw new Error('Duplicate commitment prohibited in balance threshold proof.');
-    }
-    seenCommitments.add(cKey);
-    const blindLower = normalizeScalarHex(c?.blindingHex);
-    const r = blindLower !== null ? hexToScalarStrict(blindLower) : null;
-    if (r === null || r === 0n) throw new Error('Invalid blinding scalar in commitment.');
-    if (c.valueAtomic < 0n || c.valueAtomic >= N) throw new Error('Commitment value out of scalar range.');
-    if (cKey !== pointToHex(mulPoint(G, c.valueAtomic).add(mulPoint(H, r)))) {
-      throw new Error('Commitment point does not match committed value and blinding scalar.');
-    }
-    totalV += c.valueAtomic;
-    totalR = modN(totalR + r);
-  }
-  if (totalV >= N) throw new Error('Total balance exceeds scalar order.');
-  if (totalR === 0n) throw new Error('Combined blinding scalar cancelled to zero; re-blind a commitment.');
-
-  const Csum = mulPoint(G, totalV).add(mulPoint(H, totalR));
-  if (Csum.equals(Point.ZERO)) throw new Error('Combined commitment cannot be point at infinity.');
-
-  const thresholdProof = proveTierThreshold(
-    {
-      valueAtomic: totalV,
-      blindingHex: scalarToHex(totalR),
-      commitmentHex: pointToHex(Csum),
-    },
+  const thresholdProof = proveAggregatedThresholdCore(
+    commitments,
     minTotalAtomic,
     bits,
-    `GhosTip-BalanceThreshold:${context}`
+    context,
+    'GhosTip-ZK-BalanceThreshold-v1'
   );
   return {
     schema: 'ghostip.zk-balance-threshold.v1',
@@ -635,28 +891,61 @@ export function verifyBalanceThreshold(
   proof: BalanceThresholdProof,
   context: string
 ): boolean {
-  if (!proof || proof.schema !== 'ghostip.zk-balance-threshold.v1') return false;
-  if (!Array.isArray(commitmentHexes) || commitmentHexes.length === 0) return false;
-  if (proof.commitmentCount !== commitmentHexes.length) return false;
-
-  const seenCommitments = new Set<string>();
-  let Csum = Point.ZERO;
-  for (const h of commitmentHexes) {
-    const lower = normalizePointHex(h);
-    if (lower === null) return false;
-    if (seenCommitments.has(lower)) return false;
-    seenCommitments.add(lower);
-    const pt = hexToPointStrict(lower);
-    if (!pt || pt.equals(Point.ZERO)) return false;
-    Csum = Csum.add(pt);
+  try {
+    if (!proof || typeof proof !== 'object' || proof.schema !== 'ghostip.zk-balance-threshold.v1') return false;
+    return verifyAggregatedThresholdCore(
+      commitmentHexes,
+      minTotalAtomic,
+      proof.commitmentCount,
+      proof.thresholdProof,
+      context,
+      'GhosTip-ZK-BalanceThreshold-v1'
+    );
+  } catch {
+    return false;
   }
-  if (Csum.equals(Point.ZERO)) return false;
-  return verifyTierThreshold(
-    pointToHex(Csum),
-    minTotalAtomic,
-    proof.thresholdProof,
-    `GhosTip-BalanceThreshold:${context}`
-  );
+}
+
+/**
+ * Strict multi-commitment balance threshold verifier: independently verifies each commitment's
+ * 64-bit-capped range proof BEFORE aggregating commitments, preventing mod-N wraparound attacks.
+ */
+export function verifyMultiCommitmentBalanceThreshold(
+  commitmentHexes: readonly string[],
+  thresholdAtomic: bigint,
+  proof: BalanceThresholdProof,
+  context: string,
+  rangeProofs: readonly CommitmentRangeProof[]
+): boolean {
+  try {
+    if (typeof context !== 'string' || typeof thresholdAtomic !== 'bigint') return false;
+    const maxPossibleSum = verifyRangeList(commitmentHexes, rangeProofs, context);
+    if (maxPossibleSum === null || maxPossibleSum < thresholdAtomic) return false;
+    return verifyBalanceThreshold(commitmentHexes, thresholdAtomic, proof, context);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Strict multi-commitment conservation verifier: independently verifies every input and output
+ * commitment's range proof BEFORE summing commitments, preventing mod-N inflation wraparound attacks.
+ */
+export function verifyMultiCommitmentConservation(
+  inHexes: readonly string[],
+  outHexes: readonly string[],
+  proof: ConservationProof,
+  context: string,
+  rangeProofs: ConservationRangeProofs
+): boolean {
+  try {
+    if (typeof context !== 'string' || !rangeProofs || typeof rangeProofs !== 'object') return false;
+    if (verifyRangeList(inHexes, rangeProofs.inputs, context) === null) return false;
+    if (verifyRangeList(outHexes, rangeProofs.outputs, context) === null) return false;
+    return verifyConservation(inHexes, outHexes, proof, context);
+  } catch {
+    return false;
+  }
 }
 
 export function proveReputationThreshold(
@@ -665,17 +954,18 @@ export function proveReputationThreshold(
   bits: number,
   context: string
 ): ReputationThresholdProof {
-  const bal = proveBalanceThreshold(
+  const thresholdProof = proveAggregatedThresholdCore(
     receiptCommitments,
     minReputationScore,
     bits,
-    `Reputation:${context}`
+    context,
+    'GhosTip-ZK-ReputationThreshold-v1'
   );
   return {
     schema: 'ghostip.zk-reputation-threshold.v1',
     receiptCount: receiptCommitments.length,
     minScore: minReputationScore.toString(),
-    thresholdProof: bal.thresholdProof,
+    thresholdProof,
   };
 }
 
@@ -685,21 +975,40 @@ export function verifyReputationThreshold(
   proof: ReputationThresholdProof,
   context: string
 ): boolean {
-  if (!proof || proof.schema !== 'ghostip.zk-reputation-threshold.v1') return false;
-  if (proof.minScore !== minReputationScore.toString()) return false;
-  return verifyBalanceThreshold(
-    receiptCommitmentHexes,
-    minReputationScore,
-    {
-      schema: 'ghostip.zk-balance-threshold.v1',
-      commitmentCount: proof.receiptCount,
-      thresholdProof: proof.thresholdProof,
-    },
-    `Reputation:${context}`
-  );
+  try {
+    if (typeof minReputationScore !== 'bigint') return false;
+    if (!proof || typeof proof !== 'object' || proof.schema !== 'ghostip.zk-reputation-threshold.v1') return false;
+    if (proof.minScore !== minReputationScore.toString()) return false;
+    return verifyAggregatedThresholdCore(
+      receiptCommitmentHexes,
+      minReputationScore,
+      proof.receiptCount,
+      proof.thresholdProof,
+      context,
+      'GhosTip-ZK-ReputationThreshold-v1'
+    );
+  } catch {
+    return false;
+  }
 }
 
 const MERKLE_NODE_PREFIX = utf8.decode('GhosTip-Node-v1:');
+
+function hashMerkleNode(left: Uint8Array, right: Uint8Array): Uint8Array {
+  const combined = new Uint8Array(MERKLE_NODE_PREFIX.length + 64);
+  combined.set(MERKLE_NODE_PREFIX, 0);
+  combined.set(left, MERKLE_NODE_PREFIX.length);
+  combined.set(right, MERKLE_NODE_PREFIX.length + 32);
+  return sha256(combined);
+}
+
+function finalizeMerkleRoot(topHash: Uint8Array, leafCount: number): string {
+  const rootMeta = utf8.decode(`GhosTip-MerkleRoot-v1:${leafCount}:`);
+  const finalBuf = new Uint8Array(rootMeta.length + 32);
+  finalBuf.set(rootMeta, 0);
+  finalBuf.set(topHash, rootMeta.length);
+  return hex.encode(sha256(finalBuf));
+}
 
 /**
  * Domain-separated, second-preimage-resistant Merkle tree root.
@@ -722,20 +1031,104 @@ export function buildMerkleRoot(leavesHex: readonly string[]): string {
         // Odd promotion without duplicating last leaf (prevents odd-leaf CVE-2012-2459 ambiguity)
         next.push(left);
       } else {
-        const combined = new Uint8Array(MERKLE_NODE_PREFIX.length + 64);
-        combined.set(MERKLE_NODE_PREFIX, 0);
-        combined.set(left, MERKLE_NODE_PREFIX.length);
-        combined.set(right, MERKLE_NODE_PREFIX.length + 32);
-        next.push(sha256(combined));
+        next.push(hashMerkleNode(left, right));
       }
     }
     layer = next;
   }
-  const rootMeta = utf8.decode(`GhosTip-MerkleRoot-v1:${leavesHex.length}:`);
-  const finalBuf = new Uint8Array(rootMeta.length + 32);
-  finalBuf.set(rootMeta, 0);
-  finalBuf.set(layer[0]!, rootMeta.length);
-  return hex.encode(sha256(finalBuf));
+  return finalizeMerkleRoot(layer[0]!, leavesHex.length);
+}
+
+/**
+ * Create a domain-separated Merkle inclusion proof matching buildMerkleRoot's exact prefixes
+ * and odd-leaf promotion semantics.
+ */
+export function createMerkleProof(leavesHex: readonly string[], leafIndex: number): MerkleInclusionProof {
+  if (!Array.isArray(leavesHex) || leavesHex.length === 0 || leavesHex.length > MAX_MERKLE_LEAVES) {
+    throw new Error('Merkle proof requires a non-empty leaf list within supported bounds.');
+  }
+  if (!Number.isInteger(leafIndex) || leafIndex < 0 || leafIndex >= leavesHex.length) {
+    throw new Error('Merkle leaf index out of bounds.');
+  }
+  const leafCount = leavesHex.length;
+  let layer: Uint8Array[] = leavesHex.map((l) => {
+    if (typeof l !== 'string' || l.length === 0) {
+      throw new Error('Merkle leaves must be non-empty strings.');
+    }
+    return sha256(utf8.decode(`GhosTip-Leaf-v1:${l.toLowerCase()}`));
+  });
+  const steps: MerkleProofStep[] = [];
+  let idx = leafIndex;
+  while (layer.length > 1) {
+    if ((idx & 1) === 1) {
+      steps.push({ siblingHex: hex.encode(layer[idx - 1]!), position: 'left' });
+    } else if (idx + 1 < layer.length) {
+      steps.push({ siblingHex: hex.encode(layer[idx + 1]!), position: 'right' });
+    }
+    const next: Uint8Array[] = [];
+    for (let i = 0; i < layer.length; i += 2) {
+      const left = layer[i]!;
+      const right = layer[i + 1];
+      next.push(right ? hashMerkleNode(left, right) : left);
+    }
+    layer = next;
+    idx = idx >>> 1;
+  }
+  return {
+    schema: 'ghostip.zk-merkle-proof.v1',
+    leafIndex,
+    leafCount,
+    rootHex: finalizeMerkleRoot(layer[0]!, leafCount),
+    steps,
+  };
+}
+
+export function verifyMerkleProof(
+  leafHex: string,
+  proof: MerkleInclusionProof,
+  expectedRootHex: string
+): boolean {
+  try {
+    if (typeof leafHex !== 'string' || leafHex.length === 0) return false;
+    if (!proof || typeof proof !== 'object' || proof.schema !== 'ghostip.zk-merkle-proof.v1') return false;
+    if (!Number.isInteger(proof.leafCount) || proof.leafCount < 1 || proof.leafCount > MAX_MERKLE_LEAVES) return false;
+    if (!Number.isInteger(proof.leafIndex) || proof.leafIndex < 0 || proof.leafIndex >= proof.leafCount) return false;
+    if (!Array.isArray(proof.steps)) return false;
+
+    const expectedRootLower = normalizeScalarHex(expectedRootHex);
+    if (expectedRootLower === null) return false;
+    if (typeof proof.rootHex !== 'string' || !/^[0-9a-f]{64}$/.test(proof.rootHex)) return false;
+
+    const expectedPositions: Array<'left' | 'right'> = [];
+    let width = proof.leafCount;
+    let idx = proof.leafIndex;
+    while (width > 1) {
+      if ((idx & 1) === 1) {
+        expectedPositions.push('left');
+      } else if (idx + 1 < width) {
+        expectedPositions.push('right');
+      }
+      idx = idx >>> 1;
+      width = (width + 1) >>> 1;
+    }
+    if (proof.steps.length !== expectedPositions.length) return false;
+
+    let current: Uint8Array = sha256(utf8.decode(`GhosTip-Leaf-v1:${leafHex.toLowerCase()}`));
+    for (let i = 0; i < proof.steps.length; i++) {
+      const step = proof.steps[i];
+      if (!step || typeof step !== 'object') return false;
+      if (step.position !== expectedPositions[i]) return false;
+      if (typeof step.siblingHex !== 'string' || !/^[0-9a-f]{64}$/.test(step.siblingHex)) return false;
+      const sibling = hex.decode(step.siblingHex);
+      current = step.position === 'left' ? hashMerkleNode(sibling, current) : hashMerkleNode(current, sibling);
+    }
+
+    const computedRoot = finalizeMerkleRoot(current, proof.leafCount);
+    if (ctEqualBytesMask(utf8.decode(computedRoot), utf8.decode(proof.rootHex)) !== -1) return false;
+    return ctEqualBytesMask(utf8.decode(computedRoot), utf8.decode(expectedRootLower)) === -1;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -756,19 +1149,21 @@ export function proveAnonymousVote(input: {
   campaignId: string;
   choice: string;
 }): AnonymousVoteProof {
-  if (!input.campaignId || !input.campaignId.trim()) throw new Error('Campaign ID is required.');
-  if (!input.choice || !input.choice.trim()) throw new Error('Vote choice is required.');
+  if (!input || typeof input !== 'object') throw new Error('Vote input is required.');
+  if (typeof input.campaignId !== 'string' || !input.campaignId.trim()) throw new Error('Campaign ID is required.');
+  if (!isValidVoteChoice(input.choice)) throw new Error('Invalid vote choice.');
   const skLower = normalizeScalarHex(input.secretKeyHex);
   const sk = skLower !== null ? hexToScalarStrict(skLower) : null;
   if (sk === null || sk === 0n) throw new Error('Invalid voter secret key.');
+  if (!Array.isArray(input.memberLeaves)) throw new Error('Invalid membership ring.');
   const myPubHex = pointToHex(mulPoint(G, sk));
   const ring = input.memberLeaves.map((l) => {
     const lower = normalizePointHex(l);
-    if (lower === null) throw new Error('Invalid public key point in membership ring.');
+    if (lower === null) throw new Error('Invalid ring key.');
     return lower;
   });
-  if (ring.length < 2 || ring.length > 0x3fffffff) {
-    throw new Error('Anonymous voting ring requires at least 2 distinct members.');
+  if (ring.length < 2 || ring.length > MAX_LSAG_RING_SIZE) {
+    throw new Error('Voting ring size out of bounds.');
   }
   if (new Set(ring).size !== ring.length) throw new Error('Duplicate public keys are prohibited in LSAG voting ring.');
 
@@ -784,12 +1179,12 @@ export function proveAnonymousVote(input: {
   } finally {
     myPubBytes.fill(0);
   }
-  if (signerIdx < 0) throw new Error('Voter public key is not a member of the authorized ring.');
+  if (signerIdx < 0) throw new Error('Voter key not in ring.');
 
   const m = ring.length;
   const ringPoints = ring.map((h) => {
     const p = hexToPointStrict(h);
-    if (!p || p.equals(Point.ZERO)) throw new Error('Invalid public key point in membership ring.');
+    if (!p || p.equals(Point.ZERO)) throw new Error('Invalid ring key.');
     return p;
   });
 
@@ -849,50 +1244,188 @@ export function verifyAnonymousVote(
   expectedRingRootHex: string,
   expectedCampaignId: string
 ): boolean {
-  if (!proof || proof.schema !== 'ghostip.zk-lsag-vote.v1') return false;
-  if (!expectedCampaignId || !expectedCampaignId.trim()) return false;
-  if (proof.campaignId !== expectedCampaignId) return false;
-  if (typeof proof.choice !== 'string' || !proof.choice.trim()) return false;
-  if (!Array.isArray(proof.ringPublicKeysHex) || proof.ringPublicKeysHex.length < 2) return false;
-  if (!Array.isArray(proof.responsesHex) || proof.responsesHex.length !== proof.ringPublicKeysHex.length) return false;
+  try {
+    if (!proof || typeof proof !== 'object' || proof.schema !== 'ghostip.zk-lsag-vote.v1') return false;
+    if (typeof expectedCampaignId !== 'string' || !expectedCampaignId.trim()) return false;
+    if (proof.campaignId !== expectedCampaignId) return false;
+    if (!isValidVoteChoice(proof.choice)) return false;
+    if (
+      !Array.isArray(proof.ringPublicKeysHex) ||
+      proof.ringPublicKeysHex.length < 2 ||
+      proof.ringPublicKeysHex.length > MAX_LSAG_RING_SIZE
+    ) {
+      return false;
+    }
+    if (!Array.isArray(proof.responsesHex) || proof.responsesHex.length !== proof.ringPublicKeysHex.length) {
+      return false;
+    }
 
-  const expectedRootLower = normalizeScalarHex(expectedRingRootHex);
-  if (expectedRootLower === null) return false;
+    const expectedRootLower = normalizeScalarHex(expectedRingRootHex);
+    if (expectedRootLower === null) return false;
 
-  const ringLower = proof.ringPublicKeysHex.map((k) => (typeof k === 'string' ? k : ''));
-  if (ringLower.some((k) => !/^[0-9a-f]{66}$/.test(k))) return false;
-  if (new Set(ringLower).size !== ringLower.length) return false;
+    const ringLower = proof.ringPublicKeysHex.map((k) => (typeof k === 'string' ? k : ''));
+    if (ringLower.some((k) => !/^[0-9a-f]{66}$/.test(k))) return false;
+    if (new Set(ringLower).size !== ringLower.length) return false;
 
-  const actualRoot = buildMerkleRoot(ringLower);
-  if (ctEqualBytesMask(utf8.decode(actualRoot), utf8.decode(expectedRootLower)) !== -1) return false;
+    const actualRoot = buildMerkleRoot(ringLower);
+    if (ctEqualBytesMask(utf8.decode(actualRoot), utf8.decode(expectedRootLower)) !== -1) return false;
 
-  const I = hexToPointStrict(proof.nullifierHex);
-  const c0 = hexToScalarStrict(proof.c0Hex);
-  if (!I || I.equals(Point.ZERO) || c0 === null || c0 === 0n) return false;
+    const I = hexToPointStrict(proof.nullifierHex);
+    const c0 = hexToScalarStrict(proof.c0Hex);
+    if (!I || I.equals(Point.ZERO) || c0 === null || c0 === 0n) return false;
 
-  const Hcamp = hashToPoint(`GhosTip-VoteCamp-v1:${expectedCampaignId}`);
-  const m = ringLower.length;
-  let ci = c0;
+    const Hcamp = hashToPoint(`GhosTip-VoteCamp-v1:${expectedCampaignId}`);
+    const m = ringLower.length;
+    let ci = c0;
 
-  for (let i = 0; i < m; i++) {
-    const Pi = hexToPointStrict(ringLower[i]!);
-    const si = hexToScalarStrict(proof.responsesHex[i]!);
-    if (!Pi || Pi.equals(Point.ZERO) || si === null) return false;
+    for (let i = 0; i < m; i++) {
+      const Pi = hexToPointStrict(ringLower[i]!);
+      const si = hexToScalarStrict(proof.responsesHex[i]!);
+      if (!Pi || Pi.equals(Point.ZERO) || si === null) return false;
 
-    const Li = mulPoint(G, si).add(mulPoint(Pi, ci));
-    const Ri = mulPoint(Hcamp, si).add(mulPoint(I, ci));
-    ci = hashToScalar(
-      'GhosTip-LSAG-v1',
-      expectedCampaignId,
-      actualRoot,
-      proof.choice,
-      proof.nullifierHex,
-      pointToHex(Li),
-      pointToHex(Ri)
-    );
+      const Li = mulPoint(G, si).add(mulPoint(Pi, ci));
+      const Ri = mulPoint(Hcamp, si).add(mulPoint(I, ci));
+      ci = hashToScalar(
+        'GhosTip-LSAG-v1',
+        expectedCampaignId,
+        actualRoot,
+        proof.choice,
+        proof.nullifierHex,
+        pointToHex(Li),
+        pointToHex(Ri)
+      );
+    }
+
+    return ci === c0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Campaign-scoped LSAG batch verification and nullifier deduplication.
+ * Cryptographically verifies each proof against the expected membership ring and campaign BEFORE
+ * recording its nullifier, ensuring invalid proofs cannot poison honest voters' nullifiers.
+ */
+export function tallyAnonymousVotes(
+  proofs: readonly AnonymousVoteProof[],
+  expectedRingPublicKeysHex: readonly string[],
+  expectedCampaignId: string
+): AnonymousVoteTallyResult {
+  if (!Array.isArray(proofs)) {
+    throw new Error('Anonymous vote proofs must be an array.');
+  }
+  if (typeof expectedCampaignId !== 'string' || !expectedCampaignId.trim()) {
+    throw new Error('Campaign ID is required.');
+  }
+  if (
+    !Array.isArray(expectedRingPublicKeysHex) ||
+    expectedRingPublicKeysHex.length < 2 ||
+    expectedRingPublicKeysHex.length > MAX_LSAG_RING_SIZE
+  ) {
+    throw new Error(`Expected membership ring requires between 2 and ${MAX_LSAG_RING_SIZE} distinct members.`);
+  }
+  const normalizedRing = expectedRingPublicKeysHex.map((k) => {
+    const lower = normalizePointHex(k);
+    const pt = lower !== null ? hexToPointStrict(lower) : null;
+    if (!pt || pt.equals(Point.ZERO) || lower === null) {
+      throw new Error('Invalid public key point in expected membership ring.');
+    }
+    return lower;
+  });
+  if (new Set(normalizedRing).size !== normalizedRing.length) {
+    throw new Error('Duplicate public keys are prohibited in expected membership ring.');
   }
 
-  return ci === c0;
+  const expectedRingRootHex = buildMerkleRoot(normalizedRing);
+  const validCounts: Record<string, number> = Object.create(null) as Record<string, number>;
+  const seenSet = new Set<string>();
+  const seenNullifiers: string[] = [];
+  let acceptedCount = 0;
+  let rejectedCount = 0;
+  let duplicateNullifierCount = 0;
+
+  for (const proof of proofs) {
+    if (!verifyAnonymousVote(proof, expectedRingRootHex, expectedCampaignId)) {
+      rejectedCount += 1;
+      continue;
+    }
+    if (seenSet.has(proof.nullifierHex)) {
+      duplicateNullifierCount += 1;
+      continue;
+    }
+    if (FORBIDDEN_KEYS.has(proof.choice)) {
+      rejectedCount += 1;
+      continue;
+    }
+    seenSet.add(proof.nullifierHex);
+    seenNullifiers.push(proof.nullifierHex);
+    validCounts[proof.choice] = (validCounts[proof.choice] ?? 0) + 1;
+    acceptedCount += 1;
+  }
+
+  return {
+    validCounts,
+    acceptedCount,
+    rejectedCount,
+    duplicateNullifierCount,
+    seenNullifiers,
+  };
+}
+
+const ZK_CAPABILITIES_DESCRIPTOR: ZkCapabilitiesDescriptor = Object.freeze({
+  schema: 'ghostip.zk-capabilities.v1',
+  curve: 'secp256k1',
+  maxRangeBits: 64,
+  maxLsagRingSize: MAX_LSAG_RING_SIZE,
+  constantTimeHardwareClaim: false,
+  timingCaveat:
+    'Executed in JavaScript/V8: JIT compilation, garbage collection, and BigInt allocations mean this library cannot guarantee constant-time hardware execution, even though secret-dependent bit branches and V8 Ignition Div/Mod opcodes are avoided on prover paths.',
+  supportedConstructions: Object.freeze([
+    'pedersen-commitment',
+    'schnorr-opening',
+    'schnorr-conservation',
+    'cds-bitor-range-64bit',
+    'cds-bitor-tier-threshold',
+    'cds-bitor-balance-threshold',
+    'cds-bitor-reputation-threshold',
+    'merkle-inclusion-proof',
+    'lsag-anonymous-vote',
+  ]),
+  unsupportedCapabilities: Object.freeze({
+    fhe: Object.freeze({
+      supported: false,
+      failClosed: true,
+      reason:
+        'Fully homomorphic encryption requires an independently audited external FHE runtime; createFheCapabilityGate() fails closed.',
+    }),
+    bulletproofs: Object.freeze({
+      supported: false,
+      failClosed: true,
+      reason:
+        'Bulletproofs inner-product range proofs are not implemented; use the audited 64-bit CDS BitOR range proofs instead.',
+    }),
+    snark: Object.freeze({
+      supported: false,
+      failClosed: true,
+      reason:
+        'General-purpose zk-SNARK circuits and external prover runtimes are unsupported in static browser mode and fail closed.',
+    }),
+    rangeOver64Bits: Object.freeze({
+      supported: false,
+      failClosed: true,
+      reason:
+        'BitOR range and threshold proofs are strictly capped at 64 bits; diffs >= 2^64 are unsupported and fail closed.',
+    }),
+  }),
+});
+
+/**
+ * Returns a deeply frozen descriptor of supported secp256k1 ZK constructions, the JavaScript/V8 timing caveat,
+ * and explicitly unsupported capabilities (FHE, Bulletproofs, SNARKs, >64-bit ranges) that all fail closed.
+ */
+export function describeZkCapabilities(): ZkCapabilitiesDescriptor {
+  return ZK_CAPABILITIES_DESCRIPTOR;
 }
 
 export function createFheCapabilityGate(): FheCapabilityGate {

@@ -91,20 +91,22 @@ function measureLatency(name, warmupRuns, runs, fn) {
 
 // 1. Asset sizes & Tor 50 KB/s circuit transfer estimates
 const ASSET_FILES = [
-  'assets/ghostip-app.js',
-  'assets/ghostip-widget.js',
-  'assets/site.css',
-  'index.html',
-  'widget.html',
+  { file: 'assets/ghostip-app.js', onDemand: false },
+  { file: 'assets/ghostip-widget.js', onDemand: false },
+  { file: 'assets/ghostip-workbench.js', onDemand: true },
+  { file: 'assets/site.css', onDemand: false },
+  { file: 'index.html', onDemand: false },
+  { file: 'widget.html', onDemand: false },
 ];
 
-const assets = ASSET_FILES.map((relPath) => {
+const assets = ASSET_FILES.map(({ file: relPath, onDemand }) => {
   const buf = readFileSync(join(ROOT, relPath));
   const gz = gzipSync(buf);
   const rawBytes = buf.length;
   const gzipBytes = gz.length;
   return {
     file: relPath,
+    onDemand,
     rawBytes,
     gzipBytes,
     tor50KBpsRawSec: round(rawBytes / TOR_CIRCUIT_BYTES_PER_SEC),
@@ -114,6 +116,9 @@ const assets = ASSET_FILES.map((relPath) => {
 
 const totalRawBytes = assets.reduce((acc, a) => acc + a.rawBytes, 0);
 const totalGzipBytes = assets.reduce((acc, a) => acc + a.gzipBytes, 0);
+const initialLoadAssets = assets.filter((a) => !a.onDemand);
+const initialLoadRawBytes = initialLoadAssets.reduce((acc, a) => acc + a.rawBytes, 0);
+const initialLoadGzipBytes = initialLoadAssets.reduce((acc, a) => acc + a.gzipBytes, 0);
 
 // Deterministic test fixtures
 const BTC_ADDR = 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4';
@@ -225,6 +230,10 @@ const report = {
   },
   assets: {
     files: assets,
+    initialLoadRawBytes,
+    initialLoadGzipBytes,
+    initialLoadTor50KBpsRawSec: round(initialLoadRawBytes / TOR_CIRCUIT_BYTES_PER_SEC),
+    initialLoadTor50KBpsGzipSec: round(initialLoadGzipBytes / TOR_CIRCUIT_BYTES_PER_SEC),
     totalRawBytes,
     totalGzipBytes,
     totalTor50KBpsRawSec: round(totalRawBytes / TOR_CIRCUIT_BYTES_PER_SEC),
@@ -249,13 +258,18 @@ console.log('======================================');
 console.log(`Runtime: Node ${report.runtime.nodeVersion} (${report.runtime.platform}/${report.runtime.arch})`);
 console.log('\nStatic Assets (50 KB/s Tor circuit estimate):');
 for (const a of report.assets.files) {
+  const note = a.onDemand ? '  [on-demand; not loaded on initial page load]' : '';
   console.log(
-    `  ${a.file.padEnd(26)} raw=${String(a.rawBytes).padStart(7)} B (${a.tor50KBpsRawSec.toFixed(3)}s)  ` +
-      `gzip=${String(a.gzipBytes).padStart(6)} B (${a.tor50KBpsGzipSec.toFixed(3)}s)`
+    `  ${a.file.padEnd(28)} raw=${String(a.rawBytes).padStart(7)} B (${a.tor50KBpsRawSec.toFixed(3)}s)  ` +
+      `gzip=${String(a.gzipBytes).padStart(6)} B (${a.tor50KBpsGzipSec.toFixed(3)}s)${note}`
   );
 }
 console.log(
-  `  ${'TOTAL'.padEnd(26)} raw=${String(totalRawBytes).padStart(7)} B (${report.assets.totalTor50KBpsRawSec.toFixed(3)}s)  ` +
+  `  ${'INITIAL-LOAD TOTAL'.padEnd(28)} raw=${String(initialLoadRawBytes).padStart(7)} B (${report.assets.initialLoadTor50KBpsRawSec.toFixed(3)}s)  ` +
+    `gzip=${String(initialLoadGzipBytes).padStart(6)} B (${report.assets.initialLoadTor50KBpsGzipSec.toFixed(3)}s)`
+);
+console.log(
+  `  ${'ALL ASSETS TOTAL'.padEnd(28)} raw=${String(totalRawBytes).padStart(7)} B (${report.assets.totalTor50KBpsRawSec.toFixed(3)}s)  ` +
     `gzip=${String(totalGzipBytes).padStart(6)} B (${report.assets.totalTor50KBpsGzipSec.toFixed(3)}s)`
 );
 

@@ -4,6 +4,7 @@
   "description": "Exact BigInt decimal<->atomic amount conversion, donation intent construction and state machine, informational-only FX preview, fiat/legacy-processor blocklist.",
   "entry": "index.ts",
   "exports": [
+    "WalletSendGuard",
     "assertNoFiatAllowed",
     "computeMaintainerAtomicUnits",
     "createDonationIntent",
@@ -11,25 +12,33 @@
     "formatAtomicToDecimal",
     "formatInformationalFx",
     "parseDecimalToAtomic",
+    "parsePresetAmounts",
     "transitionIntent"
   ],
   "typeExports": [
     "CreateIntentInput",
     "DonationIntent",
     "IntentState",
-    "SupportContribution"
+    "PresetAmountsResult",
+    "SendFailureClassification",
+    "SendGuardRecord",
+    "SendGuardState",
+    "SupportContribution",
+    "WalletSendGuardExecuteOptions"
   ],
   "dependsOn": [
     "registry"
   ],
   "externalDeps": [],
   "errors": [
-    "parseDecimalToAtomic rejects anything outside plain positive ASCII decimal digits (sign, comma, exponent, hex, leading zeros, bare dot, interior whitespace, non-ASCII digits, empty or whitespace-only input), more than 30 integer digits, more fractional digits than the asset supports, zero, and (when the optional maxAtomic argument is passed) amounts above it, and decimals outside 0..18. Surrounding whitespace is trimmed.",
-    "formatAtomicToDecimal rejects negative atomic values and any string that is not a canonical non-negative decimal integer (fractions, exponents, text, \"0x10\", \"\", \" 1\", \"+1\", \"01\").",
+    "parseDecimalToAtomic rejects non-string inputs (including JavaScript number floats), anything outside plain positive ASCII decimal digits (sign, comma, exponent, hex, leading zeros, bare dot, interior whitespace, non-ASCII digits, empty or whitespace-only input), more than 30 integer digits, more fractional digits than the asset supports, zero, and (when the optional maxAtomic argument is passed) amounts above it, and decimals outside 0..18. Surrounding whitespace is trimmed.",
+    "formatAtomicToDecimal rejects inputs other than bigint or string (including JavaScript numbers), negative atomic values and any string that is not a canonical non-negative decimal integer (fractions, exponents, text, \"0x10\", \"\", \" 1\", \"+1\", \"01\").",
+    "parsePresetAmounts throws for decimals outside 0..18 and returns {values:[], atomics:[], error} for non-string input, squeezed decimal commas, empty entries, invalid/zero/over-precision/over-max amounts, or more than 6 presets.",
     "assertNoFiatAllowed throws for fiat/legacy-processor codes and unknown assets.",
-    "createDonationIntent throws for unsupported asset/network pairs, invalid creator destinations, memos the adapters would refuse (control/BiDi/invisible/malformed Unicode, secret-like, over 1024 characters; the accepted memo is truncated to 120 code points, never mid surrogate pair), creator amounts above the per-chain maximum (getMaxAtomicAmount from registry), TTL outside 1 ms..7 days and invalid nowMs, so an intent that is created can always be rendered into a payment request.",
+    "createDonationIntent throws for unsupported asset/network pairs, invalid creator destinations, memos the adapters would refuse (control/BiDi/invisible/malformed Unicode, secret-like, over 1024 characters; accepted creator and maintainer memos are truncated to 120 code points, never mid surrogate pair), creator amounts below the UTXO dust floor (ASSET_DUST_MIN_ATOMIC) or above the per-chain maximum (getMaxAtomicAmount from registry), TTL outside 1 ms..7 days and invalid nowMs, so an intent that is created can always be rendered into a payment request.",
     "transitionIntent throws for illegal state transitions, expired intents and invalid nowMs.",
-    "formatInformationalFx throws for negative inputs or an empty quote label."
+    "formatInformationalFx throws for negative inputs or an empty quote label.",
+    "WalletSendGuard throws for empty/non-string intentId or verificationNote, invalid nowMs, empty txHash, concurrent/post-broadcast/uncertain duplicate sends on begin(), marking a broadcast intent failed, or attempting to unlock an in-flight/broadcast intent."
   ],
   "runtimeRequirements": [
     "ECMAScript 2022 runtime (native BigInt, Uint8Array)",

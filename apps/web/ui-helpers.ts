@@ -1,212 +1,187 @@
 /**
- * Shared, dependency-free UI helpers for the studio/checkout app and the embeddable widget.
- *
- * - copyText():   Clipboard API (secure contexts) -> execCommand('copy') (works on plain-http I2P eepsites) -> manual select.
- * - announce():   two persistent visually-hidden live regions (polite `status`, assertive `alert`).
- * - watchStatusRegions(): mirrors visible `[data-status]` messages into those regions so every outcome is
- *                 spoken exactly once, errors assertively, successes politely.
- * - detectCapabilities(): secure-context / WebCrypto / IndexedDB / Clipboard feature detection.
- * Nothing here touches the network and nothing uses innerHTML.
+ * Shared, dependency-free UI helpers for the studio/checkout app and embeddable widget.
+ * Zero network calls, zero innerHTML.
  */
-
-import { QR_ADDRESS_ONLY_CAPTION } from '../../packages/embed/index.ts';
+import { QR_ADDRESS_ONLY_CAPTION, type QrPlan } from '../../packages/embed/index.ts';
+import { classifyEip1193Error } from '../../packages/adapters/index.ts';
 import { assertSafeSvgMarkup } from './guards.ts';
 
 export type StatusKind = 'ok' | 'err' | 'info' | 'muted';
 
-const STATUS_CLASS: Readonly<Record<StatusKind, string>> = Object.freeze({
-  ok: 'banner-ok small-text',
-  err: 'banner-err small-text',
-  info: 'notice small-text',
-  muted: 'muted small-text',
-});
+const statusCls = (k: StatusKind): string => ({ ok: 'banner-ok', err: 'banner-err', info: 'notice', muted: 'muted' }[k]) + ' small-text';
 
-export function setStatus(el: HTMLElement, kind: StatusKind, text: string): void {
-  el.className = STATUS_CLASS[kind];
+const doc = (): Document => document;
+const win = (): Window => window;
+const lc = (s: string): string => s.toLowerCase();
+const isFn = (v: unknown): boolean => typeof v === 'function';
+const isField = (e: unknown): e is HTMLInputElement | HTMLTextAreaElement =>
+  e instanceof HTMLInputElement || e instanceof HTMLTextAreaElement;
+const setAttr = (e: Element, k: string, v: string): void => e.setAttribute(k, v);
+const rmAttr = (e: Element, k: string): void => e.removeAttribute(k);
+const ap = (p: Node, ...ns: Node[]): void => { for (const n of ns) p.appendChild(n); };
+const clr = (el: Element, ...ns: Node[]): void => el.replaceChildren(...ns);
+const mkEl = <K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  cls?: string,
+  text?: string,
+  attrs?: ReadonlyArray<readonly [string, string]>
+): HTMLElementTagNameMap[K] => {
+  const e = doc().createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  if (attrs) for (const [k, v] of attrs) setAttr(e, k, v);
+  return e;
+};
+const writeStatus = (el: HTMLElement, kind: StatusKind, text: string): void => {
+  el.className = statusCls(kind);
   el.textContent = text;
-}
+};
+const probe = <T>(read: () => T, fallback: T = false as T): T => {
+  try { return read(); } catch { return fallback; }
+};
+const isSecure = (): boolean => probe(() => win().isSecureContext === true);
+
+const manualBoxes = new WeakMap<HTMLElement, HTMLElement>();
+
+export const clearManualCopy = (statusEl: HTMLElement): void => {
+  manualBoxes.get(statusEl)?.remove();
+  manualBoxes.delete(statusEl);
+};
+
+export const setInvalid = (el: Element, invalid = true): void =>
+  invalid ? setAttr(el, 'aria-invalid', 'true') : rmAttr(el, 'aria-invalid');
+
+export const setStatus = (el: HTMLElement, kind: StatusKind, text: string): void => {
+  clearManualCopy(el);
+  writeStatus(el, kind, text);
+};
 
 interface TrustedTypesLike {
   createPolicy(name: string, rules: { createHTML: (input: string) => string }): { createHTML(input: string): unknown };
 }
-
 let svgPolicy: { createHTML(input: string): unknown } | null | undefined;
 
-/**
- * The single DOM-parser sink in the app. Under a CSP with `require-trusted-types-for 'script'` the browser
- * only accepts TrustedHTML here, so markup goes through one named policy (`ghostip-svg`, usable with
- * `trusted-types ghostip-svg`). Browsers without Trusted Types (Firefox < 148, Tor Browser ESR) skip it.
- * The policy refuses anything that is not a plain <svg> document built from allow-listed elements.
- */
-function toParserInput(markup: string): string {
+const toParserInput = (markup: string): string => {
   if (svgPolicy === undefined) {
-    svgPolicy = null;
-    const tt = (globalThis as unknown as { trustedTypes?: TrustedTypesLike }).trustedTypes;
-    if (tt && typeof tt.createPolicy === 'function') {
-      try {
-        svgPolicy = tt.createPolicy('ghostip-svg', {
-          createHTML: (input: string) => {
-            // Structure (elements and attribute names), never label text: see assertSafeSvgMarkup.
-            assertSafeSvgMarkup(input);
-            return input;
-          },
-        });
-      } catch {
-        svgPolicy = null; // policy name already taken or blocked by the CSP trusted-types list
-      }
-    }
+    svgPolicy = probe(
+      () => (globalThis as { trustedTypes?: TrustedTypesLike }).trustedTypes?.createPolicy?.('ghostip-svg', {
+        createHTML: (s) => (assertSafeSvgMarkup(s), s),
+      }) ?? null,
+      null
+    );
   }
-  return svgPolicy ? (svgPolicy.createHTML(markup) as unknown as string) : markup;
-}
+  return svgPolicy ? (svgPolicy.createHTML(markup) as string) : markup;
+};
 
 export function mountSafeSvg(container: HTMLElement, svgMarkup: string): void {
-  container.replaceChildren();
-  const cleanMarkup = svgMarkup.replace(/\sstyle="[^"]*"/gi, '');
-  let doc: Document;
-  try {
-    assertSafeSvgMarkup(cleanMarkup);
-    doc = new DOMParser().parseFromString(toParserInput(cleanMarkup), 'image/svg+xml');
-  } catch {
-    return;
+  clr(container);
+  const clean = svgMarkup.replace(/\sstyle="[^"]*"/gi, '');
+  const root = probe(() => {
+    assertSafeSvgMarkup(clean);
+    return new DOMParser().parseFromString(toParserInput(clean), 'image/svg+xml').documentElement;
+  }, null);
+  if (!root || lc(root.nodeName) !== 'svg') return;
+  rmAttr(root, 'style');
+  for (const el of [...root.querySelectorAll('*')]) {
+    if (lc(el.tagName) === 'script') { el.remove(); continue; }
+    rmAttr(el, 'style');
+    for (const a of [...el.attributes]) if (lc(a.name).startsWith('on')) rmAttr(el, a.name);
   }
-  const root = doc.documentElement;
-  if (!root || root.nodeName.toLowerCase() !== 'svg') return;
-  root.removeAttribute('style');
-  for (const el of Array.from(root.querySelectorAll('*'))) {
-    if (el.tagName.toLowerCase() === 'script') {
-      el.remove();
-      continue;
-    }
-    el.removeAttribute('style');
-    for (const attr of Array.from(el.attributes)) {
-      if (attr.name.toLowerCase().startsWith('on')) el.removeAttribute(attr.name);
-    }
-  }
-  container.appendChild(document.importNode(root, true));
+  ap(container, doc().importNode(root, true));
 }
 
-// ---------------------------------------------------------------------------------------------
-// Capabilities
-// ---------------------------------------------------------------------------------------------
-
 export interface Capabilities {
-  /** window.isSecureContext (false on plain http:// except localhost, e.g. I2P eepsites). */
   secureContext: boolean;
-  /** Async Clipboard API usable (secure context only). */
   clipboardApi: boolean;
-  /** crypto.subtle usable (secure context only) - required for the encrypted vault & X25519/AES-GCM delivery. */
   subtleCrypto: boolean;
+  randomValues: boolean;
   indexedDb: boolean;
 }
 
-/** Property reads that may throw (Tor Safest / blocked-storage browsers make some getters throw SecurityError). */
-function probe<T>(read: () => T, fallback: T): T {
-  try {
-    return read();
-  } catch {
-    return fallback;
-  }
-}
-
-/**
- * The Clipboard API is registered by the two entry points (main.ts, widget.ts) so that the documented list of files
- * that touch it stays exactly those two; this module only decides *when* to use it and what to do when it is missing.
- */
 interface ClipboardAdapter {
   available(): boolean;
   write(text: string): Promise<void>;
 }
 let clipboardAdapter: ClipboardAdapter | undefined;
 
-export function registerClipboard(adapter: ClipboardAdapter): void {
-  clipboardAdapter = adapter;
-}
+export const registerClipboard = (adapter: ClipboardAdapter): void => { clipboardAdapter = adapter; };
+const canClipboard = (): boolean => isSecure() && probe(() => clipboardAdapter?.available() === true);
 
 export function detectCapabilities(): Capabilities {
-  const secure = probe(() => typeof window !== 'undefined' && window.isSecureContext === true, false);
+  const cr = () => globalThis.crypto;
   return {
-    secureContext: secure,
-    clipboardApi: secure && probe(() => clipboardAdapter?.available() === true, false),
-    subtleCrypto: probe(() => typeof globalThis.crypto?.subtle?.importKey === 'function', false),
-    // Read by key (not by identifier) so a SecurityError getter is contained and this file never touches IndexedDB itself.
-    indexedDb: probe(() => Reflect.get(globalThis, 'indexedDB') != null, false),
+    secureContext: isSecure(),
+    clipboardApi: canClipboard(),
+    subtleCrypto: probe(() => isFn(cr()?.subtle?.importKey)),
+    randomValues: probe(() => isFn(cr()?.getRandomValues)),
+    indexedDb: probe(() => Reflect.get(globalThis, 'indexedDB') != null),
   };
 }
 
-// ---------------------------------------------------------------------------------------------
-// Copy with graceful fallback
-// ---------------------------------------------------------------------------------------------
-
-/** Fixed text: no browser/OS sniffing, which would only add to the fingerprinting surface for a hint. */
-export function copyShortcutHint(): string {
-  return 'press Ctrl+C (Cmd+C on a Mac) to copy; on a phone, long-press the selected text and tap Copy';
-}
+export const copyShortcutHint = (): string =>
+  'press Ctrl+C (Cmd+C on Mac) to copy; on phone, long-press and tap Copy';
 
 export function selectElementText(el: HTMLElement): void {
-  try {
-    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+  probe(() => {
+    if (isField(el)) {
       el.focus({ preventScroll: false });
       el.select();
+      el.setSelectionRange?.(0, el.value.length);
       return;
     }
-    const range = document.createRange();
-    range.selectNodeContents(el);
-    const sel = window.getSelection();
-    sel?.removeAllRanges();
-    sel?.addRange(range);
-  } catch {
-    // Selection can be blocked in locked-down browsers; the caller still reports "select manually".
-  }
+    const r = doc().createRange();
+    r.selectNodeContents(el);
+    const s = win().getSelection();
+    s?.removeAllRanges();
+    s?.addRange(r);
+  });
 }
 
-function legacyExecCopy(): boolean {
-  try {
-    return typeof document.execCommand === 'function' && document.execCommand('copy');
-  } catch {
-    return false;
-  }
-}
+const legacyExecCopy = (): boolean => probe(() => isFn(doc().execCommand) && doc().execCommand('copy'));
+const noWs = (s: string): string => s.replace(/\s+/g, '');
 
 export type CopyResult = 'copied' | 'fallback' | 'selected';
 
-/**
- * Copies `text`. 'copied' = the Clipboard API confirmed. 'fallback' = only the legacy execCommand path reported
- * success (its return value is unreliable on some browsers, so the text is left selected too). 'selected' = the text
- * is highlighted in `selectTarget` for the user to copy manually. Must be called from a user gesture handler.
- */
-export async function copyText(text: string, selectTarget: HTMLElement): Promise<CopyResult> {
-  const caps = detectCapabilities();
-  if (caps.clipboardApi) {
-    try {
-      await clipboardAdapter?.write(text);
-      return 'copied';
-    } catch {
-      // Permission denied, document not focused, or blocked by policy: fall through.
-    }
+function showManualCopy(after: HTMLElement, text: string, subject: string): void {
+  clearManualCopy(after);
+  const multi = /[\r\n]/.test(text);
+  const box = mkEl(multi ? 'textarea' : 'input', 'mono-input', undefined, [
+    ['data-copy-manual', ''], ['aria-label', `${subject} to copy`], ['spellcheck', 'false'], ['autocomplete', 'off'],
+  ]);
+  if (!multi) (box as HTMLInputElement).type = 'text';
+  box.readOnly = true;
+  box.value = text;
+  after.after(box);
+  manualBoxes.set(after, box);
+  selectElementText(box);
+}
+
+export async function copyText(
+  text: string,
+  selectTarget: HTMLElement,
+  manualAfter: HTMLElement = selectTarget,
+  subject = 'text'
+): Promise<CopyResult> {
+  if (canClipboard()) {
+    try { await clipboardAdapter?.write(text); return 'copied'; } catch { /* fall through */ }
   }
   selectElementText(selectTarget);
-  const sel = window.getSelection?.()?.toString() ?? '';
-  const selectionMatches =
-    selectTarget instanceof HTMLInputElement || selectTarget instanceof HTMLTextAreaElement
-      ? selectTarget.value === text
-      : sel.replace(/\s+/g, '') === text.replace(/\s+/g, '');
-  if (selectionMatches && legacyExecCopy()) return 'fallback';
-  if (!selectionMatches) {
-    // Visible element does not contain exactly `text`: copy from a hidden scratch field instead.
-    const scratch = document.createElement('textarea');
-    scratch.value = text;
-    scratch.setAttribute('readonly', '');
-    scratch.setAttribute('aria-hidden', 'true');
-    scratch.tabIndex = -1;
-    scratch.className = 'sr-only';
-    document.body.appendChild(scratch);
-    scratch.select();
-    const ok = legacyExecCopy();
-    scratch.remove();
-    selectElementText(selectTarget);
-    if (ok) return 'fallback';
-  }
-  return 'selected';
+  const match = isField(selectTarget)
+    ? selectTarget.value === text
+    : noWs(win().getSelection?.()?.toString() ?? '') === noWs(text);
+  if (match) return legacyExecCopy() ? 'fallback' : 'selected';
+  const d = doc();
+  const before = d.activeElement;
+  const scratch = mkEl('textarea', 'sr-only', undefined, [['readonly', ''], ['aria-hidden', 'true']]);
+  scratch.value = text;
+  scratch.tabIndex = -1;
+  ap(d.body, scratch);
+  scratch.select();
+  const ok = legacyExecCopy();
+  scratch.remove();
+  if (before instanceof HTMLElement) before.focus({ preventScroll: true });
+  showManualCopy(manualAfter, text, subject);
+  return ok ? 'fallback' : 'selected';
 }
 
 export async function copyWithFeedback(
@@ -215,173 +190,130 @@ export async function copyWithFeedback(
   statusEl: HTMLElement,
   okMsg: string,
   subject = 'text',
-  /** Appended to the message whichever way the copy went (for example "This link contains the address ..."). */
   extra = ''
 ): Promise<CopyResult> {
-  const result = await copyText(text, selectTarget);
+  clearManualCopy(statusEl);
+  const result = await copyText(text, selectTarget, statusEl, subject);
   const tail = extra ? ` ${extra}` : '';
-  if (result === 'copied') {
-    setStatus(statusEl, 'ok', `${okMsg}${tail}`);
-    return result;
-  }
-  const why = detectCapabilities().secureContext
-    ? 'Your browser blocked automatic copying.'
-    : 'This page is not in a secure context (https), so the browser blocks the Copy button. That is normal on I2P.';
-  const tried = result === 'fallback' ? ' A fallback copy was also sent, so it may already be on your clipboard.' : '';
-  setStatus(
+  if (result === 'copied') { writeStatus(statusEl, 'ok', okMsg + tail); return result; }
+  const why = isSecure()
+    ? 'Browser blocked automatic copy.'
+    : 'Page is not in a secure context (https); Copy is blocked (normal on I2P).';
+  writeStatus(
     statusEl,
     'info',
-    `Clipboard blocked; ${subject} selected. ${why}${tried} If pasting gives nothing: ${copyShortcutHint()}.${tail}`
+    `Clipboard blocked; ${subject} selected${manualBoxes.has(statusEl) ? ' in the box below' : ''}. ${why}${result === 'fallback' ? ' A fallback copy was also sent.' : ''} If pasting fails: ${copyShortcutHint()}.${tail}`
   );
   return result;
 }
 
-// ---------------------------------------------------------------------------------------------
-// Live-region announcer
-// ---------------------------------------------------------------------------------------------
-
 let politeRegion: HTMLElement | null = null;
 let assertiveRegion: HTMLElement | null = null;
+const isDeb = (el: HTMLElement): boolean => el.dataset.status === 'debounce';
 
-function makeRegion(id: string, role: 'status' | 'alert'): HTMLElement {
-  const existing = document.getElementById(id);
+function makeRegion(suffix: string, role: 'status' | 'alert'): HTMLElement {
+  const id = 'a11y-live-' + suffix;
+  const d = doc();
+  const existing = d.getElementById(id);
   if (existing) return existing;
-  const d = document.createElement('div');
-  d.id = id;
-  d.className = 'sr-only';
-  d.setAttribute('role', role);
-  d.setAttribute('aria-atomic', 'true');
-  document.body.appendChild(d);
-  return d;
+  const el = mkEl('div', 'sr-only', undefined, [['role', role], ['aria-atomic', 'true']]);
+  el.id = id;
+  ap(d.body, el);
+  return el;
 }
 
 export function announce(message: string, assertive = false): void {
-  const region = assertive ? assertiveRegion : politeRegion;
-  if (!region) return;
-  // Clear first so repeating an identical message is announced again.
-  region.textContent = '';
-  window.setTimeout(() => {
-    region.textContent = message;
-  }, 60);
+  const r = assertive ? assertiveRegion : politeRegion;
+  if (!r) return;
+  r.textContent = '';
+  win().setTimeout(() => { r.textContent = message; }, 60);
 }
 
-/**
- * Visible message slots are marked `data-status` (or `data-status="debounce"` for as-you-type validation).
- * Whenever their text changes, the message is spoken once: `.banner-err` assertively via role=alert,
- * everything else politely via role=status. Visible slots therefore carry no live-region semantics of their own
- * (which would double-announce), while remaining ordinary readable text for sighted and reading-mode users.
- */
-export function watchStatusRegions(root: ParentNode = document): void {
-  politeRegion = makeRegion('a11y-live-polite', 'status');
-  assertiveRegion = makeRegion('a11y-live-assertive', 'alert');
-  // Environments without MutationObserver (very old or scripted engines) keep the visible messages; only the mirroring is skipped.
-  if (typeof MutationObserver !== 'function') return;
-  const timers = new Map<Element, number>();
-  const lastDebounced = new WeakMap<Element, string>();
+export function watchStatusRegions(root: ParentNode = doc()): void {
+  politeRegion = makeRegion('polite', 'status');
+  assertiveRegion = makeRegion('assertive', 'alert');
+  if (!isFn(globalThis.MutationObserver)) return;
+  const DS = '[data-status]';
+  const timers = new Map<HTMLElement, number>();
+  const lastDeb = new WeakMap<Element, string>();
+  const w = win();
 
   const flush = (host: HTMLElement) => {
     timers.delete(host);
     const msg = (host.textContent ?? '').replace(/\s+/g, ' ').trim();
-    if (!msg) {
-      lastDebounced.delete(host);
-      return;
-    }
-    const debounced = host.dataset.status === 'debounce';
-    if (debounced) {
-      if (lastDebounced.get(host) === msg) return;
-      lastDebounced.set(host, msg);
+    if (!msg) { lastDeb.delete(host); return; }
+    const deb = isDeb(host);
+    if (deb) {
+      if (lastDeb.get(host) === msg) return;
+      lastDeb.set(host, msg);
     } else {
-      // An explicit action result outranks as-you-type validation that is still waiting to be spoken.
-      for (const [el, timer] of timers) {
-        if ((el as HTMLElement).dataset.status === 'debounce') {
-          window.clearTimeout(timer);
-          timers.delete(el);
-        }
-      }
+      for (const [el, timer] of timers) if (isDeb(el)) { w.clearTimeout(timer); timers.delete(el); }
     }
-    announce(msg, !debounced && host.classList.contains('banner-err'));
+    announce(msg, !deb && host.classList.contains('banner-err'));
   };
 
-  const observer = new MutationObserver((records) => {
+  const obs = new MutationObserver((records) => {
     const hosts = new Set<HTMLElement>();
-    for (const r of records) {
-      const node = r.target instanceof HTMLElement ? r.target : r.target.parentElement;
-      const host = node?.closest<HTMLElement>('[data-status]');
-      if (host) hosts.add(host);
+    for (const { target: t } of records) {
+      const h = (t instanceof HTMLElement ? t : t.parentElement)?.closest<HTMLElement>(DS);
+      if (h) hosts.add(h);
     }
-    for (const host of hosts) {
-      const prev = timers.get(host);
-      if (prev !== undefined) window.clearTimeout(prev);
-      const delay = host.dataset.status === 'debounce' ? 700 : 0;
-      timers.set(host, window.setTimeout(() => flush(host), delay));
+    for (const h of hosts) {
+      w.clearTimeout(timers.get(h));
+      timers.set(h, w.setTimeout(() => flush(h), isDeb(h) ? 700 : 0));
     }
   });
-  for (const el of Array.from(root.querySelectorAll<HTMLElement>('[data-status]'))) {
-    observer.observe(el, { childList: true, characterData: true, subtree: true });
+  for (const el of root.querySelectorAll<HTMLElement>(DS)) {
+    obs.observe(el, { childList: true, characterData: true, subtree: true });
   }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Human wallet errors
-// ---------------------------------------------------------------------------------------------
+const NOTHING_SENT = ' Nothing was sent.';
+const CHECK_TWICE = ' Check your wallet before retrying so you do not pay twice.';
 
-/** Turns wallet/provider errors into "what happened + what to do" text. */
 export function explainWalletError(err: unknown, networkName: string, fallback: string): string {
   const e = err as { code?: number | string; message?: string } | null;
-  const msg = e && typeof e.message === 'string' ? e.message : '';
-  if (/unsupported (solana|tron|evm) wallet provider/i.test(msg)) {
-    return msg;
+  const msg = typeof e?.message === 'string' ? e.message : '';
+  if (/unsupported (solana|tron|evm) wallet provider/i.test(msg)) return msg;
+  const { code, message: cm } = classifyEip1193Error(err);
+  if (code === 4001 || e?.code === 'ACTION_REJECTED' || /user (rejected|denied|cancel)|rejected the request|cancell?ed/i.test(msg)) {
+    return 'You cancelled the wallet request.' + NOTHING_SENT;
   }
-  const code = e?.code;
-  if (code === 4001 || code === 'ACTION_REJECTED' || /user (rejected|denied|cancel)|rejected the request|cancell?ed/i.test(msg)) {
-    return 'You cancelled the request in your wallet. Nothing was sent. Press the button again when you are ready.';
-  }
-  if (code === 4902 || /unrecognized chain|chain mismatch|wrong network|not on the (right|correct) network|wallet_switchEthereumChain/i.test(msg)) {
-    return `Your wallet is not on ${networkName}. Open your wallet, switch to ${networkName} (add it if it is missing), then press the button again. Nothing was sent. Original message: ${msg || 'chain mismatch'}`;
+  if (code === -32002 || code === 4200) return cm + NOTHING_SENT;
+  if (code === 4902) return `Wallet not on ${networkName}: ${cm}${NOTHING_SENT}`;
+  if (code === 4100) return 'Account/method not authorized (4100). Reconnect and retry.' + NOTHING_SENT;
+  if (code === 4900 || code === 4901) return cm + CHECK_TWICE;
+  if (/unrecognized chain|chain mismatch|wrong network|not on the (right|correct) network|wallet_switchEthereumChain/i.test(msg)) {
+    return `Wallet not on ${networkName}. Switch in your wallet and retry.${NOTHING_SENT} (${msg || 'chain mismatch'})`;
   }
   if (/no (eip-1193|solana|tronlink)?.*(wallet|provider)/i.test(msg)) {
-    return `No wallet was found in this browser. Use "Open in wallet" if you have a wallet app, or copy the address and paste it into your wallet yourself. Nothing was sent.`;
+    return 'No browser wallet found. Use "Open in wallet" or copy the address.' + NOTHING_SENT;
   }
-  return msg ? `${msg} Check your wallet before trying again so you do not pay twice.` : fallback;
+  return msg ? msg + CHECK_TWICE : fallback;
 }
-
-// ---------------------------------------------------------------------------------------------
-// Review ("check before you send") + QR text alternative + network badge
-// ---------------------------------------------------------------------------------------------
 
 export interface NetworkBadge {
   text: string;
   testnet: boolean;
 }
 
-/** Text (never colour alone) that tells a person whether real money is at stake on a network. */
-export function networkBadge(testnet: boolean): NetworkBadge {
-  return testnet
-    ? { text: 'Testnet: play money, no real value', testnet: true }
-    : { text: 'Mainnet: real money', testnet: false };
-}
+export const networkBadge = (testnet: boolean): NetworkBadge => ({
+  text: testnet ? 'Testnet: play money, no real value' : 'Mainnet: real money',
+  testnet,
+});
 
-/** Short, comparable form of a public key: first 8 and last 8 hex characters. */
-export function keyFingerprint(keyHex: string): string {
-  const k = keyHex.toLowerCase();
+export const keyFingerprint = (keyHex: string): string => {
+  const k = lc(keyHex);
   return k.length > 20 ? `${k.slice(0, 8)}…${k.slice(-8)}` : k;
-}
+};
 
-/**
- * Plain wording for a verified Ed25519 signature. A signature proves WHICH KEY signed, never WHO owns that key,
- * so the key is always shown and the donor is told to confirm it with the creator.
- */
-export function signatureAdvice(fingerprint: string): string {
-  return (
-    `Signature valid for key ${fingerprint}. This only proves the profile was signed by that key, not who owns it. ` +
-    'Verify this key with the creator through a channel you trust (a call, or their own website) before you send money.'
-  );
-}
+export const signatureAdvice = (fp: string): string =>
+  `Signature valid for key ${fp}. Proves the profile was signed by that key, not who owns it. Verify this key with the creator independently before sending.`;
 
-export function applyNetworkBadge(el: HTMLElement, badge: NetworkBadge): void {
+export const applyNetworkBadge = (el: HTMLElement, badge: NetworkBadge): void => {
   el.className = badge.testnet ? 'net-badge is-test' : 'net-badge';
   el.textContent = badge.text;
-}
+};
 
 export interface ReviewRow {
   label: string;
@@ -390,66 +322,47 @@ export interface ReviewRow {
   badge?: NetworkBadge;
 }
 
-/** Fills a <dl> with label/value rows (DOM text nodes only) plus an optional fine-print line. */
 export function renderReviewList(dl: HTMLElement, rows: ReviewRow[], fine?: string): void {
-  dl.replaceChildren();
-  for (const row of rows) {
-    const dt = document.createElement('dt');
-    dt.textContent = row.label;
-    const dd = document.createElement('dd');
-    if (row.code) {
-      const code = document.createElement('code');
-      code.textContent = row.value;
-      dd.appendChild(code);
-    } else {
-      dd.appendChild(document.createTextNode(row.value));
+  clr(dl);
+  const tn = (s: string) => doc().createTextNode(s);
+  for (const { label, value, code, badge } of rows) {
+    const dd = mkEl('dd');
+    ap(dd, code ? mkEl('code', '', value) : tn(value));
+    if (badge) {
+      const b = mkEl('span');
+      applyNetworkBadge(b, badge);
+      ap(dd, tn(' '), b);
     }
-    if (row.badge) {
-      const badge = document.createElement('span');
-      applyNetworkBadge(badge, row.badge);
-      dd.appendChild(document.createTextNode(' '));
-      dd.appendChild(badge);
-    }
-    dl.appendChild(dt);
-    dl.appendChild(dd);
+    ap(dl, mkEl('dt', '', label), dd);
   }
-  if (fine) {
-    const p = document.createElement('dd');
-    p.className = 'fine';
-    p.textContent = fine;
-    dl.appendChild(p);
-  }
+  if (fine) ap(dl, mkEl('dd', 'fine', fine));
 }
 
-// One QR policy for the live UI and every generated embed: planQr/NO_URI_NOTE live in packages/embed so the two cannot diverge.
 export { NO_URI_NOTE, planQr, type QrPlan } from '../../packages/embed/index.ts';
 
-export function showNoQr(box: HTMLElement, caption: HTMLElement, reason: string): void {
-  box.replaceChildren();
-  const note = document.createElement('span');
-  note.className = 'muted small-text';
-  note.textContent = reason;
-  box.appendChild(note);
-  caption.replaceChildren();
+export const showNoQr = (box: HTMLElement, caption: HTMLElement, reason: string): void => {
+  clr(box, mkEl('span', statusCls('muted'), reason));
+  clr(caption);
+};
+
+export function setQrCaption(caption: HTMLElement, payload: string, opts: { addressOnly: boolean; destinationTag?: string | number }): void {
+  clr(
+    caption,
+    mkEl(
+      'span',
+      '',
+      opts.addressOnly
+        ? `${QR_ADDRESS_ONLY_CAPTION}${opts.destinationTag !== undefined ? ` Tag ${opts.destinationTag} is NOT inside; enter it yourself.` : ''} Text: `
+        : 'QR text (payment link your wallet reads): '
+    ),
+    mkEl('code', '', payload)
+  );
 }
 
-/** Text alternative for a QR code: the exact payload, plus what the QR does NOT carry. */
-export function setQrCaption(
-  caption: HTMLElement,
-  payload: string,
-  opts: { addressOnly: boolean; destinationTag?: string | number }
-): void {
-  caption.replaceChildren();
-  const intro = document.createElement('span');
-  if (opts.addressOnly) {
-    const hasTag = opts.destinationTag !== undefined;
-    intro.textContent =
-      `${QR_ADDRESS_ONLY_CAPTION}${hasTag ? ` The destination tag ${opts.destinationTag} is NOT inside it; enter it yourself.` : ''} Text version: `;
-  } else {
-    intro.textContent = 'Text version of this QR code (the payment link your wallet will read): ';
-  }
-  const code = document.createElement('code');
-  code.textContent = payload;
-  caption.appendChild(intro);
-  caption.appendChild(code);
+export function mountQr(box: HTMLElement, caption: HTMLElement, plan: QrPlan, svg: () => string, payload: string, destinationTag?: string | number): void {
+  if (plan.kind === 'none') { showNoQr(box, caption, plan.reason); return; }
+  mountSafeSvg(box, svg());
+  const el = box.querySelector('svg');
+  if (el) setAttr(el, 'aria-describedby', caption.id);
+  setQrCaption(caption, payload, { addressOnly: plan.kind === 'address-only', destinationTag });
 }

@@ -1,7 +1,7 @@
 {
   "name": "campaigns",
   "version": "0.1.0",
-  "description": "Crowdfunding campaigns, exact atomic splits, quadratic funding, donation matching, payment-stream schedules, signed ballots and tallies, bounties and escrow policy (smart-contract escrow stays non-deployable).",
+  "description": "Crowdfunding campaigns, exact atomic splits, receipt reconciliation and independent campaign accounting, quadratic funding, donation matching, payment-stream schedules, signed ballots and tallies, bounties and escrow policy (smart-contract escrow stays non-deployable).",
   "entry": "index.ts",
   "exports": [
     "advanceBounty",
@@ -13,20 +13,30 @@
     "createEscrowPolicy",
     "createPaymentStreamSchedule",
     "evaluateCampaignProgress",
+    "reconcileCampaignReceipts",
     "splitAmountExact",
+    "summarizeCampaignAccounting",
     "tallySignedVotes"
   ],
   "typeExports": [
     "BountyStatus",
+    "CampaignAccountingSummary",
     "CampaignBounty",
     "CampaignMilestone",
     "CampaignProgress",
+    "CampaignReceiptInput",
+    "CampaignReceiptStatus",
+    "CampaignRecipientReconciliation",
+    "CampaignReconciliation",
+    "CampaignRefundEntry",
+    "CampaignRejectedReceipt",
     "CrowdfundingCampaign",
     "DonationMatchResult",
     "EscrowPolicy",
     "PaymentStreamSchedule",
     "PaymentStreamTranche",
     "QfContribution",
+    "QfMode",
     "QfResult",
     "SignedVoteBallot",
     "SplitAllocation",
@@ -55,15 +65,17 @@
     }
   ],
   "errors": [
-    "createCampaign throws for unsupported asset/network pairs, invalid recipient addresses, split shares not summing to 10000 bps, duplicate milestone ids.",
-    "evaluateCampaignProgress throws for a negative donation amount and a SyntaxError (from BigInt) for a donation string that is not an integer.",
+    "createCampaign throws for empty/prohibited ids or titles, unsupported asset/network pairs, invalid or duplicate recipient addresses, invalid destinationTag/requireDestinationTag, split shares not summing to 10000 bps, duplicate milestone ids, or secret material.",
+    "evaluateCampaignProgress throws for non-finite nowMs, invalid campaign deadline/goal, a negative donation amount, or non-decimal/non-integer donation strings.",
     "splitAmountExact throws for empty recipient lists, negative totals and invalid shareBps.",
-    "calculateQuadraticFunding/calculateDonationMatch throw for empty or prohibited identifiers, negative pools or donations and invalid caps/ratios.",
+    "calculateQuadraticFunding/calculateDonationMatch throw for empty or prohibited identifiers, negative pools or donations, non-bigint amounts, unsupported QF modes, and invalid caps/ratios.",
     "createPaymentStreamSchedule throws for invalid intervals/duration/cliff or startIso.",
-    "castSignedVote throws for an invalid or prohibited ballot choice; advanceBounty throws for illegal status transitions.",
-    "createBounty throws for empty id or title, unsupported asset/network pairs and invalid rewardDecimal amounts.",
-    "createEscrowPolicy throws for unsupported pairs and for 2-of-3 multisig policies without exactly three distinct signers; smart-contract mode always returns deployable:false.",
-    "tallySignedVotes counts a ballot as invalid (never throws) when its voter key is weak (small-order, mixed-order or non-canonical) even if listed as eligible."
+    "castSignedVote throws for an invalid or prohibited campaignId/ballot choice, invalid private key, or secret material; advanceBounty throws for invalid bounty objects, illegal status transitions, missing assignee on claim, invalid receiptTxHash, or secret material.",
+    "createBounty throws for empty/prohibited id or title, unsupported asset/network pairs, invalid rewardDecimal amounts, or secret material.",
+    "createEscrowPolicy throws for unsupported pairs, unsupported modes, secret material in signers, and for 2-of-3 multisig policies without exactly three distinct signers; smart-contract mode always returns deployable:false.",
+    "tallySignedVotes throws if ballots or eligiblePublicKeysHex are not arrays, and counts a ballot as invalid (never throws) when it has extra/polluted fields, untrimmed forbidden choices, or a weak (small-order, mixed-order or non-canonical) voter key even if listed as eligible.",
+    "reconcileCampaignReceipts throws for invalid campaign objects, unsupported asset/network pairs, non-array receipts, or non-finite nowMs.",
+    "summarizeCampaignAccounting throws for invalid campaign or reconciliation objects, or campaignId mismatch."
   ],
   "runtimeRequirements": [
     "ECMAScript 2022 runtime (native BigInt, Uint8Array)"
@@ -73,7 +85,8 @@
   ],
   "status": "experimental",
   "tests": [
-    "tests/unit/campaigns.test.mjs"
+    "tests/unit/campaigns.test.mjs",
+    "tests/unit/w11-memberships-campaigns.test.mjs"
   ],
   "vectors": []
 }

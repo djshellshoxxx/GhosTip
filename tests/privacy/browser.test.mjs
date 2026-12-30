@@ -158,7 +158,7 @@ async function studioFlow(page) {
   return { signedProfileDownloaded: Boolean(download) };
 }
 
-const TOP_LEVEL_ALLOWED = new Set(['/', '/index.html', '/widget.html', '/assets/site.css', '/assets/ghostip-app.js', '/assets/ghostip-widget.js']);
+const TOP_LEVEL_ALLOWED = new Set(['/', '/index.html', '/widget.html', '/assets/site.css', '/assets/ghostip-app.js', '/assets/ghostip-widget.js', '/assets/ghostip-workbench.js']);
 
 describe(`browser privacy (${ENGINE_LABEL}, loopback only)`, { skip: skipReason }, () => {
   before(async () => {

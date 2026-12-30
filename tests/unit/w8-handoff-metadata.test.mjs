@@ -544,7 +544,7 @@ test('W8-5a: Built app bundle hides Solana/TRON direct-send buttons for standard
 
   await h.click('copy-checkout-amount-btn');
   await h.click('copy-checkout-contract-btn');
-  assert.deepEqual(h.copied, ['0.01', 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v']);
+  assert.deepEqual(h.copied, ['10', 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v']);
 
   // Solana Devnet SOL
   h.el('studio-asset').value = 'SOL';

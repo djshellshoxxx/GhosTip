@@ -160,7 +160,7 @@ test('shipped JS bundles contain only audited URL literals (none is fetched; all
     'http://127.0.0.1', // OBS alert relay payload strings (never connected)
     'ws://127.0.0.1',
   ]);
-  for (const b of ['assets/ghostip-app.js', 'assets/ghostip-widget.js']) {
+  for (const b of ['assets/ghostip-app.js', 'assets/ghostip-widget.js', 'assets/ghostip-workbench.js']) {
     const txt = readText(b);
     for (const m of txt.matchAll(/(?:https?|wss?):\/\/[A-Za-z0-9.-]+/g)) {
       assert.ok(ALLOWED.has(m[0]), `${b}: unaudited URL literal ${m[0]}`);

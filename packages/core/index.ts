@@ -62,15 +62,18 @@ export interface DonationIntent {
   warnings: string[];
 }
 
-const FIAT_AND_LEGACY_BLOCKLIST = new Set([
-  'USD', 'EUR', 'GBP', 'JPY', 'CAD', 'AUD', 'CHF', 'CNY', 'INR', 'BRL', 'KRW', 'MXN',
-  'STRIPE', 'PAYPAL', 'VISA', 'MASTERCARD', 'AMEX', 'ACH', 'SEPA', 'WIRE', 'SQUARE', 'VENMO', 'CASHAPP',
-]);
+function fail(m: string): never {
+  throw new Error(m);
+}
+
+const FIAT_AND_LEGACY_BLOCKLIST = new Set(
+  'USD,EUR,GBP,JPY,CAD,AUD,CHF,CNY,INR,BRL,KRW,MXN,STRIPE,PAYPAL,VISA,MASTERCARD,AMEX,ACH,SEPA,WIRE,SQUARE,VENMO,CASHAPP'.split(',')
+);
 
 export function assertNoFiatAllowed(code: string): void {
   const upper = String(code ?? '').trim().toUpperCase();
   if (!upper || FIAT_AND_LEGACY_BLOCKLIST.has(upper) || !getAsset(upper)) {
-    throw new Error(`Unsupported or prohibited asset "${code}". GhosTip is strictly crypto-only.`);
+    fail(`Unsupported or prohibited asset "${code}". GhosTip is strictly crypto-only.`);
   }
 }
 
@@ -79,6 +82,9 @@ export function detectSecretLeak(raw: string): { detected: boolean; reason?: str
 }
 
 const MAX_DECIMAL_DIGITS = 30;
+const requireDecimals = (decimals: number) => {
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) fail(`Invalid decimals: ${decimals}`);
+};
 
 /**
  * Parses a plain positive decimal string into atomic units without floats.
@@ -87,46 +93,117 @@ const MAX_DECIMAL_DIGITS = 30;
  * enforces the per-chain protocol maximum; use getMaxAtomicAmount(assetId, networkId).
  */
 export function parseDecimalToAtomic(raw: string, decimals: number, maxAtomic?: bigint): bigint {
-  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) {
-    throw new Error(`Invalid decimals: ${decimals}`);
+  requireDecimals(decimals);
+  if (typeof raw !== 'string') {
+    fail('Decimal amount must be a string (JavaScript number floats are prohibited).');
   }
-  const s = String(raw ?? '').trim();
+  const s = raw.trim();
   if (!/^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(s)) {
-    throw new Error(`Invalid decimal amount "${raw}". Use plain positive decimal digits without commas or scientific notation.`);
+    fail(`Invalid decimal amount "${raw}". Use plain positive decimal digits without commas or scientific notation.`);
   }
   const [wholePart = '0', fracPart = ''] = s.split('.');
-  if (wholePart.length > MAX_DECIMAL_DIGITS) {
-    throw new Error('Amount exceeds maximum integer digit bound.');
-  }
+  if (wholePart.length > MAX_DECIMAL_DIGITS) fail('Amount exceeds maximum integer digit bound.');
   if (fracPart.length > decimals) {
-    throw new Error(`Amount "${raw}" has ${fracPart.length} fractional digits; asset supports at most ${decimals}.`);
+    fail(`Amount "${raw}" has ${fracPart.length} fractional digits; asset supports at most ${decimals}.`);
   }
   const scale = 10n ** BigInt(decimals);
   const paddedFrac = fracPart.padEnd(decimals, '0');
   const atomic = BigInt(wholePart) * scale + (paddedFrac ? BigInt(paddedFrac) : 0n);
-  if (atomic <= 0n) {
-    throw new Error('Amount must be strictly greater than zero.');
-  }
+  if (atomic <= 0n) fail('Amount must be strictly greater than zero.');
   if (maxAtomic !== undefined && atomic > maxAtomic) {
-    throw new Error(`Amount exceeds the maximum transferable on this network (${maxAtomic.toString()} atomic units).`);
+    fail(`Amount exceeds the maximum transferable on this network (${maxAtomic.toString()} atomic units).`);
   }
   return atomic;
 }
 
 export function formatAtomicToDecimal(atomic: bigint | string, decimals: number): string {
-  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) {
-    throw new Error(`Invalid decimals: ${decimals}`);
+  requireDecimals(decimals);
+  if (typeof atomic !== 'bigint' && typeof atomic !== 'string') {
+    fail('Atomic amount must be a bigint or canonical decimal integer string (JavaScript numbers are prohibited).');
   }
   if (typeof atomic === 'string' && !/^(?:0|[1-9]\d*)$/.test(atomic)) {
-    throw new Error('Atomic amount string must be a canonical non-negative base-10 integer.');
+    fail('Atomic amount string must be a canonical non-negative base-10 integer.');
   }
   const val = typeof atomic === 'bigint' ? atomic : BigInt(atomic);
-  if (val < 0n) throw new Error('Atomic amount cannot be negative.');
+  if (val < 0n) fail('Atomic amount cannot be negative.');
   if (decimals === 0) return val.toString();
   const scale = 10n ** BigInt(decimals);
   const whole = val / scale;
   const frac = (val % scale).toString().padStart(decimals, '0').replace(/0+$/, '');
   return frac ? `${whole}.${frac}` : whole.toString();
+}
+
+export interface PresetAmountsResult {
+  values: string[];
+  atomics: bigint[];
+  error?: string;
+  badToken?: string;
+}
+
+const MAX_PRESET_AMOUNTS = 6;
+
+/**
+ * Parses a list of suggested preset amounts (separated by spaces, semicolons, or ", ") using pure BigInt
+ * arithmetic (`parseDecimalToAtomic`) with zero JS float coercion. Rejects squeezed decimal commas ("0,5"),
+ * empty entries, excess decimals, zero/negative values, values exceeding `maxAtomic`, and > 6 presets.
+ */
+export function parsePresetAmounts(raw: string, decimals: number, maxAtomic?: bigint): PresetAmountsResult {
+  requireDecimals(decimals);
+  if (typeof raw !== 'string') {
+    return {
+      values: [],
+      atomics: [],
+      error: 'Preset amounts must be provided as a string (JavaScript number floats are prohibited).',
+    };
+  }
+  const text = raw.trim();
+  if (text === '') return { values: [], atomics: [] };
+  const squeezed = /\d+,\d+/.exec(text);
+  if (squeezed) {
+    return {
+      values: [],
+      atomics: [],
+      badToken: squeezed[0],
+      error:
+        `"${squeezed[0]}" is ambiguous. Use a dot for decimals (for example 0.5) and put a space after each comma that separates amounts ` +
+        '(for example "0.5, 1, 5"), or separate amounts with semicolons.',
+    };
+  }
+  const tokens = text.split(/\s*;\s*|\s*,\s+|\s*,\s*$|\s+/);
+  if (tokens.length > 1 && tokens[tokens.length - 1] === '') tokens.pop();
+  const values: string[] = [];
+  const atomics: bigint[] = [];
+  for (const token of tokens) {
+    if (token === '') {
+      return {
+        values: [],
+        atomics: [],
+        badToken: '',
+        error: 'There is an empty entry between two separators. Write amounts like "0.5, 1, 5".',
+      };
+    }
+    let atomic: bigint;
+    try {
+      atomic = parseDecimalToAtomic(token, decimals, maxAtomic);
+    } catch (err) {
+      return {
+        values: [],
+        atomics: [],
+        badToken: token,
+        error: err instanceof Error ? err.message : `"${token.slice(0, 24)}" is not a usable preset amount.`,
+      };
+    }
+    atomics.push(atomic);
+    values.push(formatAtomicToDecimal(atomic, decimals));
+  }
+  if (values.length > MAX_PRESET_AMOUNTS) {
+    return {
+      values: [],
+      atomics: [],
+      error: `At most ${MAX_PRESET_AMOUNTS} preset amounts fit on a widget; you entered ${values.length}. Remove some.`,
+    };
+  }
+  return { values, atomics };
 }
 
 export function computeMaintainerAtomicUnits(decimals: number): bigint {
@@ -139,16 +216,12 @@ export function formatInformationalFx(
   rateMicrosPerUnit: bigint,
   quoteLabel: string
 ): { display: string; informationalOnly: true; disclaimer: string } {
-  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) {
-    throw new Error(`Invalid asset decimals: ${decimals}`);
-  }
+  requireDecimals(decimals);
   if (amountAtomic < 0n || rateMicrosPerUnit < 0n) {
-    throw new Error('Informational FX calculation requires non-negative amount and rate.');
+    fail('Informational FX calculation requires non-negative amount and rate.');
   }
   const cleanLabel = String(quoteLabel ?? '').replace(/[\r\n<>]/g, '').trim().slice(0, 24);
-  if (!cleanLabel) {
-    throw new Error('Quote label is required for informational FX display.');
-  }
+  if (!cleanLabel) fail('Quote label is required for informational FX display.');
   const unitScale = 10n ** BigInt(decimals);
   const totalMicros = (amountAtomic * rateMicrosPerUnit) / unitScale;
   const whole = totalMicros / 1_000_000n;
@@ -186,14 +259,10 @@ export function createDonationIntent(input: CreateIntentInput): DonationIntent {
   const pair = getSupportedPair(input.assetId, input.networkId);
   const net = getNetwork(input.networkId);
   const asset = getAsset(input.assetId);
-  if (!pair || !net || !asset) {
-    throw new Error(`Unsupported pair ${input.assetId} on ${input.networkId}.`);
-  }
+  if (!pair || !net || !asset) fail(`Unsupported pair ${input.assetId} on ${input.networkId}.`);
 
   const destValidation = validateAddressForPair(input.assetId, input.networkId, input.creatorRecipient);
-  if (!destValidation.valid) {
-    throw new Error(`Invalid creator destination: ${destValidation.error}`);
-  }
+  if (!destValidation.valid) fail(`Invalid creator destination: ${destValidation.error}`);
 
   // The memo goes through exactly the rule the adapters apply (registry checkMemoField + cleanUriText), so an
   // intent that is created can always be rendered into a payment request: bad memos are refused here with a
@@ -201,48 +270,53 @@ export function createDonationIntent(input: CreateIntentInput): DonationIntent {
   let cleanCreatorMemo: string | undefined;
   if (input.creatorRecipient.memo !== undefined && input.creatorRecipient.memo !== null) {
     const memoError = checkMemoField(input.creatorRecipient.memo);
-    if (memoError) {
-      throw new Error(`Creator recipient memo rejected: ${memoError}`);
-    }
+    if (memoError) fail(`Creator recipient memo rejected: ${memoError}`);
     cleanCreatorMemo = cleanUriText(input.creatorRecipient.memo, 120, 'memo') || undefined;
   }
 
   const maxAtomic = getMaxAtomicAmount(input.assetId, input.networkId);
-  if (maxAtomic === undefined) {
-    throw new Error(`No amount bound defined for ${input.assetId} on ${input.networkId}.`);
-  }
+  if (maxAtomic === undefined) fail(`No amount bound defined for ${input.assetId} on ${input.networkId}.`);
   const creatorAtomic = parseDecimalToAtomic(input.creatorAmountDecimal, pair.decimals, maxAtomic);
+  const dustFloor = ASSET_DUST_MIN_ATOMIC[input.assetId] ?? 0n;
+  if (dustFloor > 0n && creatorAtomic < dustFloor) {
+    fail(
+      `Creator amount ${formatAtomicToDecimal(creatorAtomic, pair.decimals)} ${asset.id} is below the network dust threshold (${formatAtomicToDecimal(dustFloor, pair.decimals)} ${asset.id} / ${dustFloor.toString()} atomic units).`
+    );
+  }
   const nowMs = input.nowMs ?? Date.now();
   const ttlMs = input.ttlMs ?? 30 * 60 * 1000;
   if (!Number.isSafeInteger(nowMs) || nowMs < 0) {
-    throw new Error('Intent timestamp nowMs must be a non-negative safe integer.');
+    fail('Intent timestamp nowMs must be a non-negative safe integer.');
   }
   if (!Number.isSafeInteger(ttlMs) || ttlMs <= 0 || ttlMs > 7 * 24 * 60 * 60 * 1000) {
-    throw new Error('Intent expiry TTL must be between 1ms and 7 days.');
+    fail('Intent expiry TTL must be between 1ms and 7 days.');
   }
 
   const cfg = input.maintainerConfig ?? DEFAULT_MAINTAINER_CONFIG;
   const cfgValidation = validateMaintainerConfig(cfg);
-  const pairKey = pair.key;
-  const configuredRecipient = cfgValidation.valid && cfg.enabled ? cfg.recipients[pairKey] : undefined;
+  const configuredRecipient = cfgValidation.valid && cfg.enabled ? cfg.recipients[pair.key] : undefined;
 
   let clonedMaintainerRecipient: ReceivingTarget | undefined;
   if (configuredRecipient) {
     const mVal = validateAddressForPair(input.assetId, input.networkId, configuredRecipient);
     if (mVal.valid) {
+      const mMemo = configuredRecipient.memo;
+      const cleanMaintMemo =
+        mMemo !== undefined && mMemo !== null && !checkMemoField(mMemo)
+          ? cleanUriText(mMemo, 120, 'memo') || undefined
+          : undefined;
       clonedMaintainerRecipient = {
         address: mVal.normalizedAddress ?? configuredRecipient.address.trim(),
         destinationTag:
           mVal.embeddedDestinationTag !== undefined
             ? String(mVal.embeddedDestinationTag)
             : configuredRecipient.destinationTag?.trim() || undefined,
-        memo: configuredRecipient.memo?.trim() || undefined,
+        memo: cleanMaintMemo,
       };
     }
   }
 
   const suggestedAtomic = computeMaintainerAtomicUnits(pair.decimals);
-  const dustFloor = ASSET_DUST_MIN_ATOMIC[input.assetId] ?? 0n;
   const belowDust = suggestedAtomic < dustFloor;
 
   let maintainerAvailable = Boolean(clonedMaintainerRecipient);
@@ -253,15 +327,8 @@ export function createDonationIntent(input: CreateIntentInput): DonationIntent {
   let maintainerAtomic = maintainerAuthorized ? suggestedAtomic : 0n;
   const atomicWithCreator = false; // Honest for static URI handoff; BIP21 does not enforce multi-output atomicity.
 
-  if (belowDust) {
-    maintainerAvailable = false;
-    maintainerAuthorized = false;
-    maintainerAtomic = 0n;
-  }
-
-  // Never reduce the creator amount: if creator + maintainer would exceed the chain maximum, drop the maintainer add-on.
   const exceedsChainMax = !belowDust && creatorAtomic + suggestedAtomic > maxAtomic;
-  if (exceedsChainMax) {
+  if (belowDust || exceedsChainMax) {
     maintainerAvailable = false;
     maintainerAuthorized = false;
     maintainerAtomic = 0n;
@@ -284,13 +351,18 @@ export function createDonationIntent(input: CreateIntentInput): DonationIntent {
 
   const warnings = [...destValidation.warnings];
   const econ = getMaintainerEconomicAssessment(input.assetId, input.networkId);
-  if (asset.highUnitValueWarning) {
-    warnings.push(
-      `Note: ${MAINTAINER_SUGGESTED_UNITS} ${asset.id} is a fixed unit amount (not a percentage) and can represent significant financial value.`
-    );
-  }
-  if (econ.belowDust || econ.highUnitValue || econ.feeToDonationWarning) {
-    warnings.push(econ.note);
+  // The 0.0055 notes describe a maintainer add-on. They are shown only when a verified maintainer recipient exists
+  // (the option is actually offered or was suppressed by dust); otherwise they read like a hidden surcharge on a
+  // payment that never includes that amount.
+  if (clonedMaintainerRecipient) {
+    if (asset.highUnitValueWarning) {
+      warnings.push(
+        `Note: ${MAINTAINER_SUGGESTED_UNITS} ${asset.id} is a fixed unit amount (not a percentage) and can represent significant financial value.`
+      );
+    }
+    if (econ.belowDust || econ.highUnitValue || econ.feeToDonationWarning) {
+      warnings.push(econ.note);
+    }
   }
   if (maintainerAuthorized && !atomicWithCreator) {
     warnings.push(
@@ -362,14 +434,13 @@ export function transitionIntent(
   note?: string
 ): DonationIntent {
   if (!Number.isSafeInteger(nowMs) || nowMs < 0) {
-    throw new Error('Transition timestamp nowMs must be a non-negative safe integer.');
+    fail('Transition timestamp nowMs must be a non-negative safe integer.');
   }
   if (nowMs > intent.expiresAtMs && ['draft', 'validated', 'reviewed', 'authorized'].includes(intent.state) && nextState !== 'expired') {
-    throw new Error(`Intent ${intent.intentId} expired at ${new Date(intent.expiresAtMs).toISOString()}.`);
+    fail(`Intent ${intent.intentId} expired at ${new Date(intent.expiresAtMs).toISOString()}.`);
   }
-  const allowed = ALLOWED_TRANSITIONS[intent.state];
-  if (!allowed.includes(nextState)) {
-    throw new Error(`Illegal intent state transition: ${intent.state} -> ${nextState}`);
+  if (!ALLOWED_TRANSITIONS[intent.state].includes(nextState)) {
+    fail(`Illegal intent state transition: ${intent.state} -> ${nextState}`);
   }
   return {
     ...intent,
@@ -377,3 +448,183 @@ export function transitionIntent(
     stateHistory: [...intent.stateHistory, { state: nextState, atMs: nowMs, note }],
   };
 }
+
+export type SendGuardState = 'in-flight' | 'broadcast' | 'uncertain';
+
+export interface SendGuardRecord {
+  intentId: string;
+  state: SendGuardState;
+  txHash?: string;
+  reason?: string;
+  startedAtMs: number;
+  updatedAtMs: number;
+  attempts: number;
+}
+
+export interface SendFailureClassification {
+  retrySafe: boolean;
+  reason?: string;
+}
+
+export interface WalletSendGuardExecuteOptions<T> {
+  extractTxHash: (result: T) => string;
+  classifyError?: (err: unknown) => SendFailureClassification;
+  nowMs?: number;
+}
+
+/**
+ * Library-level duplicate-send protection keyed by `intentId`.
+ * Tracks `'in-flight' | 'broadcast' | 'uncertain'` states, blocks concurrent or post-broadcast duplicates,
+ * allows safe retry ONLY when an error is explicitly classified as `retrySafe: true` (provably pre-broadcast,
+ * such as user rejection 4001), and locks ambiguous failures as `'uncertain'` until explicit operator verification.
+ */
+export class WalletSendGuard {
+  private readonly records = new Map<string, SendGuardRecord>();
+  private readonly attemptCounts = new Map<string, number>();
+
+  private requireIntentId(intentId: string): string {
+    if (typeof intentId !== 'string' || intentId.trim() === '') {
+      throw new Error('WalletSendGuard requires a non-empty intentId string.');
+    }
+    return intentId.trim();
+  }
+
+  private requireNowMs(nowMs: number): number {
+    if (!Number.isSafeInteger(nowMs) || nowMs < 0) {
+      throw new Error('WalletSendGuard timestamp nowMs must be a non-negative safe integer.');
+    }
+    return nowMs;
+  }
+
+  getRecord(intentId: string): SendGuardRecord | undefined {
+    const id = this.requireIntentId(intentId);
+    const rec = this.records.get(id);
+    return rec ? { ...rec } : undefined;
+  }
+
+  canAttempt(intentId: string): boolean {
+    const id = this.requireIntentId(intentId);
+    return !this.records.has(id);
+  }
+
+  begin(intentId: string, nowMs: number = Date.now()): SendGuardRecord {
+    const id = this.requireIntentId(intentId);
+    const ts = this.requireNowMs(nowMs);
+    const existing = this.records.get(id);
+    if (existing) {
+      if (existing.state === 'in-flight') {
+        throw new Error(`Duplicate send blocked: intent "${id}" is already in-flight.`);
+      }
+      if (existing.state === 'broadcast') {
+        throw new Error(
+          `Duplicate send blocked: intent "${id}" was already broadcast (${existing.txHash ?? 'tx recorded'}).`
+        );
+      }
+      throw new Error(
+        `Duplicate send blocked: intent "${id}" is in an uncertain state (${existing.reason ?? 'ambiguous wallet error'}). ` +
+          'Check your wallet or block explorer and explicitly acknowledge verification before retrying.'
+      );
+    }
+    const attempts = (this.attemptCounts.get(id) ?? 0) + 1;
+    this.attemptCounts.set(id, attempts);
+    const rec: SendGuardRecord = {
+      intentId: id,
+      state: 'in-flight',
+      startedAtMs: ts,
+      updatedAtMs: ts,
+      attempts,
+    };
+    this.records.set(id, rec);
+    return { ...rec };
+  }
+
+  markBroadcast(intentId: string, txHash: string, nowMs: number = Date.now()): SendGuardRecord {
+    const id = this.requireIntentId(intentId);
+    const ts = this.requireNowMs(nowMs);
+    if (typeof txHash !== 'string' || txHash.trim() === '') {
+      throw new Error('WalletSendGuard.markBroadcast requires a non-empty txHash.');
+    }
+    const existing = this.records.get(id);
+    const rec: SendGuardRecord = {
+      intentId: id,
+      state: 'broadcast',
+      txHash: txHash.trim(),
+      startedAtMs: existing?.startedAtMs ?? ts,
+      updatedAtMs: ts,
+      attempts: existing?.attempts ?? (this.attemptCounts.get(id) ?? 1),
+    };
+    this.records.set(id, rec);
+    return { ...rec };
+  }
+
+  markFailed(
+    intentId: string,
+    failure: SendFailureClassification,
+    nowMs: number = Date.now()
+  ): SendGuardRecord | undefined {
+    const id = this.requireIntentId(intentId);
+    const ts = this.requireNowMs(nowMs);
+    const existing = this.records.get(id);
+    if (existing?.state === 'broadcast') {
+      throw new Error(`Intent "${id}" was already broadcast and cannot be transitioned to failed.`);
+    }
+    if (failure?.retrySafe === true) {
+      this.records.delete(id);
+      return undefined;
+    }
+    const rec: SendGuardRecord = {
+      intentId: id,
+      state: 'uncertain',
+      reason: failure?.reason?.trim() || 'Ambiguous wallet submission error; verify wallet history before retrying.',
+      startedAtMs: existing?.startedAtMs ?? ts,
+      updatedAtMs: ts,
+      attempts: existing?.attempts ?? (this.attemptCounts.get(id) ?? 1),
+    };
+    this.records.set(id, rec);
+    return { ...rec };
+  }
+
+  acknowledgeOperatorVerification(intentId: string, verificationNote: string): boolean {
+    const id = this.requireIntentId(intentId);
+    if (typeof verificationNote !== 'string' || verificationNote.trim() === '') {
+      throw new Error('Operator verification acknowledgement requires a non-empty verification note.');
+    }
+    const existing = this.records.get(id);
+    if (!existing) return false;
+    if (existing.state === 'broadcast') {
+      throw new Error(
+        `Intent "${id}" was already broadcast (${existing.txHash ?? 'tx recorded'}) and cannot be unlocked for retry.`
+      );
+    }
+    if (existing.state === 'in-flight') {
+      throw new Error(`Intent "${id}" is currently in-flight and cannot be unlocked.`);
+    }
+    this.records.delete(id);
+    return true;
+  }
+
+  async execute<T>(
+    intentId: string,
+    fn: () => Promise<T>,
+    options: WalletSendGuardExecuteOptions<T>
+  ): Promise<T> {
+    const startTs = options.nowMs ?? Date.now();
+    this.begin(intentId, startTs);
+    try {
+      const result = await fn();
+      const txHash = options.extractTxHash(result);
+      this.markBroadcast(intentId, txHash, options.nowMs ?? Date.now());
+      return result;
+    } catch (err) {
+      const classification = options.classifyError
+        ? options.classifyError(err)
+        : {
+            retrySafe: false,
+            reason: err instanceof Error ? err.message : 'Ambiguous wallet submission error.',
+          };
+      this.markFailed(intentId, classification, options.nowMs ?? Date.now());
+      throw err;
+    }
+  }
+}
+

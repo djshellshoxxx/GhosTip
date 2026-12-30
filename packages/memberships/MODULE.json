@@ -1,9 +1,10 @@
 {
   "name": "memberships",
   "version": "0.1.0",
-  "description": "Membership tiers, Ed25519 supporter credentials and revocations, manual recurring reminders (iCal), X25519 + AES-GCM encrypted supporter messages and digital downloads, localhost OBS alert payloads.",
+  "description": "Membership tiers, Ed25519 supporter credentials and revocations (including key-rotation profile chains), manual recurring reminders (iCal), Ed25519-bound X25519 messaging keys and rotations, X25519 + AES-GCM encrypted supporter messages, sender-authenticated multi-recipient newsletters, digital downloads and resumable chunked downloads, localhost OBS alert payloads.",
   "entry": "index.ts",
   "exports": [
+    "assembleChunkedDownload",
     "buildManualRecurringReminder",
     "createMembershipTier",
     "createObsAlertPayload",
@@ -11,22 +12,43 @@
     "ctEqualBytes",
     "decryptBySupporter",
     "decryptDigitalDownload",
+    "decryptMemberNewsletter",
+    "encryptChunkedDownload",
     "encryptDigitalDownload",
     "encryptForSupporter",
+    "encryptNewsletterForMembers",
     "generateMessagingKeypair",
+    "getMissingDownloadChunks",
     "issueSupporterCredential",
-    "verifySupporterCredential"
+    "rotateMessagingKey",
+    "signMessagingKey",
+    "verifyDownloadChunk",
+    "verifyMessagingKey",
+    "verifySupporterCredential",
+    "verifySupporterCredentialWithProfile"
   ],
   "typeExports": [
+    "AssembledChunkedDownload",
+    "ChunkManifestEntry",
+    "ChunkedEncryptedDownloadManifest",
     "CredentialRevocation",
+    "DecryptedNewsletter",
     "EncryptedDigitalDownload",
+    "EncryptedDownloadChunk",
+    "EncryptedNewsletter",
+    "EncryptedNewsletterRecipientKey",
     "EncryptedSupporterMessage",
     "ManualRecurringReminder",
     "MembershipPassType",
     "MembershipTier",
+    "MessagingKeyRotation",
+    "MessagingKeyVerificationResult",
     "MessagingKeypair",
     "ObsAlertPayload",
-    "SupporterCredential"
+    "ProfileCredentialVerificationResult",
+    "SignedMessagingKey",
+    "SupporterCredential",
+    "VerifyCredentialOptions"
   ],
   "dependsOn": [
     "core",
@@ -52,13 +74,15 @@
     }
   ],
   "errors": [
-    "createMembershipTier throws for unsupported asset/network pairs, durationDays outside 1..3650, or secret material in id/name/perks.",
-    "issueSupporterCredential throws without a verified receiptTxHash, for unsupported assets, or secret material in supporterHandle.",
-    "createRevocationEntry throws for secret material in reason.",
-    "buildManualRecurringReminder throws for cadenceDays outside 1..3650 or an invalid startIso.",
-    "encryptForSupporter/decryptBySupporter/encryptDigitalDownload/decryptDigitalDownload throw WebCryptoUnavailableError when crypto.subtle is unavailable (non-secure origin), and Error for invalid or low-order X25519 keys, malformed envelopes, unsupported formats/ciphers, metadata mismatches, invalid filename/MIME and failed SHA-256 integrity.",
-    "createObsAlertPayload throws unless the relay is an explicit localhost URL without credentials.",
-    "verifySupporterCredential returns a failure result (not an exception) for bad signatures, expiry, revocation, tier mismatch or a weak (small-order/non-canonical) issuer key."
+    "createMembershipTier throws for empty/prohibited id or name, unsupported asset/network pairs, durationDays outside 1..3650, lone surrogates, or secret material in id/name/perks.",
+    "issueSupporterCredential throws for invalid tier or passType, missing/unsafe receiptTxHash, non-finite issuedAtMs, invalid creatorPrivateKeyHex, or secret material in supporterHandle.",
+    "createRevocationEntry throws for empty/prohibited credentialId, invalid creatorPrivateKeyHex, or secret material in reason.",
+    "buildManualRecurringReminder throws for unsupported asset/network pairs, invalid amountDecimal, cadenceDays outside 1..3650, invalid startIso, empty creatorName, or secret material in creatorName/tierName.",
+    "signMessagingKey and rotateMessagingKey throw for invalid/weak Ed25519 or X25519 keys, keypair mismatches, cyclic or over-deep rotations, non-monotonic timestamps, duplicate/empty keyIds, or secret material.",
+    "encryptForSupporter/decryptBySupporter/encryptDigitalDownload/decryptDigitalDownload/encryptNewsletterForMembers/decryptMemberNewsletter/encryptChunkedDownload/assembleChunkedDownload throw WebCryptoUnavailableError when crypto.subtle is unavailable (non-secure origin), and Error for invalid or low-order X25519 keys, invalid creator Ed25519 signatures, malformed envelopes/manifests/chunks, unsupported formats/ciphers/AAD versions, metadata mismatches, missing/corrupted/swapped chunks, invalid filename/MIME, secret material, and failed SHA-256 integrity.",
+    "getMissingDownloadChunks throws for malformed manifests or non-array receivedChunks.",
+    "createObsAlertPayload throws unless the relay is an explicit localhost URL without credentials, or when asset/amount is invalid or supporterLabel/message contains secret material.",
+    "verifySupporterCredential, verifySupporterCredentialWithProfile, verifyMessagingKey, and verifyDownloadChunk return a failure result (never throwing) for bad signatures, expiry, revocation, tier mismatch, non-finite nowMs, malformed inputs, extra fields, or weak keys."
   ],
   "runtimeRequirements": [
     "ECMAScript 2022 runtime (native BigInt, Uint8Array)",
@@ -71,7 +95,8 @@
   ],
   "status": "experimental",
   "tests": [
-    "tests/unit/memberships.test.mjs"
+    "tests/unit/memberships.test.mjs",
+    "tests/unit/w11-memberships-campaigns.test.mjs"
   ],
   "vectors": []
 }
